@@ -588,6 +588,10 @@ impl Row {
     // Leave the reading column intact. A narrow viewport keeps excerpts
     // inline, while a wide one has enough room for a separate margin note.
     fn annotations(&self, ui: &mut Ui, focus: Option<usize>, gutter: f32) -> Option<egui::Rect> {
+        // Merged tables already show every edit and provide their own jump targets.
+        if matches!(self.revision.as_deref(), Some(edits::Revision::Table(..))) {
+            return None;
+        }
         let multiple = self.hunks.len() > 1;
         let em = egui::TextStyle::Body.resolve(ui.style()).size;
         if gutter < (if multiple { 12. } else { 6. }) * em + 24. {
@@ -909,6 +913,54 @@ mod tests {
                 assert!(rect.top() > 1000. && rect.height() < 100.);
             })
             .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn table_edits_render_once_without_inline_or_margin_excerpts() {
+        let old = "| Platform |\n| --- |\n| Linux |\n| macOS |\n| Windows |\n| Linux VM |";
+        let new = "| Platform |\n| --- |\n| Linux |\n| Steam Deck |\n| macOS |\n| Windows |";
+        let rows = compare(old, new);
+        assert_eq!(rows[0].hunks, 0..2);
+        let mut doc = super::super::Prepared::from(Markdown::parse(new));
+        doc.comparison = Some((Markdown::parse(old), rows));
+        let mut preview = Preview {
+            ready: Some(doc),
+            ..Preview::default()
+        };
+        for width in [600., 1500.] {
+            let mut output = egui::Context::default().run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 600.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| preview.show(ui, Layout::Unified, Some(1)),
+            );
+            output.textures_delta.clear();
+            let labels: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|item| match &item.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                !labels
+                    .iter()
+                    .any(|s| s.starts_with("Change ") || s.contains('|')),
+                "{labels:?}"
+            );
+            for name in ["Steam Deck", "Linux VM"] {
+                assert_eq!(
+                    labels.iter().filter(|&&s| s == name).count(),
+                    1,
+                    "{labels:?}"
+                );
+            }
+        }
     }
 
     #[test]

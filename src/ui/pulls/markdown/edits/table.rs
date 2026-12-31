@@ -3,12 +3,13 @@ use super::{Cell, LineKind, Revision, Style, revise_cell};
 use crate::shell::markdown::Span;
 use gix::diff::blob::{Algorithm, Diff, InternedInput};
 use pulldown_cmark::Alignment;
+use std::collections::HashMap;
 use std::mem::take;
 
 type Pair = (Option<usize>, Option<usize>);
 
 // Keep exact matches anchored. Pair replacements only inside each unmatched run.
-fn align(old: Vec<Vec<String>>, new: Vec<Vec<String>>) -> Vec<Pair> {
+fn align<T: Eq + std::hash::Hash + Default>(old: Vec<T>, new: Vec<T>) -> Vec<Pair> {
     let mut input = InternedInput::default();
     input.update_before(old.into_iter());
     input.update_after(new.into_iter());
@@ -38,6 +39,67 @@ fn align(old: Vec<Vec<String>>, new: Vec<Vec<String>>) -> Vec<Pair> {
 
 fn text(cell: &Cell) -> String {
     cell.spans.iter().map(|s| s.text.as_str()).collect()
+}
+
+// Retain duplicate keys as ambiguous so they cannot be mistaken for new names.
+fn positions(values: impl Iterator<Item = String>) -> HashMap<String, Option<usize>> {
+    let mut result = HashMap::new();
+    for (i, value) in values.enumerate() {
+        if !value.is_empty() {
+            result
+                .entry(value)
+                .and_modify(|index| *index = None)
+                .or_insert(Some(i));
+        }
+    }
+    result
+}
+
+// A new column next to a rename makes positional pairing ambiguous. Match
+// unmatched headers only when a strict majority of shared rows agree. Count
+// a value once per row and only when it identifies a unique column on both sides.
+fn align_columns(old: &[Vec<Cell>], new: &[Vec<Cell>]) -> Vec<Pair> {
+    let before: Vec<_> = old[0].iter().map(text).collect();
+    let mut after: Vec<_> = new[0].iter().map(text).collect();
+    if before == after {
+        return (0..before.len()).map(|i| (Some(i), Some(i))).collect();
+    }
+    let left = positions(before.iter().cloned());
+    let right = positions(after.iter().cloned());
+    let Some((x, y)) = before
+        .iter()
+        .find_map(|name| (*left.get(name)?).zip(*right.get(name)?))
+    else {
+        return align(before, after);
+    };
+    let labels =
+        |rows: &[Vec<Cell>], col: usize| positions(rows[1..].iter().map(|r| text(&r[col])));
+    let new_labels = labels(new, y);
+    let mut votes = HashMap::new();
+    let mut shared = 0;
+    for (label, i) in labels(old, x) {
+        let (Some(i), Some(&Some(j))) = (i, new_labels.get(&label)) else {
+            continue;
+        };
+        shared += 1;
+        let candidates = positions(new[j + 1].iter().map(text));
+        for (value, col) in positions(old[i + 1].iter().map(text)) {
+            if let (Some(a), Some(&Some(b))) = (col, candidates.get(&value)) {
+                *votes.entry((a, b)).or_insert(0) += 1;
+            }
+        }
+    }
+    for ((i, j), count) in votes {
+        if count * 2 > shared
+            && left.get(&before[i]) == Some(&Some(i))
+            && right.get(&after[j]) == Some(&Some(j))
+            && !left.contains_key(&after[j])
+            && !right.contains_key(&before[i])
+        {
+            after[j].clone_from(&before[i]);
+        }
+    }
+    align(before, after)
 }
 
 fn align_rows(old: &[Vec<Cell>], new: &[Vec<Cell>], columns: &[Pair]) -> Vec<Pair> {
@@ -93,8 +155,10 @@ pub(super) fn merge(
     {
         return None;
     }
-    let headers = |row: &[Cell]| row.iter().map(|c| vec![text(c)]).collect();
-    let columns = align(headers(old.first()?), headers(new.first()?));
+    if old.is_empty() || new.is_empty() {
+        return None;
+    }
+    let columns = align_columns(old, new);
     if columns
         .iter()
         .any(|&(a, b)| matches!((a,b), (Some(i),Some(j)) if left[i] != right[j]))
@@ -197,6 +261,53 @@ mod tests {
             panic!("expected one merged table")
         };
         rows
+    }
+
+    #[test]
+    fn mixed_changes_pair_the_renamed_column_with_its_original_values() {
+        use LineKind::{Added, Removed};
+        let old = "| Channel | Owner | Wait | Region | Ticket |
+| --- | --- | --- | --- | --- |
+| Canary | Sam | 5 min | US | R1 |
+| Beta | Alex | 20 min | EU | R2 |
+| Pilot | Kim | 1 hour | EU | R3 |
+| Stable | Riley | 1 day | Global | R4 |
+";
+        let new = "| Channel | Build | Lead | Wait | Region |
+| --- | --- | --- | --- | --- |
+| Canary | rc.3 | Sam | 10 min | US |
+| Preview | rc.2 | Jo | 15 min | UK |
+| Beta | rc.2 | Alex | 20 min | APAC |
+| Stable | rc.1 | Morgan | 1 day | Global |
+";
+        let rows = merged(old, new);
+        let headers: Vec<_> = rows[0].iter().map(text).collect();
+        assert_eq!(
+            headers,
+            ["Channel", "Build", "Owner Lead", "Wait", "Region", "Ticket"]
+        );
+        let labels: Vec<_> = rows.iter().skip(1).map(|r| text(&r[0])).collect();
+        assert_eq!(labels, ["Canary", "Preview", "Beta", "Pilot", "Stable"]);
+        let marks = |r: usize, c: usize| {
+            rows[r][c]
+                .spans
+                .iter()
+                .filter_map(|s| s.revision)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(marks(0, 2), [Removed, Added]);
+        assert!(marks(1, 2).is_empty() && marks(3, 2).is_empty());
+        assert_eq!(marks(1, 1), [Added]);
+        assert_eq!(marks(3, 5), [Removed]);
+        assert_eq!(marks(2, 0), [Added]);
+        assert_eq!(marks(4, 0), [Removed]);
+        assert!(rows[2][5].spans.is_empty() && rows[4][1].spans.is_empty());
+        for (r, c) in [(1, 3), (3, 4), (5, 2)] {
+            assert_eq!(marks(r, c), [Removed, Added]);
+        }
+        let reverse = merged(new, old);
+        assert_eq!(text(&reverse[0][2]), "Lead Owner");
+        assert_eq!(text(&reverse[1][2]), "Sam");
     }
 
     #[test]
