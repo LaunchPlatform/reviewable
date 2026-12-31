@@ -8,6 +8,35 @@ Ship the **release build** to the preview channel on Thursday. Keep the previous
 - [x] Verify the package
 - [ ] Check the [installation guide](README.md)
 
+## UI smoke tests
+
+### Component coverage
+
+| Component | Shortcut | Owner | Stories |
+| --- | --- | --- | --- |
+| Sidebar | `Ctrl+B` | Sam | Empty repository, narrow sidebar |
+| Search | `Ctrl+F` | Alex | No matches, wraparound |
+| Command panel | `Ctrl+P` | Morgan | Files, Diffs, Commands, No workspace, No matches |
+| Tab bar | `Ctrl+W` | Taylor | Many tabs, last tab |
+| Preview | `Alt+3` | Riley | Tables, links, code blocks |
+
+### Test machines
+
+| Platform | Display | Theme |
+| --- | --- | --- |
+| Linux | 1920 × 1080 | Dark |
+| macOS | 2560 × 1600 | Light |
+| Windows | 1366 × 768 | Dark |
+| Linux VM | 1024 × 768 | Light |
+
+### Sign-off
+
+| Check | Owner | Result |
+| --- | --- | --- |
+| Keyboard navigation | Alex | Pass |
+| Window resizing | Taylor | Pass |
+| Markdown preview | Riley | Pass |
+
 ## Rollout
 
 Start with a small group. Pause between batches and watch the error rate.
