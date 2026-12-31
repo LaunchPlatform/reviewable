@@ -802,7 +802,7 @@ mod tests {
                 .join(" ")
         };
         with(&ctx, |s| {
-            s.book.models.cli[0].selected = vec!["gone".into()]
+            s.book.models.cli[0].selected = vec!["gone".into()];
         });
         assert!(labels().contains("Sign in to use"));
         with(&ctx, |s| {
