@@ -859,6 +859,77 @@ mod tests {
     }
 
     #[test]
+    fn first_diagram_copy_is_clear_of_the_floating_version_switch() {
+        let source = "flowchart LR\nA --> B\n";
+        let markdown = format!("```mermaid\n{source}```");
+        let document = || {
+            let mut doc = Markdown::parse(&markdown);
+            doc.source.clone_from(&markdown);
+            doc
+        };
+        for version in [Version::Before, Version::After] {
+            let mut doc = super::super::Prepared::from(document());
+            doc.comparison = Some((document(), compare(&markdown, &markdown)));
+            let mut preview = Preview {
+                ready: Some(doc),
+                version,
+                ..Preview::default()
+            };
+            let ctx = egui::Context::default();
+            crate::ui::kit::install_fonts(&ctx);
+            ctx.global_style_mut(|style| style.animation_time = 0.);
+            let mut paint = |events| {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(600., 400.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| preview.show(ui, Layout::Unified, None),
+                );
+                out.textures_delta.clear();
+                out
+            };
+            let position = |output: &egui::FullOutput, label: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => {
+                            Some(t.pos + t.galley.rect.center().to_vec2())
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let title = position(&paint(vec![]), "Flowchart");
+            paint(vec![egui::Event::PointerMoved(title)]);
+            let icon = crate::ui::kit::phosphor_icon("copy").unwrap().0.to_string();
+            let pos = position(&paint(vec![]), &icon);
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let out = paint(vec![
+                egui::Event::PointerMoved(pos),
+                click(true),
+                click(false),
+            ]);
+            assert!(
+                out.platform_output.commands.iter().any(
+                    |cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if text == source)
+                ),
+                "copy was covered at {pos:?}"
+            );
+        }
+    }
+
+    #[test]
     fn prose_replacements_keep_the_long_tail_once() {
         let old = "Tracing is off by default. Time is\nrelative to the first traced client. Check `None`.";
         let new = "Use `TRACE=1` for stderr. Both forms are off by default.\nTime is\nrelative to the first traced client. Check `None`.";

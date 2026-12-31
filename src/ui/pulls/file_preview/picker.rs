@@ -2,6 +2,12 @@
 use super::{Version, kit};
 use egui::{Align2, CursorIcon, Rect, Sense, Ui, UiBuilder, vec2};
 
+const DIAMETER: f32 = 32.;
+const TOP: f32 = 9.;
+
+// The first block can have its own top-right actions, even in a short document.
+pub(super) const CLEARANCE: f32 = TOP + DIAMETER + 5.;
+
 impl Version {
     fn label(self) -> &'static str {
         match self {
@@ -13,8 +19,8 @@ impl Version {
 
     pub(in crate::ui) fn picker(self, ui: &mut Ui, bounds: Rect) -> Option<Self> {
         let bounds = bounds.intersect(ui.clip_rect());
-        let size = 32.;
-        let anchor = bounds.right_top() + vec2(-14., 9.);
+        let size = DIAMETER;
+        let anchor = bounds.right_top() + vec2(-14., TOP);
         let circle = Align2::RIGHT_TOP.anchor_size(anchor, vec2(size, size));
         if !bounds.contains_rect(circle) {
             return None;

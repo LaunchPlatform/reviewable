@@ -623,7 +623,13 @@ impl Preview {
                 ui.add_space(gutter);
                 ui.vertical(|ui| {
                     ui.set_width(width);
-                    ui.add_space(18.);
+                    // Linked mode already starts with the two column titles.
+                    // Keep the inset inside the scroll area, independent of hover.
+                    ui.add_space(if doc.comparison.is_some() && layout == Layout::Unified {
+                        picker::CLEARANCE
+                    } else {
+                        18.
+                    });
                     ui.spacing_mut().item_spacing = egui::vec2(8., 12.);
                     let sources = doc.sources(self.version);
                     let blocked = self.images.blocked_origins(sources);
