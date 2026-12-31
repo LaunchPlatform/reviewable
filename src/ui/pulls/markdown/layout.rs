@@ -249,7 +249,7 @@ fn prepare_block(
         return None;
     }
     *remaining -= bytes;
-    let job = super::text_job(style, &cell.spans, || {
+    let job = super::text_job(style, super::Markup::Clean, &cell.spans, || {
         unreachable!("headings are measured in the UI")
     });
     // System fallback fonts may only be available to the native renderer.

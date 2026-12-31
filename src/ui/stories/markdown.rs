@@ -1,6 +1,10 @@
 //! File preview controls without network requests.
 use super::{Story, StoryState};
-use crate::ui::{DiffMode, context::widgets, pulls::file_preview::Preview};
+use crate::ui::{
+    DiffMode,
+    context::widgets,
+    pulls::file_preview::{Preview, Version},
+};
 
 fn linked_diff(
     path: &'static str,
@@ -20,6 +24,13 @@ fn linked_diff(
 
 pub(super) fn stories() -> Vec<Story> {
     vec![
+        Story {
+            folder: "Components/Files",
+            tags: &["markdown", "preview"],
+            group: "Markdown",
+            name: "Preview version",
+            make: || Box::new(Version::default()),
+        },
         Story {
             folder: "Integrations/Files",
             tags: &["markdown", "preview", "loading"],
@@ -182,6 +193,15 @@ impl StoryState for Loading {
     fn ui(&mut self, ui: &mut egui::Ui) {
         widgets::style(ui);
         crate::ui::pulls::file_preview::loading_preview(ui, self.0.elapsed());
+    }
+}
+
+impl StoryState for Version {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        widgets::style(ui);
+        if let Some(version) = self.picker(ui) {
+            *self = version;
+        }
     }
 }
 

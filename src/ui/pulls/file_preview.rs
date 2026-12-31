@@ -81,6 +81,16 @@ struct Prepared {
     sources: Vec<Source>,
 }
 
+impl Prepared {
+    fn sources(&self, version: Version) -> &[Source] {
+        match (&self.comparison, version) {
+            (Some((before, _)), Version::Before) => &before.sources,
+            (_, Version::After) => &self.after.sources,
+            _ => &self.sources,
+        }
+    }
+}
+
 impl From<Markdown> for Prepared {
     fn from(after: Markdown) -> Self {
         Self {
@@ -207,6 +217,38 @@ enum DocumentKind {
     Diff,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::ui) enum Version {
+    #[default]
+    Diff,
+    Before,
+    After,
+}
+
+impl Version {
+    pub(in crate::ui) fn picker(self, ui: &mut egui::Ui) -> Option<Self> {
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(8.);
+                ui.spacing_mut().item_spacing.x = 4.;
+                let changed = kit::choice::group(
+                    ui,
+                    self,
+                    &[
+                        (Self::After, "After"),
+                        (Self::Before, "Before"),
+                        (Self::Diff, "Diff"),
+                    ],
+                );
+                kit::icon(ui, "git-diff", 16.);
+                changed
+            })
+            .inner
+        })
+        .inner
+    }
+}
+
 #[derive(Default)]
 pub(in crate::ui) struct Preview {
     pub(in crate::ui) restore_y: Option<f32>,
@@ -221,6 +263,7 @@ pub(in crate::ui) struct Preview {
     images: Images,
     action: Option<Action>,
     layout: super::markdown::Layout,
+    version: Version,
     comparison_layout: diff::Measurements,
     selection: super::markdown::menu::Selection,
 }
@@ -418,7 +461,7 @@ impl Preview {
         self.comparison_layout.poll();
         if let Some(doc) = &self.ready {
             self.images.set_rules(rules);
-            self.images.poll(ctx, doc.sources.iter());
+            self.images.poll(ctx, doc.sources(self.version).iter());
         }
         self.action.take()
     }
@@ -579,6 +622,16 @@ impl Preview {
             }
             return;
         };
+        if doc.comparison.is_some()
+            && let Some(version) = self.version.picker(ui)
+        {
+            self.version = version;
+            // The same row can contain two blocks, one block or no blocks.
+            self.comparison_layout = diff::Measurements::default();
+            self.selection = super::markdown::menu::Selection::default();
+            self.last = None;
+            ui.ctx().request_repaint();
+        }
         let jump = (self.restore_y.is_none() && self.last != Some((layout, focus)))
             .then_some(focus)
             .flatten();
@@ -605,11 +658,12 @@ impl Preview {
                     ui.set_width(width);
                     ui.add_space(18.);
                     ui.spacing_mut().item_spacing = egui::vec2(8., 12.);
-                    let blocked = self.images.blocked_origins(&doc.sources);
+                    let sources = doc.sources(self.version);
+                    let blocked = self.images.blocked_origins(sources);
                     if !blocked.is_empty() {
                         warning(ui, &blocked, &mut self.images, &mut self.action);
                     }
-                    if doc.sources.len() > MAX_IMAGES {
+                    if sources.len() > MAX_IMAGES {
                         ui.weak("Only the first 12 images are eligible to load.");
                     }
                     if let Some((before, rows)) = &doc.comparison {
@@ -621,6 +675,7 @@ impl Preview {
                             selection: &self.selection,
                             layout,
                             focus,
+                            version: self.version,
                             measurements: &mut self.comparison_layout,
                             gutter,
                         }
@@ -734,6 +789,113 @@ fn warning(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_versions_preserves_original_table_cells_and_linked_source() {
+        let old = "Intro\n\n| Color |\n| --- |\n| Red |\n\n```\nlet value = 1;\n```";
+        let new = old.replace("Red", "Blue").replace("1;", "2;");
+        let patch = crate::git::full_file_diff(Some(old), Some(&new)).unwrap();
+        let mut parsed = crate::diff::parse_unified(&patch);
+        let blob = |text: &str| {
+            Some(crate::highlight::Blob::new(
+                "guide.md",
+                text.into(),
+                crate::git::review::Retention::Session,
+            ))
+        };
+        parsed.sources = Some(crate::diff::RevisionText {
+            old: blob(old),
+            new: blob(&new),
+        });
+        let center = Center::diff("guide.md".into(), parsed, super::super::DiffOrigin::GitHub);
+        let mut preview = Preview {
+            ready: parse(
+                &center,
+                Project::GitHub("org/project".into()),
+                "a".into(),
+                "b".into(),
+                None,
+                &AtomicBool::new(false),
+            ),
+            ..Preview::default()
+        };
+        let ctx = egui::Context::default();
+        let mut paint = |layout, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400., 900.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| preview.show(ui, layout, None),
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => Some((
+                        t.galley.text().to_owned(),
+                        t.galley.rect.center() + t.pos.to_vec2(),
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for layout in [Layout::Unified, Layout::Linked] {
+            let mut labels = paint(layout, vec![]);
+            for (choice, visible, hidden) in [
+                ("Before", "Red", "Blue"),
+                ("After", "Blue", "Red"),
+                ("Diff", "Red Blue", ""),
+            ] {
+                let pos = labels
+                    .iter()
+                    .find(|(text, _)| text == choice)
+                    .expect("version choice")
+                    .1;
+                for pressed in [true, false] {
+                    labels = paint(
+                        layout,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                    );
+                }
+                let rendered: Vec<_> = labels
+                    .iter()
+                    .filter(|(_, pos)| layout == Layout::Unified || pos.x > 700.)
+                    .map(|(text, _)| text.as_str())
+                    .collect();
+                assert!(
+                    rendered.contains(&"Intro") && rendered.contains(&visible),
+                    "{rendered:?}"
+                );
+                if !hidden.is_empty() {
+                    assert!(!rendered.iter().any(|s| s.contains(hidden)), "{rendered:?}");
+                }
+                if layout == Layout::Linked {
+                    for color in ["Red", "Blue"] {
+                        assert!(
+                            labels
+                                .iter()
+                                .any(|(text, pos)| pos.x < 700. && text.contains(color)),
+                            "{labels:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn preview_shows_static_bars_immediately_then_pulses_after_the_grace_period() {

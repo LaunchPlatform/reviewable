@@ -37,7 +37,10 @@ pub(super) fn show(ui: &mut Ui, cell: &Cell, selection: Option<&super::menu::Sel
             let font = egui::TextStyle::Monospace.resolve(ui.style());
             // Leave room for the hover action without shifting the code.
             let width = (ui.available_width() - 28.).max(1.);
-            let edits = cell.spans[0].edits.as_deref();
+            let edits = cell.spans[0]
+                .edits
+                .as_deref()
+                .filter(|_| matches!(super::Markup::current(ui), super::Markup::Diff));
             let mut job = line_job(
                 edits.map(|e| e.kind),
                 body,

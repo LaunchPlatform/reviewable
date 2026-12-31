@@ -2,12 +2,12 @@
 //! Neither revision is sliced before parsing (references, lists and fences
 //! may depend on text outside the edited lines).
 use super::super::markdown::edits;
-use super::{Images, Markdown, Preview};
+use super::{Images, Markdown, Preview, Version};
 use crate::{
     diff::{DiffLine, HunkMark, Intraline, LineKind, ParsedDiff},
     ui::{appearance::Shade, pulls::markdown::menu::Selection, text_view::line_colors},
 };
-use egui::{Align, Frame, RichText, Ui};
+use egui::{Align, Frame, RichText, Ui, class::HasClasses as _};
 use std::{
     ops::Range,
     sync::atomic::{AtomicBool, Ordering},
@@ -323,6 +323,7 @@ pub(super) struct View<'a> {
     pub images: &'a Images,
     pub selection: &'a Selection,
     pub layout: Layout,
+    pub version: Version,
     pub gutter: f32,
     pub focus: Option<usize>,
 }
@@ -334,6 +335,11 @@ impl View<'_> {
         let gap = 16.;
         let column = ((width - gap) * 0.5).max(1.);
         self.column_titles(ui, gap, column);
+        if matches!(self.version, Version::Before) && self.before.source.is_empty()
+            || matches!(self.version, Version::After) && self.after.source.is_empty()
+        {
+            ui.weak("No content in this version.");
+        }
         // The two views wrap independently. Images can change height while loading.
         let fixed = self.before.sources.is_empty() && self.after.sources.is_empty();
         let slot = usize::from(paired);
@@ -345,10 +351,14 @@ impl View<'_> {
             self.measurements.rows[slot].prepare(ui, rows.len());
         }
         for (index, row) in rows.iter().enumerate() {
-            if self.layout != Layout::Linked
-                && row.before.is_empty()
-                && row.after.is_empty()
-                && row.hunks.is_empty()
+            if !paired
+                && match self.version {
+                    Version::Diff => {
+                        row.before.is_empty() && row.after.is_empty() && row.hunks.is_empty()
+                    }
+                    Version::Before => row.before.is_empty(),
+                    Version::After => row.after.is_empty(),
+                }
             {
                 continue;
             }
@@ -363,7 +373,7 @@ impl View<'_> {
             let response = ui
                 .scope(|ui| {
                     ui.set_width(width);
-                    if self.layout != Layout::Linked && row.changed() {
+                    if !paired && self.version == Version::Diff && row.changed() {
                         target = row.annotations(ui, active, self.gutter);
                     }
                     if paired {
@@ -387,7 +397,7 @@ impl View<'_> {
                                         target = self.source(ui, rows, index, active);
                                     } else {
                                         ui.add_space((-offset).max(0.));
-                                        if let Some(rendered) = self.unified(ui, row, active)
+                                        if let Some(rendered) = self.rendered(ui, row, active)
                                             && let (Some(hunk), Some(source)) = (active, target)
                                         {
                                             // Align the two edits when different wrapping or row
@@ -406,7 +416,7 @@ impl View<'_> {
                             }
                         });
                     } else {
-                        target = self.unified(ui, row, active).or(target);
+                        target = self.rendered(ui, row, active).or(target);
                     }
                 })
                 .response;
@@ -432,7 +442,9 @@ impl View<'_> {
                 }
                 continue;
             }
-            if active.is_some() || (paired && response.container_contains_pointer()) {
+            if (active.is_some() && (paired || self.version == Version::Diff))
+                || (paired && response.container_contains_pointer())
+            {
                 ui.painter().rect_stroke(
                     rect,
                     4.,
@@ -490,7 +502,21 @@ impl View<'_> {
         }
     }
 
-    fn unified(&mut self, ui: &mut Ui, row: &Row, active: Option<usize>) -> Option<egui::Rect> {
+    fn rendered(&mut self, ui: &mut Ui, row: &Row, active: Option<usize>) -> Option<egui::Rect> {
+        if self.version != Version::Diff {
+            let (doc, blocks, cache) = match self.version {
+                Version::Before => (
+                    self.before,
+                    row.before.clone(),
+                    &mut self.measurements.before,
+                ),
+                _ => (self.after, row.after.clone(), &mut self.measurements.after),
+            };
+            if !blocks.is_empty() {
+                doc.show_blocks(ui, self.images, self.selection, cache, blocks);
+            }
+            return None;
+        }
         if let Some(revision) = &row.revision {
             let mut target = None;
             let rect = Frame::NONE
@@ -603,7 +629,12 @@ impl View<'_> {
                             } else {
                                 &mut self.measurements.before
                             };
-                            doc.show_blocks(ui, self.images, self.selection, cache, blocks);
+                            ui.scope_builder(
+                                egui::UiBuilder::new().with_class(edits::DIFF_BLOCK),
+                                |ui| {
+                                    doc.show_blocks(ui, self.images, self.selection, cache, blocks);
+                                },
+                            );
                         }
                     });
                 });

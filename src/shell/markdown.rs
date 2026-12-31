@@ -29,7 +29,7 @@ pub(crate) struct Quote {
     pub(crate) continued: bool,
 }
 
-#[derive(Default, Debug, PartialEq)]
+#[derive(Default, Debug, PartialEq, Clone)]
 pub(crate) struct Cell {
     pub(crate) code_block: bool,
     pub(crate) spans: Vec<Span>,
@@ -45,7 +45,7 @@ pub(crate) enum Link {
     Citation(Arc<crate::exploration::LineLink>),
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub(crate) struct Span {
     pub(crate) text: String,
     pub(crate) style: Style,
@@ -54,7 +54,7 @@ pub(crate) struct Span {
     pub(crate) edits: Option<Box<Edits>>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub(crate) struct Edits {
     pub(crate) kind: crate::diff::LineKind,
     pub(crate) bytes: Vec<std::ops::Range<usize>>,

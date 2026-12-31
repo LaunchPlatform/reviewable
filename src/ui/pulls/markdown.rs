@@ -343,7 +343,7 @@ impl Document {
 // Always go through egui's current atlas and the normal selection menu.
 // The wider cache key is valid only when it leaves the label width intact.
 fn prepared_label(ui: &mut Ui, cell: &Cell, key: f32) {
-    let mut job = text_job(ui.style(), &cell.spans, || {
+    let mut job = text_job(ui.style(), Markup::current(ui), &cell.spans, || {
         ui.text_style_height(&egui::TextStyle::Body)
     });
     let width = ui.available_width().round();
@@ -531,8 +531,25 @@ fn copy_link(ui: &mut Ui, link: &str) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Markup {
+    Clean,
+    Diff,
+}
+
+impl Markup {
+    fn current(ui: &Ui) -> Self {
+        if ui.stack().has_class(edits::DIFF_BLOCK) {
+            Self::Diff
+        } else {
+            Self::Clean
+        }
+    }
+}
+
 fn text_job(
     style: &egui::Style,
+    markup: Markup,
     spans: &[Span],
     body_height: impl Fn() -> f32,
 ) -> egui::text::LayoutJob {
@@ -609,7 +626,9 @@ fn text_job(
         let offset = job.text.len();
         let start = job.sections.len();
         append(&mut job, text);
-        if let Some(edits) = &span.edits {
+        if matches!(markup, Markup::Diff)
+            && let Some(edits) = &span.edits
+        {
             edits::highlight(style, &mut job, start, offset, edits.kind, &edits.bytes);
         }
         for section in &mut job.sections[first_section..] {
@@ -633,7 +652,7 @@ fn text_job(
 }
 
 fn run(ui: &mut Ui, spans: &[Span], align: egui::Align, clicked: &mut Clicked) {
-    let job = text_job(ui.style(), spans, || {
+    let job = text_job(ui.style(), Markup::current(ui), spans, || {
         ui.text_style_height(&egui::TextStyle::Body)
     });
     match &spans[0].link {
