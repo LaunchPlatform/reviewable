@@ -44,6 +44,7 @@ fn alias(ui: &mut Ui, model: &str, aliases: &mut BTreeMap<String, String>) {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Catalog<'a> {
     Saved(&'a [String]),
     Live(&'a [String]),
