@@ -16,12 +16,88 @@ struct GotoTarget<'a> {
     context_pane: Option<crate::ui::context::panel::ContextPane>,
 }
 
+impl Cmd {
+    // Keep the event vocabulary exhaustive and never format command payloads.
+    fn diagnostic_name(&self) -> &'static str {
+        match self {
+            Self::TypeDefinition(..) => "type_definition",
+            Self::OpenPath(..) => "open_path",
+            Self::Drop(..) => "drop",
+            Self::CancelOpen => "cancel_open",
+            Self::CancelAnalysis => "cancel_analysis",
+            Self::CancelReviewAnalysis => "cancel_review_analysis",
+            Self::CancelViewLoad => "cancel_view_load",
+            Self::Browse => "browse",
+            Self::Refresh => "refresh",
+            Self::GitRead(..) => "git_read",
+            Self::CancelGitRead => "cancel_git_read",
+            Self::SelectBranch(..) => "select_branch",
+            Self::Focus { .. } => "focus",
+            Self::Goto { .. } => "goto",
+            Self::CallPath { .. } => "call_path",
+            Self::References { .. } => "references",
+            Self::OpenReference { .. } => "open_reference",
+            Self::OpenSymbol { .. } => "open_symbol",
+            Self::Picker(..) => "picker",
+            Self::ToggleAbout => "toggle_about",
+            Self::OpenPage(..) => "open_page",
+            Self::Github(..) => "github",
+            Self::CloseAbout => "close_about",
+            Self::Cli(..) => "cli",
+            Self::RefreshCallPath => "refresh_call_path",
+            Self::RetargetCallPath { .. } => "retarget_call_path",
+            Self::CycleEdge { .. } => "cycle_edge",
+            Self::Change { .. } => "change",
+            Self::File { .. } => "file",
+            Self::Back => "back",
+            Self::Forward => "forward",
+            Self::SelectEarlier(..) => "select_earlier",
+            Self::SelectLater(..) => "select_later",
+            Self::MoveTab(..) => "move_tab",
+            Self::SelectTab(..) => "select_tab",
+            Self::TabMenu(..) => "tab_menu",
+            Self::CloseTab(..) => "close_tab",
+            Self::PullRequest(..) => "pull_request",
+            Self::StepHunk(..) => "step_hunk",
+            Self::SideTab(..) => "side_tab",
+            Self::ClickCommit { .. } => "click_commit",
+            Self::SwapCommitSelection => "swap_commit_selection",
+            Self::ClearCommitSelection => "clear_commit_selection",
+            Self::LoadMoreCommits => "load_more_commits",
+            Self::GitSplitRatio(..) => "git_split_ratio",
+            Self::SetSplitRatio(..) => "set_split_ratio",
+            Self::RevealHunk { .. } => "reveal_hunk",
+            Self::ScrollToRow(..) => "scroll_to_row",
+            Self::ScrollToComment { .. } => "scroll_to_comment",
+            Self::RevealScope { .. } => "reveal_scope",
+            Self::ScrubMinimap(..) => "scrub_minimap",
+            Self::CancelMinimap => "cancel_minimap",
+            Self::TrustProject => "trust_project",
+            Self::SyntaxOnly => "syntax_only",
+            Self::GlobalSearch(..) => "global_search",
+            Self::ToggleZen => "toggle_zen",
+            Self::ToggleFullscreen => "toggle_fullscreen",
+            Self::ChooseZen(..) => "choose_zen",
+            Self::NavKey(..) => "nav_key",
+            Self::NavG => "nav_g",
+            Self::Palette(..) => "palette",
+            Self::OpenSettings => "open_settings",
+            Self::Settings(..) => "settings",
+        }
+    }
+}
+
 impl crate::ui::ReviewApp {
     #[expect(
         clippy::too_many_lines,
         reason = "keep command routing and navigation updates in one exhaustive match"
     )]
     pub(in crate::ui) fn apply(&mut self, cmd: Cmd) {
+        crate::diagnostics::event(
+            crate::diagnostics::Level::Trace,
+            "command",
+            cmd.diagnostic_name(),
+        );
         match cmd {
             Cmd::TypeDefinition(target) => self.open_type(&target),
             Cmd::OpenPath(path) => self.start_open_repo(path, crate::ui::OpenKind::AnyPath),

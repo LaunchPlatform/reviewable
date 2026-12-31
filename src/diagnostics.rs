@@ -1,6 +1,6 @@
 //! Local, best-effort diagnostics. Only fixed labels and reviewed metadata cross
 //! this boundary. No global log facade or third-party events.
-pub mod codex;
+pub mod capture;
 pub(crate) mod github;
 mod storage;
 
@@ -96,7 +96,7 @@ thread_local! {
     static CURRENT: Cell<Option<(u64,Instant)>> = const {Cell::new(None)};
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 struct Record {
     unix_ms: u128,
     pid: u32,
@@ -109,6 +109,8 @@ struct Record {
     build: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     github: Option<github::Fields>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<capture::Detail>,
 }
 enum Command {
     Write(Box<Record>),
@@ -161,17 +163,32 @@ impl Reply {
 pub(crate) fn event(level: Level, component: &'static str, event: &'static str) {
     emit(level, component, event, None);
 }
+fn enabled(severity: Level) -> bool {
+    severity <= level() || capture::enabled()
+}
+
 fn emit(
     severity: Level,
     component: &'static str,
     event: &'static str,
     github: Option<github::Fields>,
 ) {
-    if severity > level() {
+    record(severity, component, event, github, None);
+}
+
+fn record(
+    severity: Level,
+    component: &'static str,
+    event: &'static str,
+    github: Option<github::Fields>,
+    detail: Option<capture::Detail>,
+) {
+    let rolling = detail.is_none() && severity <= level();
+    if !rolling && !capture::enabled() {
         return;
     }
     #[cfg(not(test))]
-    if CHANNEL.get().is_none() {
+    if !capture::enabled() && CHANNEL.get().is_none() {
         return;
     }
     let (operation, start) = CURRENT
@@ -190,6 +207,7 @@ fn emit(
         event,
         build: (event == "startup").then(build),
         github,
+        detail,
     };
     #[cfg(test)]
     CAPTURE.with_borrow_mut(|lines| {
@@ -197,7 +215,14 @@ fn emit(
             lines.push(serde_json::to_string(&record).unwrap());
         }
     });
-    enqueue(Command::Write(Box::new(record)));
+    if rolling {
+        if capture::enabled() {
+            capture::enqueue(record.clone());
+        }
+        enqueue(Command::Write(Box::new(record)));
+    } else {
+        capture::enqueue(record);
+    }
 }
 
 #[cfg(test)]

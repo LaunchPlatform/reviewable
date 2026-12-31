@@ -347,7 +347,7 @@ impl<W: Wire> Client<W> {
         {
             return Err(SCOPE);
         }
-        field(thread, "id")
+        field(thread, "id").inspect_err(|_| trace::event("invalid thread_id"))
     }
 
     fn call(&mut self, method: &'static str, params: &Value, cancel: &AtomicBool) -> Result<Value> {

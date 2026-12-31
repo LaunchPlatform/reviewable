@@ -12,7 +12,7 @@ fn windows_directory(local: &Path) -> PathBuf {
     local.join(r"Amendable\reviewable\logs")
 }
 
-fn directory() -> Option<PathBuf> {
+pub(super) fn directory() -> Option<PathBuf> {
     let dirs = directories::BaseDirs::new()?;
     if cfg!(target_os = "macos") {
         Some(dirs.home_dir().join("Library/Logs/Reviewable"))
@@ -231,6 +231,7 @@ mod tests {
             event: "startup",
             build: None,
             github: None,
+            detail: None,
         };
         tx.send(Command::Write(Box::new(record))).unwrap();
         let dir = temp.path();

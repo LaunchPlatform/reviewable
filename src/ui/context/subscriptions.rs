@@ -620,7 +620,7 @@ impl Setup {
 pub(in crate::ui) struct Subscriptions {
     codex: Setup,
     grok: Setup,
-    logged_models: Option<crate::diagnostics::codex::Models>,
+    logged_models: Option<crate::diagnostics::capture::Models>,
 }
 
 impl Subscriptions {
@@ -666,8 +666,8 @@ impl Subscriptions {
             }
         }
         let dirty = changed && self.sync_models(registry);
-        if crate::diagnostics::codex::enabled() {
-            let current = crate::diagnostics::codex::Models {
+        if crate::diagnostics::capture::enabled() {
+            let current = crate::diagnostics::capture::Models {
                 signed_in: self.codex.account.is_some(),
                 saved: registry.cli[0].selected.len(),
                 active: self.codex.registered.len(),

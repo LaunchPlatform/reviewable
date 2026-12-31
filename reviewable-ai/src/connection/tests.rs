@@ -378,4 +378,17 @@ fn trace_explains_a_rejected_stream_and_session_loss_without_content() {
     for secret in ["PRIVATE", "auth.openai.com", "fixture", "example"] {
         assert!(!log.contains(secret));
     }
+
+    LINES.lock().unwrap().clear();
+    let missing = CODEX.replace(r#""thread":{"id""#, r#""thread":{"unused""#);
+    let connection = fixture(Agent::Codex, &missing);
+    assert_eq!(
+        connection
+            .answer("example", "PRIVATE", &AtomicBool::new(false), |_| {})
+            .unwrap_err(),
+        "Unexpected Codex protocol response."
+    );
+    let log = LINES.lock().unwrap().join("\n");
+    assert!(log.contains("invalid thread_id"));
+    assert!(!log.contains("out request turn/start"));
 }

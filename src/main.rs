@@ -13,17 +13,20 @@ use reviewable::cli::StartupAction;
 fn main() -> ExitCode {
     match cli::parse_startup_args(std::env::args().skip(1)) {
         StartupAction::LaunchGui { path } => run_gui(path),
-        StartupAction::LogCodex { path, file } => {
-            let _capture = match reviewable::diagnostics::codex::start(&file) {
+        StartupAction::LaunchWithLog { path, file } => {
+            let _capture = match reviewable::diagnostics::capture::start(&file) {
                 Ok(guard) => guard,
                 Err(error) => {
                     write_stderr(&format!(
-                        "Could not start Codex log. Choose a new writable file. {error}"
+                        "Could not start diagnostic log. Choose a new writable file. {error}"
                     ));
                     return ExitCode::FAILURE;
                 }
             };
-            write_stderr(&format!("Writing Codex diagnostics to {}", file.display()));
+            write_stderr(&format!(
+                "Writing Reviewable diagnostics to {}",
+                file.display()
+            ));
             run_gui(path)
         }
         StartupAction::LaunchDetached { path } => run_detached_gui(path.as_deref()),

@@ -36,8 +36,8 @@ pub enum StartupAction {
         /// Initial repository or folder path, if provided.
         path: Option<String>,
     },
-    /// Run in the foreground with a new, sanitized Codex trace.
-    LogCodex {
+    /// Run in the foreground with a detailed diagnostic log.
+    LaunchWithLog {
         /// Initial repository or folder.
         path: Option<String>,
         /// Destination for this run only.
@@ -87,14 +87,14 @@ where
                 "--install-cli" => return StartupAction::InstallCli,
                 "--uninstall-cli" => return StartupAction::UninstallCli,
                 "--cli-status" => return StartupAction::CliStatus,
-                "--codex-log" => {
+                "--log-file" => {
                     let Some(file) = args.next() else {
-                        return StartupAction::InvalidArg("Expected --codex-log FILE.".into());
+                        return StartupAction::InvalidArg("Expected --log-file FILE.".into());
                     };
                     let name = file.as_ref();
                     if log.is_some() || name.is_empty() || name.starts_with('-') {
                         return StartupAction::InvalidArg(
-                            "Specify one new file with --codex-log FILE.".into(),
+                            "Specify one new file with --log-file FILE.".into(),
                         );
                     }
                     log = Some(PathBuf::from(name));
@@ -126,9 +126,9 @@ where
 
     if let Some(file) = log {
         if detached {
-            return StartupAction::InvalidArg("Use --codex-log with the foreground app.".into());
+            return StartupAction::InvalidArg("Use --log-file with the foreground app.".into());
         }
-        StartupAction::LogCodex { path, file }
+        StartupAction::LaunchWithLog { path, file }
     } else if detached {
         StartupAction::LaunchDetached { path }
     } else {
@@ -145,7 +145,7 @@ Usage: reviewable [OPTIONS] [PATH]
 Desktop application for reading a local Git diff.
 
 Options:
-  --codex-log FILE   Write sanitized Codex diagnostics to a new file for this run
+  --log-file FILE   Write detailed app diagnostics to a new file for this run
   --install-cli      Install or update the optional '{COMMAND_NAME}' shell command
   --uninstall-cli    Remove the managed '{COMMAND_NAME}' shell command
   --cli-status       Show the installation status of '{COMMAND_NAME}'
@@ -1905,25 +1905,25 @@ mod tests {
     use super::uninstall_at_path;
 
     #[test]
-    fn codex_log_has_a_separate_destination_and_respects_option_boundaries() {
+    fn log_file_has_a_separate_destination_and_respects_option_boundaries() {
         assert_eq!(
-            parse_startup_args(["--codex-log", "session log.txt", "."]),
-            StartupAction::LogCodex {
+            parse_startup_args(["--log-file", "session log.txt", "."]),
+            StartupAction::LaunchWithLog {
                 path: Some(".".into()),
                 file: "session log.txt".into()
             }
         );
         assert_eq!(
-            parse_startup_args(["--", "--codex-log"]),
+            parse_startup_args(["--", "--log-file"]),
             StartupAction::LaunchGui {
-                path: Some("--codex-log".into())
+                path: Some("--log-file".into())
             }
         );
         for invalid in [
-            &["--codex-log"][..],
-            &["--codex-log", "--version"],
-            &["--codex-log", "a", "--codex-log", "b"],
-            &["--open-detached", "--codex-log", "a"],
+            &["--log-file"][..],
+            &["--log-file", "--version"],
+            &["--log-file", "a", "--log-file", "b"],
+            &["--open-detached", "--log-file", "a"],
         ] {
             assert!(matches!(
                 parse_startup_args(invalid),
