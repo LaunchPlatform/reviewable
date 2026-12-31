@@ -41,12 +41,12 @@ Ship the **release build** to the preview channel on Thursday. Keep the previous
 
 ### Release channels
 
-| Channel | Owner | Wait | Region | Ticket |
+| Channel | Build | Lead | Wait | Region |
 | --- | --- | --- | --- | --- |
-| Canary | Sam | 5 min | US | R1 |
-| Beta | Alex | 20 min | EU | R2 |
-| Pilot | Kim | 1 hour | EU | R3 |
-| Stable | Riley | 1 day | Global | R4 |
+| Canary | rc.3 | Sam | 10 min | US |
+| Preview | rc.2 | Jo | 15 min | UK |
+| Beta | rc.2 | Alex | 20 min | APAC |
+| Stable | rc.1 | Morgan | 1 day | Global |
 
 ### Batch settings
 
