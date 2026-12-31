@@ -614,9 +614,6 @@ impl Settings {
             self.notice.clear();
         }
         ui.weak("Models are shared across all your projects.");
-        if r.items.is_empty() && r.cli.iter().all(|p| p.selected.is_empty()) {
-            return false;
-        }
         ui.add_space(6.);
         let mut dirty = false;
         if !r.items.is_empty() {
@@ -626,6 +623,26 @@ impl Settings {
         }
         for (index, provider) in CLI.into_iter().enumerate() {
             let prefs = &r.cli[index];
+            let signed_in = self.subscriptions.signed_in(index);
+            if prefs.selected.is_empty() && signed_in {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    vendors::mark(ui, provider);
+                    ui.strong(provider);
+                    ui.weak("Connected · No models selected");
+                });
+                ui.horizontal_wrapped(|ui| {
+                    if action(ui, "pencil-simple", "Edit") {
+                        self.notice.clear();
+                        self.view = View::Guide(index);
+                    }
+                    if action(ui, "sign-out", "Disconnect") {
+                        self.subscriptions.disconnect(r, index);
+                        dirty = true;
+                    }
+                });
+                continue;
+            }
             for model in &prefs.selected {
                 let name = prefs
                     .aliases
@@ -639,6 +656,8 @@ impl Settings {
                     .any(|m| m.root == provider && &m.model == model);
                 let status = if active {
                     "Connected"
+                } else if signed_in {
+                    "Unavailable for this account"
                 } else {
                     "Sign in to use"
                 };

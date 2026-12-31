@@ -664,6 +664,15 @@ impl Subscriptions {
             .expect("known CLI")
     }
 
+    pub(super) fn signed_in(&self, index: usize) -> bool {
+        [&self.codex, &self.grok][index].account.is_some()
+    }
+
+    pub(super) fn disconnect(&mut self, registry: &mut Registry, index: usize) {
+        self.setup(index).0.disconnect("Disconnected.");
+        self.sync_models(registry);
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -773,6 +782,47 @@ impl Subscriptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_models_distinguish_a_missing_model_from_a_signed_out_account() {
+        use crate::ui::context::{models, with};
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let labels = || {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| models::page(ui, None));
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        with(&ctx, |s| {
+            s.book.models.cli[0].selected = vec!["gone".into()]
+        });
+        assert!(labels().contains("Sign in to use"));
+        with(&ctx, |s| {
+            let setup = &mut s.settings.subscriptions.codex;
+            setup.example_check(Check::Account, &CODEX);
+            setup.restore(&s.book.models.cli[0]);
+        });
+        let connected = labels();
+        with(&ctx, |s| s.book.models.cli[0].selected.clear());
+        let empty = labels();
+        assert!(
+            connected.contains("Unavailable for this account")
+                && !connected.contains("Sign in to use"),
+            "{connected}"
+        );
+        assert!(
+            empty.contains("Codex CLI") && empty.contains("Disconnect"),
+            "{empty}"
+        );
+    }
 
     #[test]
     fn removing_a_saved_model_updates_the_picker_and_preserves_other_models() {
