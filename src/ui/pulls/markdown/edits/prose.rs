@@ -309,15 +309,14 @@ fn whole(cell: &Cell, kind: Option<LineKind>) -> Cell {
 // A pure paragraph split or join changes layout, not words. Compare
 // styled characters with one plain space at each paragraph boundary.
 fn reflow(old: &[&Cell], new: &[&Cell]) -> bool {
-    if old.len() == new.len()
-        || old.iter().chain(new).any(|cell| {
-            cell.quote.is_some()
-                || cell.indent != 0
-                || cell.spans.iter().any(|span| {
-                    !matches!(span.style, Style::Text { heading: None, .. } | Style::Code)
-                })
-        })
-    {
+    if old.iter().chain(new).any(|cell| {
+        cell.quote.is_some()
+            || cell.indent != 0
+            || cell
+                .spans
+                .iter()
+                .any(|span| !matches!(span.style, Style::Text { heading: None, .. } | Style::Code))
+    }) {
         return false;
     }
     let space = Style::Text {
@@ -334,6 +333,16 @@ fn reflow(old: &[&Cell], new: &[&Cell]) -> bool {
         .iter()
         .flat_map(|cell| context(cell).chain(std::iter::once(boundary)));
     left.eq(right)
+}
+
+// Git may express a moved paragraph break as a deletion in one row
+// and an insertion in the next. Keep their navigation targets separate.
+pub(super) fn moved_break(before: &[Block], after: &[Block]) -> Option<[Cell; 2]> {
+    let [a, b] = before else { return None };
+    let [c, d] = after else { return None };
+    let old = [prose(a)?, prose(b)?];
+    let new = [prose(c)?, prose(d)?];
+    reflow(&old, &new).then(|| new.map(|cell| whole(cell, None)))
 }
 
 // Maximize retained text without crossing matches or pairing by position.

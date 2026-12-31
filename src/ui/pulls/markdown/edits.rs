@@ -17,6 +17,14 @@ pub(in crate::ui::pulls) enum Revision {
 }
 
 impl Revision {
+    pub(in crate::ui::pulls) fn moved_break(
+        before: &[Block],
+        after: &[Block],
+    ) -> Option<[Box<Self>; 2]> {
+        prose::moved_break(before, after)
+            .map(|cells| cells.map(|cell| Box::new(Self::Prose(vec![cell]))))
+    }
+
     pub(in crate::ui::pulls) fn group(
         before: &[Block],
         after: &[Block],

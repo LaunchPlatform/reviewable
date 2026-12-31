@@ -224,6 +224,28 @@ pub(super) fn align(
                 row.targets.last_mut()?.end = row.source.len();
             }
         }
+        if let Some(previous) = rows.last_mut()
+            && previous.before.len() == 1
+            && previous.after.len() == 1
+            && row.before.len() == 1
+            && row.after.len() == 1
+            && matches!(
+                (
+                    previous.old_line,
+                    previous.new_line,
+                    row.old_line,
+                    row.new_line
+                ),
+                (Some(_), None, None, Some(_)) | (None, Some(_), Some(_), None)
+            )
+            && let Some([first, second]) = edits::Revision::moved_break(
+                &before.document.0[previous.before.start..row.before.end],
+                &after.document.0[previous.after.start..row.after.end],
+            )
+        {
+            previous.revision = Some(first);
+            row.revision = Some(second);
+        }
         rows.push(row);
         if rows.len() > 4096 {
             return None;
@@ -866,6 +888,28 @@ mod tests {
             }
         }
         assert_eq!(changes, ["one", "A", "two", "B"]);
+    }
+
+    #[test]
+    fn moving_a_break_keeps_the_middle_sentence_once() {
+        let rows = compare("First.\nMiddle.\n\nLast.", "First.\n\nMiddle.\nLast.");
+        assert_eq!(rows.len(), 2, "keep both source hunk targets");
+        let mut paragraphs = Vec::new();
+        for row in &rows {
+            let Some(edits::Revision::Prose(cells)) = row.revision.as_deref() else {
+                panic!("expected a reflow")
+            };
+            for cell in cells {
+                paragraphs.push(
+                    cell.spans
+                        .iter()
+                        .map(|s| s.text.as_str())
+                        .collect::<String>(),
+                );
+                assert!(cell.spans.iter().all(|s| s.revision.is_none()));
+            }
+        }
+        assert_eq!(paragraphs, ["First.", "Middle. Last."]);
     }
 
     #[test]
