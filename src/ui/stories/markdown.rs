@@ -2,6 +2,22 @@
 use super::{Story, StoryState};
 use crate::ui::{DiffMode, context::widgets, pulls::file_preview::Preview};
 
+fn linked_diff(
+    path: &'static str,
+    before: &'static str,
+    source: &'static str,
+) -> Box<dyn StoryState> {
+    let mut fixture = Fixture {
+        active: true,
+        path,
+        before: Some(before),
+        source,
+        ..Fixture::default()
+    };
+    fixture.preview.linked = true;
+    Box::new(fixture)
+}
+
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
@@ -40,10 +56,56 @@ pub(super) fn stories() -> Vec<Story> {
             make: || {
                 Box::new(Fixture {
                     active: true,
-                    changes: true,
+                    before: Some(Preview::SAMPLE_BEFORE),
                     source: Preview::SAMPLE_AFTER,
                     ..Fixture::default()
                 })
+            },
+        },
+        Story {
+            folder: "Integrations/Files",
+            tags: &["markdown", "preview", "diff"],
+            group: "Markdown",
+            name: "Inserted sentence with link and code",
+            make: || {
+                linked_diff(
+                    "README.md",
+                    r"Check the protocol requirements and billing restrictions in [subscription support](docs/subscription-agents.md).
+The adapters have only been tested offline. Try a synthetic question before sharing code.",
+                    r"Check the protocol requirements and billing restrictions in [subscription support](docs/subscription-agents.md).
+For missing models or protocol errors, [capture one Codex session](docs/diagnostics.md#capture-one-run-for-sharing)
+with `--codex-log FILE` and review the file before sharing.
+The adapters have only been tested offline. Try a synthetic question before sharing code.",
+                )
+            },
+        },
+        Story {
+            folder: "Integrations/Files",
+            tags: &["markdown", "preview", "diff"],
+            group: "Markdown",
+            name: "Replacements and shifted paragraphs",
+            make: || {
+                linked_diff(
+                    "docs/diagnostics.md",
+                    r"Tracing is off by default. It writes to stderr on the protocol worker. Time is
+relative to the first traced client in the process. Outbound lines mark attempted sends. Inbound
+lines report the decision at dispatch. A response can pass dispatch and still fail later checks.
+
+## Follow-ups
+
+Direct chat starts with the question. Read [the guide](https://example.org) for details.",
+                    r"For stderr only, use `REVIEWABLE_CODEX_TRACE=1 target/debug/reviewable`.
+Only share lines beginning with `codex +`. Both forms of tracing are off by default.
+Time is
+relative to the first traced client in the process. Outbound lines mark attempted sends. Inbound
+lines report the decision at dispatch. A response can pass dispatch and still fail later checks.
+
+## Follow-ups
+
+Queue a message while the answer is streaming.
+
+Direct chat starts with a question. Read [the guide](https://example.org) for details.",
+                )
             },
         },
         Story {
@@ -134,7 +196,7 @@ struct Fixture {
     path: &'static str,
     source: &'static str,
     active: bool,
-    changes: bool,
+    before: Option<&'static str>,
     mode: DiffMode,
     preview: Preview,
 }
@@ -147,7 +209,7 @@ impl Default for Fixture {
             path: "docs/release.md",
             source: SOURCE,
             active: false,
-            changes: false,
+            before: None,
             mode: DiffMode::Unified,
             preview: Preview::default(),
         }
@@ -156,12 +218,10 @@ impl Default for Fixture {
 
 impl StoryState for Fixture {
     fn logic(&mut self, ctx: &egui::Context) {
-        if self.active || self.changes {
-            if self.changes {
-                self.preview.sample_diff(ctx);
-            } else {
-                self.preview.sample(ctx, self.path, self.source);
-            }
+        if let Some(before) = self.before {
+            self.preview.sample_diff(ctx, before, self.source);
+        } else if self.active {
+            self.preview.sample(ctx, self.path, self.source);
         }
     }
 
@@ -175,13 +235,13 @@ impl StoryState for Fixture {
                 change: None,
             },
             &mut crate::ui::tab_bar::HistoryControls::default(),
-            self.changes.then_some(&mut self.mode),
+            self.before.is_some().then_some(&mut self.mode),
             Some((&mut self.active, &mut self.preview.linked)),
         );
         ui.separator();
         if self.active {
             self.preview.show(ui, self.preview.layout(), None);
-        } else if self.changes {
+        } else if self.before.is_some() {
             self.preview.sample_source(ui, self.mode);
         } else {
             self.preview = Preview::default();

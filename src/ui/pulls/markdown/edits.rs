@@ -1,5 +1,6 @@
 //! Compare visible text on the preview worker. Markdown delimiters, link
 //! destinations and escapes don't occupy columns in a rendered paragraph.
+mod prose;
 mod table;
 use super::{Block, Cell, Style};
 use crate::{
@@ -7,14 +8,31 @@ use crate::{
     shell::markdown::Edits,
     ui::{appearance::Shade, text_view::edit_color},
 };
+use prose::revision;
 use std::ops::Range;
 
 pub(in crate::ui::pulls) enum Revision {
-    Prose(Cell),
+    Prose(Vec<Cell>),
     Table(Vec<pulldown_cmark::Alignment>, Vec<Vec<Cell>>, Vec<usize>),
 }
 
 impl Revision {
+    pub(in crate::ui::pulls) fn moved_break(
+        before: &[Block],
+        after: &[Block],
+    ) -> Option<[Box<Self>; 2]> {
+        prose::moved_break(before, after)
+            .map(|cells| cells.map(|cell| Box::new(Self::Prose(vec![cell]))))
+    }
+
+    pub(in crate::ui::pulls) fn group(
+        before: &[Block],
+        after: &[Block],
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Option<Self> {
+        prose::group(before, after, cancel).map(Self::Prose)
+    }
+
     pub(in crate::ui::pulls) fn merge(
         before: &mut Block,
         after: &mut Block,
@@ -24,7 +42,7 @@ impl Revision {
             (Block::Table(left, old), Block::Table(right, new)) => {
                 table::merge(left, old, right, new, targets)
             }
-            (a, b) => revision(a, b).map(Self::Prose),
+            (a, b) => revision(a, b).map(|cell| Self::Prose(vec![cell])),
         }
     }
 
@@ -38,15 +56,17 @@ impl Revision {
         focus: Option<usize>,
     ) -> Option<egui::Rect> {
         match self {
-            Self::Prose(cell) => {
+            Self::Prose(cells) => {
                 layout.static_row(ui, count, index, |ui| {
-                    super::line(
-                        ui,
-                        cell,
-                        None,
-                        Some(selection),
-                        &mut super::Clicked::default(),
-                    );
+                    for cell in cells {
+                        super::line(
+                            ui,
+                            cell,
+                            None,
+                            Some(selection),
+                            &mut super::Clicked::default(),
+                        );
+                    }
                 });
                 None
             }
@@ -80,23 +100,16 @@ impl Revision {
     }
 }
 
-/// Only collapse matching prose. Changed links, list markers and formatting
-/// need both originals so no structural change disappears in the merge.
-pub(in crate::ui::pulls) fn revision(before: &Block, after: &Block) -> Option<Cell> {
-    let (Block::Line(a), Block::Line(b)) = (before, after) else {
-        return None;
-    };
-    revise_cell(a, b)
+fn compatible_cells(a: &Cell, b: &Cell) -> bool {
+    !a.code_block
+        && !b.code_block
+        && a.indent == b.indent
+        && a.quote == b.quote
+        && a.spans.len().max(b.spans.len()) <= 128
 }
 
 fn revise_cell(a: &Cell, b: &Cell) -> Option<Cell> {
-    if a.code_block
-        || b.code_block
-        || a.indent != b.indent
-        || a.quote != b.quote
-        || a.spans.len() != b.spans.len()
-        || a.spans.len() > 128
-    {
+    if !compatible_cells(a, b) || a.spans.len() != b.spans.len() {
         return None;
     }
     let mut cell = Cell {
@@ -183,18 +196,24 @@ pub(in crate::ui::pulls) fn compare(before: &mut Block, after: &mut Block) {
     }
 }
 
+fn visible_text(cell: &Cell) -> String {
+    cell.spans.iter().map(|s| s.text.as_str()).collect()
+}
+
 fn compare_cells(a: &mut Cell, b: &mut Cell) {
-    let text = |cell: &Cell| {
-        cell.spans
-            .iter()
-            .map(|s| s.text.as_str())
-            .collect::<String>()
-    };
-    let (old, new) = (text(a), text(b));
+    let (old, new) = (visible_text(a), visible_text(b));
     if old == new {
         return;
     }
     let (removed, added) = word_changes(&old, &new);
+    // Keep unrelated rewrites readable. Highlighting almost every word
+    // emphasizes incidental matches like "the" and "a".
+    if !a.code_block
+        && removed.iter().map(Range::len).sum::<usize>() * 3 > old.chars().count() * 2
+        && added.iter().map(Range::len).sum::<usize>() * 3 > new.chars().count() * 2
+    {
+        return;
+    }
     for (cell, kind, ranges) in [(a, LineKind::Removed, removed), (b, LineKind::Added, added)] {
         let mut first = 0;
         for span in &mut cell.spans {
@@ -309,9 +328,121 @@ mod tests {
     }
 
     #[test]
+    fn inserted_line_keeps_its_opening_word_when_the_next_line_repeats_it() {
+        let before = Markdown::parse("Start.\nTry again.");
+        for start in ["Try", "[Try](https://example.org)"] {
+            let after = Markdown::parse(&format!(
+                "Start.\n{start} logging with `--log`.\nTry again."
+            ));
+            let merged = revision(&before.0[0], &after.0[0]).unwrap();
+            let added: String = merged
+                .spans
+                .iter()
+                .filter(|s| s.revision == Some(LineKind::Added))
+                .map(|s| s.text.as_str())
+                .collect();
+            assert_eq!(added.trim(), "Try logging with --log.");
+        }
+    }
+
+    #[test]
+    fn prose_tracks_disjoint_edits_and_a_deleted_link() {
+        let before = Markdown::parse(
+            "Use **old** for café. See [the guide](https://example.org). Keep `A` here.",
+        );
+        let after = Markdown::parse("Use **new** for café. Keep `B` here.");
+        let merged = revision(&before.0[0], &after.0[0]).unwrap();
+        let changed = |kind| {
+            merged
+                .spans
+                .iter()
+                .filter(|s| s.revision == Some(kind))
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert!(changed(LineKind::Removed).contains(&"the guide"));
+        assert_eq!(changed(LineKind::Added), ["new", "B"]);
+        assert!(
+            merged
+                .spans
+                .iter()
+                .any(|s| s.text == "the guide" && s.link.is_some())
+        );
+    }
+
+    #[test]
+    fn formatting_inside_rewritten_prose_keeps_the_surrounding_sentences() {
+        let before = Markdown::parse(
+            "Switch to source to inspect the original text. Copy includes indentation and line breaks.",
+        );
+        let after = Markdown::parse(
+            "Switch to source to inspect the original text. **Copy Mermaid source** includes indentation and line breaks.",
+        );
+        let merged = revision(&before.0[0], &after.0[0]).unwrap();
+        assert!(
+            merged
+                .spans
+                .iter()
+                .any(|s| s.text == "Copy" && s.revision == Some(LineKind::Removed))
+        );
+        assert!(merged.spans.iter().any(|s| s.text == "Copy Mermaid source"
+            && s.revision == Some(LineKind::Added)
+            && matches!(s.style, Style::Text { strong: true, .. })));
+        assert_eq!(
+            merged
+                .spans
+                .iter()
+                .filter(|s| s.text.contains("original text"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn unrelated_prose_stays_separate_even_with_common_filler_words() {
+        let a = Markdown::parse("For a local reproduction, launch the rebuilt application.");
+        let b = Markdown::parse("For a missing model, check the records.");
+        assert!(revision(&a.0[0], &b.0[0]).is_none());
+    }
+
+    #[test]
+    fn repeated_formatted_opening_stays_on_the_inserted_line() {
+        let a = Markdown::parse("Start.\n**Try** again.");
+        let b = Markdown::parse("Start.\n**Try** logging with `--log`.\n**Try** again.");
+        let merged = revision(&a.0[0], &b.0[0]).unwrap();
+        let added: String = merged
+            .spans
+            .iter()
+            .filter(|s| s.revision == Some(LineKind::Added))
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(added.trim(), "Try logging with --log.");
+    }
+
+    #[test]
+    fn insertion_can_split_a_text_span_without_marking_adjacent_unicode() {
+        let before = Markdown::parse("Café. Résumé.");
+        let after = Markdown::parse("Café. Try `--help` now. Résumé.");
+        let merged = revision(&before.0[0], &after.0[0]).unwrap();
+        let added: String = merged
+            .spans
+            .iter()
+            .filter(|s| s.revision == Some(LineKind::Added))
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(added.trim(), "Try --help now.");
+    }
+
+    #[test]
     fn revisions_preserve_structural_changes_as_separate_blocks() {
         for (a, b) in [
             ("**Old**", "New"),
+            ("**Keep** this.", "Keep `new` this."),
+            (
+                "[Keep](https://example.org/a)",
+                "[Keep](https://example.org/b) and `more`",
+            ),
+            ("Keep.", "Keep. ![diagram](diagram.png)"),
             (
                 "[Old](https://example.org/a)",
                 "[New](https://example.org/b)",
