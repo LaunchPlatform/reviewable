@@ -52,12 +52,12 @@ impl Version {
             .read_response(group)
             .is_some_and(|r| r.rect.width() > size);
         let origin = bounds.right_top() + vec2(-14., TOP);
-        let rest = placement(bounds, origin, size, copies);
+        let collapsed = placement(bounds, origin, size, copies);
         // A capped reading column may leave room for just the circle in the gutter.
-        let target = if open || ui.rect_contains_pointer(rest) {
+        let target = if open || ui.rect_contains_pointer(collapsed) {
             placement(bounds, origin, width, copies)
         } else {
-            rest
+            collapsed
         };
         // Animate only the collision offset, never the viewport's own movement.
         let delta = target.right_top() - origin;
@@ -104,7 +104,7 @@ impl Version {
                 .iter()
                 .any(|(_, child)| child.memory(|m| m.has_focus(child.next_auto_id())));
         // Keep the path from the resting trigger hot as the pill moves away.
-        let hover_rect = rest.union(if open { full } else { circle });
+        let hover_rect = collapsed.union(if open { full } else { circle });
         let hover = kit::HoverActions::for_rect(ui, hover_rect);
         let amount = if focused { 1. } else { hover.opacity(ui) };
         let pill =
