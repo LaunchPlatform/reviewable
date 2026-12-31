@@ -1,9 +1,27 @@
-//! The trigger stays fixed while the pill reveals its choices to the left.
+//! Float the version switch over the preview, yielding to nearby Copy actions.
 use super::{Version, kit};
 use egui::{Align2, CursorIcon, Rect, Sense, Ui, UiBuilder, vec2};
 
 const DIAMETER: f32 = 32.;
 const TOP: f32 = 9.;
+
+fn placement(bounds: Rect, mut anchor: egui::Pos2, width: f32, copies: &[Rect]) -> Rect {
+    let size = vec2(width, DIAMETER);
+    for copy in copies {
+        if Align2::RIGHT_TOP
+            .anchor_size(anchor, size)
+            .intersects(*copy)
+        {
+            if copy.bottom() + 5. + DIAMETER <= bounds.bottom() {
+                anchor.y = copy.bottom() + 5.;
+            } else {
+                // A shallow preview may only have room alongside the actions.
+                anchor.x = copy.left() - DIAMETER - 5.;
+            }
+        }
+    }
+    Align2::RIGHT_TOP.anchor_size(anchor, size)
+}
 
 impl Version {
     fn label(self) -> &'static str {
@@ -28,24 +46,33 @@ impl Version {
             (version, label.size().x.ceil() + padding)
         });
         let width = buttons.iter().map(|(_, w)| w).sum::<f32>() + size + 8.;
-        let mut anchor = bounds.right_top() + vec2(-14., TOP);
-        // Avoid the full expansion path even when collapsed. Only the overlay moves.
-        for copy in copies {
-            let expanded = Align2::RIGHT_TOP.anchor_size(anchor, vec2(width, size));
-            if expanded.intersects(*copy) {
-                if copy.bottom() + 5. + size <= bounds.bottom() {
-                    anchor.y = copy.bottom() + 5.;
-                } else {
-                    // A shallow preview may only have room alongside the actions.
-                    anchor.x = copy.left() - size - 5.;
-                }
-            }
-        }
+        let id = ui.make_persistent_id("markdown-version");
+        let group = id.with("pill");
+        let open = ui
+            .read_response(group)
+            .is_some_and(|r| r.rect.width() > size);
+        let origin = bounds.right_top() + vec2(-14., TOP);
+        let rest = placement(bounds, origin, size, copies);
+        // A capped reading column may leave room for just the circle in the gutter.
+        let target = if open || ui.rect_contains_pointer(rest) {
+            placement(bounds, origin, width, copies)
+        } else {
+            rest
+        };
+        // Animate only the collision offset, never the viewport's own movement.
+        let delta = target.right_top() - origin;
+        let duration = ui.style().animation_time.min(0.14);
+        let anchor = origin
+            + vec2(
+                ui.ctx()
+                    .animate_value_with_time(id.with("x"), delta.x, duration),
+                ui.ctx()
+                    .animate_value_with_time(id.with("y"), delta.y, duration),
+            );
         let circle = Align2::RIGHT_TOP.anchor_size(anchor, vec2(size, size));
         if !bounds.contains_rect(circle) {
             return None;
         }
-        let id = ui.make_persistent_id("markdown-version");
         let trigger = ui
             .interact(circle, id, Sense::click())
             .accessible_name(format!("Markdown preview version, {}", self.label()))
@@ -76,17 +103,17 @@ impl Version {
             || choices
                 .iter()
                 .any(|(_, child)| child.memory(|m| m.has_focus(child.next_auto_id())));
-        // Only the circle can start a reveal. Once open, keep the path to
-        // every choice hot even when the pointer outruns the animation.
-        let group = id.with("pill");
-        let open = ui
-            .read_response(group)
-            .is_some_and(|r| r.rect.width() > size);
-        let hover = kit::HoverActions::for_rect(ui, if open { full } else { circle });
+        // Keep the path from the resting trigger hot as the pill moves away.
+        let hover_rect = rest.union(if open { full } else { circle });
+        let hover = kit::HoverActions::for_rect(ui, hover_rect);
         let amount = if focused { 1. } else { hover.opacity(ui) };
         let pill =
             Align2::RIGHT_TOP.anchor_size(anchor, vec2(egui::lerp(size..=width, amount), size));
         ui.interact(pill, group, Sense::hover());
+        if open != (pill.width() > size) {
+            // Placement reads the previous frame's width, even with motion disabled.
+            ui.ctx().request_repaint();
+        }
         // Keep clicks in the padding from activating links behind the pill.
         if amount > 0. {
             let mut padding = pill.intersect(bounds);
@@ -185,6 +212,55 @@ mod tests {
             paint(vec![]);
         }
         assert!(paint(key(egui::Key::Enter)) == Some(Version::Before));
+    }
+
+    #[test]
+    fn a_copy_outside_the_circle_only_moves_the_switch_during_a_reveal() {
+        let ctx = egui::Context::default();
+        let frame = |tick: i32, pointer, copy_x| {
+            let mut pill = Rect::NOTHING;
+            let input = egui::RawInput {
+                time: Some(f64::from(tick) / 60.),
+                events: vec![egui::Event::PointerMoved(pointer)],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(900., 300.));
+                let copy = Rect::from_min_size(egui::pos2(copy_x, 16.), vec2(28., 24.));
+                Version::Diff.picker(ui, bounds, &[copy]);
+                let id = ui.make_persistent_id("markdown-version").with("pill");
+                pill = ui.read_response(id).unwrap().rect;
+            })
+            .drop_without_applying_deltas();
+            pill
+        };
+        let away = egui::pos2(40., 160.);
+        let home = frame(0, away, 770.);
+        assert_eq!(home.top(), TOP);
+        let mut moved = home;
+        for tick in 1..20 {
+            moved = frame(tick, home.center(), 770.);
+            if tick == 4 {
+                assert!(moved.top() > TOP && moved.top() < 45.);
+            }
+        }
+        assert!(moved.top() >= 45. && moved.width() > DIAMETER);
+        for tick in 20..50 {
+            frame(tick, away, 770.);
+        }
+        assert_eq!(frame(50, away, 770.), home);
+        for tick in 51..70 {
+            moved = frame(tick, away, 860.);
+        }
+        assert!(moved.top() >= 45.);
+        frame(70, away, 500.);
+        let returning = frame(72, away, 500.);
+        assert!(TOP < returning.top() && returning.top() < moved.top());
+        assert_eq!(frame(90, away, 500.), home);
+        for tick in 91..110 {
+            let clear = frame(tick, home.center(), 500.);
+            assert_eq!(clear.right_top(), home.right_top());
+        }
     }
 
     #[test]
