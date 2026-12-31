@@ -107,15 +107,7 @@ fn inserted_prose(a: &Cell, b: &Cell) -> Option<Cell> {
     {
         return None;
     }
-    let old = visible_text(a);
-    let new = visible_text(b);
-    let pairs = crate::diff::word_pairs(&old, &new);
-    let [((_, removed), (_, added))] = pairs.as_slice() else {
-        return None;
-    };
-    if !removed.is_empty() || added.is_empty() {
-        return None;
-    }
+    let added = insertion_range(a, b)?;
 
     let mut cell = Cell {
         indent: b.indent,
@@ -147,6 +139,31 @@ fn inserted_prose(a: &Cell, b: &Cell) -> Option<Cell> {
 
     // A simultaneous formatting or destination change must remain visible.
     context(a).eq(context(&cell)).then_some(cell)
+}
+
+fn insertion_range(a: &Cell, b: &Cell) -> Option<Range<usize>> {
+    // Prefer whole spans when a new line starts with the same words as the
+    // following line. A word diff alone can mark the wrong occurrence.
+    if b.spans.len() > a.spans.len() {
+        let first = a
+            .spans
+            .iter()
+            .zip(&b.spans)
+            .take_while(|(old, new)| old == new)
+            .count();
+        let end = first + (b.spans.len() - a.spans.len());
+        if a.spans[first..] == b.spans[end..] {
+            let start: usize = b.spans[..first].iter().map(|s| s.text.len()).sum();
+            let len: usize = b.spans[first..end].iter().map(|s| s.text.len()).sum();
+            return (len > 0).then_some(start..start + len);
+        }
+    }
+
+    let pairs = crate::diff::word_pairs(&visible_text(a), &visible_text(b));
+    let [((_, removed), (_, added))] = pairs.as_slice() else {
+        return None;
+    };
+    (removed.is_empty() && !added.is_empty()).then(|| added.clone())
 }
 
 fn compatible_cells(a: &Cell, b: &Cell) -> bool {
@@ -366,6 +383,24 @@ mod tests {
         assert_eq!(words(LineKind::Removed), ["débug", "Tuesday", "10"]);
         assert_eq!(words(LineKind::Added), ["release", "Thursday", "20"]);
         assert_eq!(merged.spans.iter().filter(|s| s.text == "Ship ").count(), 1);
+    }
+
+    #[test]
+    fn inserted_line_keeps_its_opening_word_when_the_next_line_repeats_it() {
+        let before = Markdown::parse("Start.\nTry again.");
+        for start in ["Try", "[Try](https://example.org)"] {
+            let after = Markdown::parse(&format!(
+                "Start.\n{start} logging with `--log`.\nTry again."
+            ));
+            let merged = revision(&before.0[0], &after.0[0]).unwrap();
+            let added: String = merged
+                .spans
+                .iter()
+                .filter(|s| s.revision == Some(LineKind::Added))
+                .map(|s| s.text.as_str())
+                .collect();
+            assert_eq!(added.trim(), "Try logging with --log.");
+        }
     }
 
     #[test]
