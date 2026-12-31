@@ -454,7 +454,7 @@ impl Preview {
                 ui.separator();
                 ui.scope(|ui| {
                     ui.label(EXPLANATION);
-                    crate::ui::context::widgets::inline_copy(ui, EXPLANATION);
+                    crate::ui::context::widgets::inline_copy(ui, EXPLANATION, None);
                 });
                 ui.spacing_mut().item_spacing.y = 18.;
                 ui.add_space(9.);

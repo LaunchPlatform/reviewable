@@ -316,7 +316,7 @@ fn response_body(
             }
             if !m.answer.is_empty() {
                 if inline {
-                    widgets::inline_copy(ui, &m.answer);
+                    widgets::inline_copy(ui, &m.answer, m.rendered.as_deref());
                 } else {
                     kit::HoverActions::for_card(ui).copy(ui, &m.answer, "Copy Markdown");
                 }

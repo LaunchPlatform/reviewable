@@ -273,11 +273,12 @@ impl StoryState for Citations {
         ui.weak("Click a citation to preview its destination. Right-click for GitHub.");
         if let Some((text, body)) = &self.answer {
             egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 let _ = body.show_answer(ui, None);
                 if let Some((url, _)) = crate::ui::context::take_github(ui.ctx()) {
                     self.destination = Some(url);
                 }
-                crate::ui::context::widgets::inline_copy(ui, text);
+                crate::ui::context::widgets::inline_copy(ui, text, Some(body));
             });
             if let Some(url) = &self.destination {
                 ui.label("Reviewable destination");

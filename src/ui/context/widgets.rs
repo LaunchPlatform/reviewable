@@ -322,7 +322,12 @@ fn answer_toggle(ui: &mut Ui, id: egui::Id) -> Collapsed {
 }
 
 /// Overlay the answer without adding a row or changing Markdown wrapping.
-pub(in crate::ui) fn inline_copy(ui: &mut Ui, text: &str) {
+pub(in crate::ui) fn inline_copy(
+    ui: &mut Ui,
+    text: &str,
+    body: Option<&crate::shell::markdown::Markdown>,
+) {
+    use crate::shell::markdown::Block;
     let mut rect = ui.min_rect();
     rect.max.x = ui.max_rect().right();
     let mut overlay = ui.new_child(
@@ -331,6 +336,12 @@ pub(in crate::ui) fn inline_copy(ui: &mut Ui, text: &str) {
             .max_rect(rect)
             .layout(Layout::right_to_left(Align::Max)),
     );
+    // A short final code block has its own Copy code control at the right edge.
+    if matches!(body.and_then(|b| b.0.last()), Some(Block::Line(cell)) if cell.code_block) {
+        let spacing = ui.spacing();
+        let width = (16. + 2. * spacing.button_padding.x).max(spacing.interact_size.x);
+        overlay.add_space(6. + width + spacing.item_spacing.x);
+    }
     HoverActions::for_rect(&overlay, rect).copy(&mut overlay, text, "Copy Markdown");
 }
 

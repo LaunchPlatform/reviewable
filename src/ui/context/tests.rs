@@ -2811,3 +2811,63 @@ fn streaming_answer_keeps_the_source_and_question_in_place() {
         assert!(toggle.right() > source.right() && toggle.bottom() < question.top());
     }
 }
+
+#[test]
+fn final_snippet_and_whole_answer_have_separate_copy_targets() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    ctx.global_style_mut(|style| style.animation_time = 0.);
+    let text = "Run this command.\n\n```sh\ncargo test\n```";
+    let body = render(text, &AtomicBool::new(false));
+    let frame = |events| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                super::widgets::style(ui);
+                ui.set_width(400.);
+                let _ = body.show_answer(ui, None);
+                super::widgets::inline_copy(ui, text, Some(&body));
+            },
+        );
+        out.textures_delta.clear();
+        out
+    };
+    let glyph = crate::ui::kit::phosphor_icon("copy").unwrap().0.to_string();
+    let positions = |out: &egui::FullOutput, text: &str| {
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().trim() == text => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let code = positions(&frame(vec![]), "cargo test")[0];
+    frame(vec![egui::Event::PointerMoved(code)]);
+    let mut controls = positions(&frame(vec![]), &glyph);
+    assert_eq!(controls.len(), 2);
+    controls.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert!(
+        controls[1].x - controls[0].x > 24.,
+        "overlapping copy buttons {controls:?}"
+    );
+    for (pos, expected) in controls.into_iter().zip([text, "cargo test"]) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let out = frame(vec![
+            egui::Event::PointerMoved(pos),
+            button(true),
+            button(false),
+        ]);
+        assert!(out.platform_output.commands.iter().any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(value) if value.trim_end() == expected)), "expected {expected:?} at {pos:?}");
+    }
+}
