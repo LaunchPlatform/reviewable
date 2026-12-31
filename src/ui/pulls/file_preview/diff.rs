@@ -169,35 +169,33 @@ pub(super) fn align(
             ..Row::default()
         };
         if !row.hunks.is_empty() {
-            for (old_block, new_block) in std::sync::Arc::get_mut(&mut before.document)?.0
-                [row.before.clone()]
-            .iter_mut()
-            .zip(&mut std::sync::Arc::get_mut(&mut after.document)?.0[row.after.clone()])
-            {
-                if cancel.load(Ordering::Relaxed) {
-                    return None;
+            if row.before.len() > 1 || row.after.len() > 1 {
+                row.revision = edits::Revision::group(
+                    &before.document.0[row.before.clone()],
+                    &after.document.0[row.after.clone()],
+                    cancel,
+                )
+                .map(Box::new);
+            } else if row.before.len() == 1 && row.after.len() == 1 {
+                let old_block = &mut std::sync::Arc::get_mut(&mut before.document)?.0[left_start];
+                let new_block = &mut std::sync::Arc::get_mut(&mut after.document)?.0[right_start];
+                // Translate one-based source lines to zero-based table rows.
+                // The delimiter line belongs to the header.
+                let relative = |side: &[usize], start, line: Option<(u32, u32)>| {
+                    let first = side.partition_point(|&pos| pos < start);
+                    let offset = crate::idx(line?.0).checked_sub(first + 1)?;
+                    Some(offset.saturating_sub(1))
+                };
+                let targets = marks[row.hunks.clone()].iter().map(|mark| {
+                    (
+                        relative(&old, left[left_start].start, mark.removed),
+                        relative(&new, right[right_start].start, mark.added),
+                    )
+                });
+                row.revision = edits::Revision::merge(old_block, new_block, targets).map(Box::new);
+                if row.revision.is_none() {
+                    edits::compare(old_block, new_block);
                 }
-                if row.before.len() == 1 && row.after.len() == 1 {
-                    // Translate one-based source lines to zero-based table rows.
-                    // The delimiter line belongs to the header.
-                    let relative = |side: &[usize], start, line: Option<(u32, u32)>| {
-                        let first = side.partition_point(|&pos| pos < start);
-                        let offset = crate::idx(line?.0).checked_sub(first + 1)?;
-                        Some(offset.saturating_sub(1))
-                    };
-                    let targets = marks[row.hunks.clone()].iter().map(|mark| {
-                        (
-                            relative(&old, left[left_start].start, mark.removed),
-                            relative(&new, right[right_start].start, mark.added),
-                        )
-                    });
-                    row.revision =
-                        edits::Revision::merge(old_block, new_block, targets).map(Box::new);
-                    if row.revision.is_some() {
-                        continue;
-                    }
-                }
-                edits::compare(old_block, new_block);
             }
         }
         let mut edit = first_hunk;
@@ -783,6 +781,66 @@ mod tests {
     }
 
     #[test]
+    fn prose_replacements_keep_the_long_tail_once() {
+        let old = "Tracing is off by default. Time is\nrelative to the first traced client. Check `None`.";
+        let new = "Use `TRACE=1` for stderr. Both forms are off by default.\nTime is\nrelative to the first traced client. Check `None`.";
+        for (a, b) in [(old, new), (new, old)] {
+            let rows = compare(a, b);
+            let Some(edits::Revision::Prose(cells)) = rows[0].revision.as_deref() else {
+                panic!("expected one tracked paragraph");
+            };
+            let [cell] = cells.as_slice() else {
+                panic!("expected exactly one paragraph")
+            };
+            let context: String = cell
+                .spans
+                .iter()
+                .filter(|s| s.revision.is_none())
+                .map(|s| s.text.as_str())
+                .collect();
+            assert!(context.ends_with("Time is relative to the first traced client. Check None."));
+            assert_eq!(cell.spans.iter().filter(|s| s.text == "None").count(), 1);
+            assert!(
+                cell.spans
+                    .iter()
+                    .any(|s| s.text == "TRACE=1" && s.revision.is_some())
+            );
+        }
+    }
+
+    #[test]
+    fn prose_pairs_with_its_edited_successor_after_inserted_paragraphs() {
+        let rows = compare(
+            "Direct chat starts with the question. Read the guide.",
+            "Queue a message.\n\nKeep working.\n\nDirect chat starts with a question. Read the guide.",
+        );
+        assert_eq!(rows.len(), 1);
+        let Some(edits::Revision::Prose(cells)) = rows[0].revision.as_deref() else {
+            panic!("expected aligned paragraphs")
+        };
+        let [first, second, last] = cells.as_slice() else {
+            panic!("expected three paragraphs")
+        };
+        assert!(
+            first
+                .spans
+                .iter()
+                .chain(&second.spans)
+                .all(|s| s.revision == Some(LineKind::Added))
+        );
+        assert!(
+            last.spans
+                .iter()
+                .any(|s| s.text == "the" && s.revision == Some(LineKind::Removed))
+        );
+        assert!(
+            last.spans
+                .iter()
+                .any(|s| s.text == "a" && s.revision == Some(LineKind::Added))
+        );
+    }
+
+    #[test]
     fn inserted_sentence_keeps_one_paragraph_and_marks_only_new_text() {
         use crate::shell::markdown::{Link, Style};
 
@@ -799,8 +857,11 @@ mod tests {
             let [row] = rows.as_slice() else {
                 panic!("expected a single paragraph");
             };
-            let Some(edits::Revision::Prose(cell)) = row.revision.as_deref() else {
+            let Some(edits::Revision::Prose(cells)) = row.revision.as_deref() else {
                 panic!("expected an inline revision instead of two blocks");
+            };
+            let [cell] = cells.as_slice() else {
+                panic!("expected exactly one paragraph")
             };
             let text = |kind| {
                 cell.spans

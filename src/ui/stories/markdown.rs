@@ -2,6 +2,22 @@
 use super::{Story, StoryState};
 use crate::ui::{DiffMode, context::widgets, pulls::file_preview::Preview};
 
+fn linked_diff(
+    path: &'static str,
+    before: &'static str,
+    source: &'static str,
+) -> Box<dyn StoryState> {
+    let mut fixture = Fixture {
+        active: true,
+        path,
+        before: Some(before),
+        source,
+        ..Fixture::default()
+    };
+    fixture.preview.linked = true;
+    Box::new(fixture)
+}
+
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
@@ -52,21 +68,44 @@ pub(super) fn stories() -> Vec<Story> {
             group: "Markdown",
             name: "Inserted sentence with link and code",
             make: || {
-                let mut fixture = Fixture {
-                    active: true,
-                    path: "README.md",
-                    before: Some(
-                        r"Check the protocol requirements and billing restrictions in [subscription support](docs/subscription-agents.md).
+                linked_diff(
+                    "README.md",
+                    r"Check the protocol requirements and billing restrictions in [subscription support](docs/subscription-agents.md).
 The adapters have only been tested offline. Try a synthetic question before sharing code.",
-                    ),
-                    source: r"Check the protocol requirements and billing restrictions in [subscription support](docs/subscription-agents.md).
+                    r"Check the protocol requirements and billing restrictions in [subscription support](docs/subscription-agents.md).
 For missing models or protocol errors, [capture one Codex session](docs/diagnostics.md#capture-one-run-for-sharing)
 with `--codex-log FILE` and review the file before sharing.
 The adapters have only been tested offline. Try a synthetic question before sharing code.",
-                    ..Fixture::default()
-                };
-                fixture.preview.linked = true;
-                Box::new(fixture)
+                )
+            },
+        },
+        Story {
+            folder: "Integrations/Files",
+            tags: &["markdown", "preview", "diff"],
+            group: "Markdown",
+            name: "Replacements and shifted paragraphs",
+            make: || {
+                linked_diff(
+                    "docs/diagnostics.md",
+                    r"Tracing is off by default. It writes to stderr on the protocol worker. Time is
+relative to the first traced client in the process. Outbound lines mark attempted sends. Inbound
+lines report the decision at dispatch. A response can pass dispatch and still fail later checks.
+
+## Follow-ups
+
+Direct chat starts with the question. Read [the guide](https://example.org) for details.",
+                    r"For stderr only, use `REVIEWABLE_CODEX_TRACE=1 target/debug/reviewable`.
+Only share lines beginning with `codex +`. Both forms of tracing are off by default.
+Time is
+relative to the first traced client in the process. Outbound lines mark attempted sends. Inbound
+lines report the decision at dispatch. A response can pass dispatch and still fail later checks.
+
+## Follow-ups
+
+Queue a message while the answer is streaming.
+
+Direct chat starts with a question. Read [the guide](https://example.org) for details.",
+                )
             },
         },
         Story {
