@@ -22,6 +22,22 @@ fn linked_diff(
     Box::new(fixture)
 }
 
+fn long_document() -> Box<dyn StoryState> {
+    static ARTICLE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        use std::fmt::Write as _;
+        let mut text = String::from("# Release notes\n\n");
+        for i in 1..=128 {
+            writeln!(text, "**Change {i}.** Select part of this sentence and narrow the window. Check the line breaks, scroll to another paragraph and widen the window again.\n").expect("write to String");
+        }
+        text
+    });
+    Box::new(Fixture {
+        active: true,
+        source: &ARTICLE,
+        ..Fixture::default()
+    })
+}
+
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
@@ -43,21 +59,7 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &["markdown", "preview", "layout"],
             group: "Markdown",
             name: "Resize a long document",
-            make: || {
-                static ARTICLE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-                    use std::fmt::Write as _;
-                    let mut text = String::from("# Release notes\n\n");
-                    for i in 1..=128 {
-                        writeln!(text, "**Change {i}.** Select part of this sentence and narrow the window. Check the line breaks, scroll to another paragraph and widen the window again.\n").expect("write to String");
-                    }
-                    text
-                });
-                Box::new(Fixture {
-                    active: true,
-                    source: &ARTICLE,
-                    ..Fixture::default()
-                })
-            },
+            make: long_document,
         },
         Story {
             folder: "Integrations/Files",
