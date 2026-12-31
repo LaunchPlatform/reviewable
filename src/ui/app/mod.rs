@@ -2026,14 +2026,11 @@ impl super::ReviewApp {
 
 impl eframe::App for super::ReviewApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        super::context::poll(
-            ctx,
-            &self.tabs,
-            self.session.as_ref().map(|s| s.root.as_path()),
-        );
+        super::context::poll(ctx, &self.tabs);
         self.github.sync_pages(&self.tabs);
         self.github.poll(ctx);
         self.poll_background(ctx);
+        super::context::providers(ctx, self.session.as_ref().map(|s| s.root.as_path()));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

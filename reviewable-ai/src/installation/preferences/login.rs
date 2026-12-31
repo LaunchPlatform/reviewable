@@ -2,8 +2,8 @@
 //! login gets a new ID so late token refreshes cannot resurrect a signed-out
 //! account or overwrite another window's replacement login.
 use super::{
-    Agent, AtomicBool, Installation, Ordering, Path, PathBuf, Record, Result, directory, load,
-    location, lock, select, write,
+    Agent, AtomicBool, Checkout, Installation, Ordering, Path, PathBuf, Record, Result, directory,
+    load, location, lock, select, write,
 };
 use crate::connection::Connection;
 use serde::{Deserialize, Serialize};
@@ -47,7 +47,7 @@ impl Vault for Keyring {
     }
 }
 
-pub(super) fn delete(dir: &Path, root: &Path, agent: Agent) -> Result<()> {
+pub(super) fn delete(dir: &Path, root: &Checkout, agent: Agent) -> Result<()> {
     if agent == Agent::Codex
         && let Some(id) = load(dir, root, agent).and_then(|r| r.login)
     {
@@ -68,9 +68,9 @@ impl std::fmt::Debug for SavedLogin {
 }
 
 impl SavedLogin {
-    /// Look up only the approval reference. Call on a worker with an open checkout.
+    /// Look up only the approval reference. Call on a worker at window startup.
     #[must_use]
-    pub fn find(root: &Path) -> Option<Self> {
+    pub fn find(root: &Checkout) -> Option<Self> {
         load(&directory().ok()?, root, Agent::Codex)?
             .login
             .map(Self)
@@ -80,7 +80,7 @@ impl SavedLogin {
     ///
     /// # Errors
     /// Reports unsafe storage or an unavailable keyring.
-    pub fn sign_out(&self, root: &Path) -> Result<()> {
+    pub fn sign_out(&self, root: &Checkout) -> Result<()> {
         clear(&directory()?, root, &Keyring, &self.0)
     }
 
@@ -88,11 +88,11 @@ impl SavedLogin {
     ///
     /// # Errors
     /// Rejects changed installations, inaccessible credentials and failed account checks.
-    pub fn resume(&self, root: &Path, cancel: &AtomicBool) -> Result<Connection> {
+    pub fn resume(&self, root: &Checkout, cancel: &AtomicBool) -> Result<Connection> {
         restore(directory()?, root, cancel, Box::new(Keyring), &self.0)
     }
 }
-fn clear(dir: &Path, root: &Path, vault: &dyn Vault, expected: &str) -> Result<()> {
+fn clear(dir: &Path, root: &Checkout, vault: &dyn Vault, expected: &str) -> Result<()> {
     let path = location(dir, root, Agent::Codex)?;
     if !dir.exists() {
         return Ok(());
@@ -110,7 +110,7 @@ fn clear(dir: &Path, root: &Path, vault: &dyn Vault, expected: &str) -> Result<(
 
 fn restore(
     dir: PathBuf,
-    root: &Path,
+    root: &Checkout,
     cancel: &AtomicBool,
     vault: Box<dyn Vault>,
     id: &str,
@@ -130,7 +130,7 @@ fn restore(
     let process = cli.launch_with_auth(root, cancel, Some(&secret.auth))?;
     let login = Login {
         dir,
-        root: root.into(),
+        root: root.clone(),
         record,
         vault,
         previous: Some(secret),
@@ -140,18 +140,18 @@ fn restore(
 
 pub(crate) struct Login {
     dir: PathBuf,
-    root: PathBuf,
+    root: Checkout,
     record: Record,
     vault: Box<dyn Vault>,
     previous: Option<Secret>,
 }
 impl Login {
-    pub(crate) fn new(cli: &Installation, root: &Path) -> Option<Self> {
+    pub(crate) fn new(cli: &Installation, root: &Checkout) -> Option<Self> {
         let dir = directory().ok()?;
         let record = load(&dir, root, Agent::Codex)?;
         (cli.agent == Agent::Codex && record.matches(cli)).then(|| Self {
             dir,
-            root: root.into(),
+            root: root.clone(),
             record,
             vault: Box::new(Keyring),
             previous: None,

@@ -2,7 +2,7 @@
 
 ## Using the experimental connection
 
-1. Install the official CLI on Unix. Open a checkout and go to
+1. Install the official CLI on Unix. With or without a repository open, go to
    **Project → AI models… → Add model** and select **Codex CLI** or **Grok Build**. **Find codex** or **Find grok**
    checks your saved choice first, then searches absolute `PATH` entries
    in order, skipping unsafe candidates. Desktop fallback directories
@@ -28,7 +28,7 @@
    keyring cannot save the login, the connection lasts for this window.
    **Approve once** and Grok sign-ins always last for this window only.
 
-   When a checkout opens, Reviewable checks the remembered executable and
+   At startup, Reviewable checks the remembered executable and
    starts Codex in a fresh private home with just the saved authentication.
    It rechecks the account, subscription quota and model list before enabling
    saved models. No browser opens and no code is sent. If the check fails,
@@ -47,8 +47,7 @@
    HTTP console require a direct model.
 4. Closing the window ends its process and preserves any saved login.
    **Remove** clears the saved models, names and permissions, ends this window’s connection and removes the saved Codex login.
-   If Codex has not yet checked for a saved login, open a checkout before
-   removing it. Other running windows keep their own processes. If deletion fails, unlock
+   For Codex, wait for the startup sign-in check to finish before removing it. Other running windows keep their own processes. If deletion fails, unlock
    your keyring and retry **Remove**. To hide a model and clear its display name while staying signed in, move it back to **Available** and choose **Update**. A Codex overload or invalid-parameters
    rejection before a turn starts keeps the model available for manual
    **Retry**. Each attempt rechecks the account, quota and model. The
@@ -58,6 +57,13 @@
    subscription never redirects to another provider or uses a saved API key.
 
 ## Compatibility and limits
+
+- Opening, switching or closing a repository keeps the signed-in process.
+  Reviewable excludes Git worktrees from CLI paths and approval storage even
+  before opening a project. It checks intermediate symlinks as well as the
+  resolved path. If the open checkout contains the entry point, executable
+  or private CLI home, Reviewable ends that connection. Choose a trusted
+  installation outside the checkout to reconnect.
 
 - Reviewable checks the file and checkout boundary again before protocol
   testing and sign-in. Mutable hard links are blocked. Read-only files in

@@ -55,6 +55,7 @@ enum Event {
 /// Authenticated session handle. Never included in history or the HTTP registry.
 #[derive(Clone)]
 pub struct Connection {
+    paths: Arc<crate::worker::SessionPaths>,
     reference: Option<SavedLogin>,
     saved: Arc<AtomicBool>,
     efforts: Arc<Efforts>,
@@ -76,6 +77,7 @@ impl Connection {
         mut login: Option<Login>,
         open: impl FnOnce(&str) -> Result<()>,
     ) -> Result<Self> {
+        let paths = Arc::clone(&process.paths);
         let (mut client, caps) = match process.agent() {
             Agent::Codex => {
                 crate::codex::trace::event("session connecting");
@@ -218,6 +220,7 @@ impl Connection {
             })
             .map_err(|_| CLOSED)?;
         Ok(Self {
+            paths,
             reference,
             saved,
             capabilities,
@@ -273,7 +276,19 @@ impl Connection {
     /// Whether the protocol worker ended after a failed or interrupted turn.
     #[must_use]
     pub fn closed(&self) -> bool {
-        self.owner.is_finished()
+        self.owner.is_finished() || self.paths.blocked.load(Ordering::Acquire)
+    }
+
+    /// Whether an idle process needs a worker to check a new checkout.
+    #[must_use]
+    pub fn needs_check(&self) -> bool {
+        self.paths.changed() && !self.closed()
+    }
+
+    /// Recheck the entry, target and private home off the UI thread.
+    /// A conflict permanently retires this connection, including its clones.
+    pub fn check_checkout(&self) {
+        let _ = self.paths.check();
     }
 
     /// The models advertised by this window's login.

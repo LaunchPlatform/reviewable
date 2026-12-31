@@ -56,10 +56,9 @@ fn exercise(scenario: &str) {
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
         .expect("fixture directory");
-    let root = temp.path().join("repo");
+    let root = Checkout::default();
     let dir = temp.path().join("prefs");
     let cli = temp.path().join("codex");
-    fs::create_dir(&root).expect("checkout");
     write_cli(scenario, temp.path(), &dir, &cli);
     let cancel = AtomicBool::new(false);
     let inspected = Installation::inspect(Agent::Codex, cli.clone(), &root).expect("inspect");

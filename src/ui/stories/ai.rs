@@ -156,6 +156,13 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Add model",
             make: || Box::new(Example(Settings::chooser_example(), Registry::default())),
         },
+        Story {
+            folder: "Components/Preferences",
+            tags: &["ai", "codex", "custom path", "no checkout"],
+            group: "Settings",
+            name: "CLI setup without a repository",
+            make: || Box::new(Example(Settings::cli_setup_example(), Registry::default())),
+        },
         #[cfg(feature = "bedrock")]
         Story {
             folder: "Components/Preferences",

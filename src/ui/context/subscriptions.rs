@@ -4,7 +4,7 @@ use super::{Worker, models::Registry};
 use crate::ui::kit;
 use egui::Ui;
 use reviewable_ai::connection::Connection;
-use reviewable_ai::installation::{self, Installation, SavedLogin};
+use reviewable_ai::installation::{self, Checkout, Installation, SavedLogin};
 use reviewable_ai::{Agent, Billing, Capabilities};
 use std::path::{Path, PathBuf};
 
@@ -23,32 +23,29 @@ impl Check {
         self,
         agent: Agent,
         cli: Option<Installation>,
-        root: Option<PathBuf>,
+        root: &Checkout,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Outcome {
-        let Some(root) = root else {
-            return Outcome::Located(Err("Open a checkout to check this installation."), false);
-        };
         let input = cli.ok_or("Check the installation again.");
         match self {
             Self::Locate(custom) => {
-                let result = installation::discover(agent, custom, &root, cancel);
+                let result = installation::discover(agent, custom, root, cancel);
                 Outcome::Located(result.candidate.map(Candidate::Real), result.preferred)
             }
             Self::Remember => Outcome::Preference(
                 input
-                    .and_then(|cli| installation::remember(&cli, &root, cancel))
+                    .and_then(|cli| installation::remember(&cli, root, cancel))
                     .map(|_| true),
             ),
-            Self::Forget => Outcome::Preference(installation::forget(agent, &root).map(|()| false)),
+            Self::Forget => Outcome::Preference(installation::forget(agent, root).map(|()| false)),
             Self::RememberAccount => Outcome::Connected(
-                input.and_then(|cli| installation::sign_in_remembered(&cli, &root, cancel)),
+                input.and_then(|cli| installation::sign_in_remembered(&cli, root, cancel)),
             ),
             Self::Account => {
-                Outcome::Connected(input.and_then(|cli| installation::sign_in(&cli, &root, cancel)))
+                Outcome::Connected(input.and_then(|cli| installation::sign_in(&cli, root, cancel)))
             }
             Self::Protocol => {
-                Outcome::Checked(input.and_then(|cli| installation::probe(&cli, &root, cancel)))
+                Outcome::Checked(input.and_then(|cli| installation::probe(&cli, root, cancel)))
             }
         }
     }
@@ -99,8 +96,10 @@ enum Verification {
 
 #[derive(Default)]
 struct Setup {
-    root: Option<PathBuf>,
+    checkout: Checkout,
+    validating: Option<Worker<()>>,
     restoring: Option<Worker<Outcome>>,
+    login_checked: bool,
     saved_login: Option<SavedLogin>,
     fixture: bool,
     example_preference: Option<PathBuf>,
@@ -252,13 +251,7 @@ fn refresh_controls(ui: &mut Ui, setup: &Setup) -> Option<Action> {
     action
 }
 
-fn panel(
-    ui: &mut Ui,
-    prefs: &Preferences,
-    preset: &Preset,
-    setup: &mut Setup,
-    repository: Option<&Path>,
-) -> Option<Action> {
+fn panel(ui: &mut Ui, prefs: &Preferences, preset: &Preset, setup: &mut Setup) -> Option<Action> {
     let mut action = None;
     let account = setup
         .account
@@ -308,12 +301,8 @@ fn panel(
         }
     });
     ui.add_space(4.);
-    if !cfg!(unix) || (repository.is_none() && !setup.fixture) {
-        ui.weak(if cfg!(unix) {
-            "Open a checkout to connect this CLI."
-        } else {
-            "CLI sign-in requires Unix."
-        });
+    if !cfg!(unix) {
+        ui.weak("CLI sign-in requires Unix.");
         return None;
     }
     if setup.restoring.is_some() {
@@ -427,8 +416,9 @@ impl Setup {
 
     fn finish(&mut self, result: Outcome) {
         match result {
-            Outcome::Restored(None) => {}
+            Outcome::Restored(None) => self.login_checked = true,
             Outcome::Restored(Some((login, result))) => {
+                self.login_checked = true;
                 self.preferred = true;
                 self.saved_login = Some(login);
                 self.finish(Outcome::Connected(result));
@@ -495,10 +485,7 @@ impl Setup {
     fn sign_out(&mut self, ctx: &egui::Context) {
         self.disconnect("");
         if let Some(login) = self.saved_login.clone() {
-            let Some(root) = self.root.clone() else {
-                self.status = "Open a checkout to remove the saved sign-in.".into();
-                return;
-            };
+            let root = self.checkout.clone();
             self.status = "Removing saved sign-in…".into();
             self.preference = Worker::start("codex-sign-out", ctx.clone(), move |_| {
                 Outcome::SignedOut(login.sign_out(&root))
@@ -514,6 +501,7 @@ impl Setup {
         // A refresh failure can end the session while the editor is still open.
         self.checking = None;
         self.inactive.clear();
+        self.validating = None;
         self.connection = None;
         self.account = None;
         if self.verification == Verification::Configured {
@@ -571,15 +559,9 @@ impl Setup {
         self.finish(result);
     }
 
-    fn show(
-        &mut self,
-        ui: &mut Ui,
-        preset: &Preset,
-        repository: Option<&Path>,
-        prefs: &Preferences,
-    ) {
+    fn show(&mut self, ui: &mut Ui, preset: &Preset, prefs: &Preferences) {
         ui.push_id(preset.binary, |ui| {
-            let event = panel(ui, prefs, preset, self, repository);
+            let event = panel(ui, prefs, preset, self);
             let action = if let Some(check) = self.pending.take() {
                 Some(Action::Run(check))
             } else {
@@ -623,7 +605,7 @@ impl Setup {
                         Some(Candidate::Real(cli)) => Some(cli.clone()),
                         _ => None,
                     };
-                    let root = repository.map(Path::to_owned);
+                    let root = self.checkout.clone();
                     self.status.clear();
                     let slot = if matches!(check, Check::Remember | Check::Forget) {
                         &mut self.preference
@@ -631,7 +613,7 @@ impl Setup {
                         &mut self.checking
                     };
                     *slot = Worker::start("subscription-check", ui.ctx().clone(), move |cancel| {
-                        check.run(agent, cli, root, cancel)
+                        check.run(agent, cli, &root, cancel)
                     })
                     .ok();
                     if slot.is_none() {
@@ -661,6 +643,7 @@ impl Setup {
 
 #[derive(Default)]
 pub(in crate::ui) struct Subscriptions {
+    started: bool,
     codex: Setup,
     grok: Setup,
     logged_models: Option<crate::diagnostics::capture::Models>,
@@ -682,27 +665,41 @@ impl Subscriptions {
         }
     }
 
-    pub(super) fn startup(&mut self, ctx: &egui::Context, repository: Option<&Path>) {
-        let setup = &mut self.codex;
-        if setup.fixture || setup.root.as_deref() == repository {
+    pub(super) fn startup(
+        &mut self,
+        ctx: &egui::Context,
+        repository: Option<&Path>,
+        lookup: impl FnOnce(&Checkout) -> Option<SavedLogin> + Send + 'static,
+    ) {
+        for setup in [&mut self.codex, &mut self.grok] {
+            setup.checkout.update(repository);
+            let _ = Worker::poll(&mut setup.validating);
+            if setup.validating.is_none()
+                && let Some(connection) = &setup.connection
+                && connection.needs_check()
+            {
+                let session = connection.clone();
+                setup.validating = Worker::start("check-cli-paths", ctx.clone(), move |cancel| {
+                    if !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        session.check_checkout();
+                    }
+                })
+                .ok();
+            }
+        }
+        if self.started || self.codex.fixture || !cfg!(unix) {
             return;
         }
-        let first = setup.root.is_none() || setup.restoring.is_some();
-        setup.restoring = None;
-        setup.root = repository.map(Path::to_owned);
-        if first
-            && !setup.busy()
-            && setup.account.is_none()
-            && let Some(root) = setup.root.clone()
-        {
-            setup.restoring = Worker::start("restore-codex", ctx.clone(), move |cancel| {
-                Outcome::Restored(SavedLogin::find(&root).map(|login| {
-                    let result = login.resume(&root, cancel);
-                    (login, result)
-                }))
-            })
-            .ok();
-        }
+        self.started = true;
+        let setup = &mut self.codex;
+        let root = setup.checkout.clone();
+        setup.restoring = Worker::start("restore-codex", ctx.clone(), move |cancel| {
+            Outcome::Restored(lookup(&root).map(|login| {
+                let result = login.resume(&root, cancel);
+                (login, result)
+            }))
+        })
+        .ok();
     }
 
     pub(super) fn status(&self, index: usize) -> Option<&str> {
@@ -711,7 +708,7 @@ impl Subscriptions {
             Some("Checking saved sign-in…")
         } else if setup.account.is_none()
             && !setup.status.is_empty()
-            && (setup.saved_login.is_some() || (index == 0 && setup.root.is_none()))
+            && (setup.saved_login.is_some() || (index == 0 && !setup.login_checked))
         {
             Some(&setup.status)
         } else if setup.keyring_failed() {
@@ -834,16 +831,14 @@ impl Subscriptions {
     ) {
         let (setup, preset) = self.setup(index);
         setup.draft = None;
-        // Codex only checks for a remembered login after a checkout opens.
-        // Until then an empty saved_login does not mean we are signed out.
+        // An empty saved_login is conclusive only after the startup lookup.
         if cfg!(unix)
             && preset.agent == Agent::Codex
             && !setup.fixture
-            && setup.root.is_none()
+            && !setup.login_checked
             && setup.account.is_none()
         {
-            setup.status =
-                "Open a checkout to check for a saved Codex sign-in, then choose Remove.".into();
+            setup.status = "Check for a saved Codex sign-in before removing this provider.".into();
             return;
         }
         setup.sign_out(ctx);
@@ -851,15 +846,9 @@ impl Subscriptions {
         self.sync_models(registry);
     }
 
-    pub(super) fn show(
-        &mut self,
-        ui: &mut Ui,
-        repository: Option<&Path>,
-        prefs: &Preferences,
-        index: usize,
-    ) {
+    pub(super) fn show(&mut self, ui: &mut Ui, prefs: &Preferences, index: usize) {
         let (setup, preset) = self.setup(index);
-        setup.show(ui, &preset, repository, prefs);
+        setup.show(ui, &preset, prefs);
     }
 
     pub(super) fn edit_saved(&mut self, ui: &mut Ui, prefs: &Preferences, index: usize) {
@@ -981,6 +970,30 @@ impl Subscriptions {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn startup_without_checkout_restores_once_across_repository_changes() {
+        let ctx = egui::Context::default();
+        let mut settings = Subscriptions::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        settings.startup(&ctx, None, move |_| {
+            tx.send(()).unwrap();
+            None
+        });
+        assert!(settings.restoring(0));
+        rx.recv_timeout(std::time::Duration::from_secs(3))
+            .expect("startup lookup");
+        let (tx, rx) = std::sync::mpsc::channel();
+        settings.codex.restoring = Some(Worker::fixture(std::sync::Arc::default(), rx));
+        for root in [Some(Path::new("/first")), Some(Path::new("/second")), None] {
+            settings.startup(&ctx, root, |_| None);
+        }
+        assert!(tx.send(Outcome::Restored(None)).is_ok());
+        settings.poll(&mut Registry::default());
+        settings.startup(&ctx, Some(Path::new("/third")), |_| None);
+        assert!(!settings.restoring(0));
+    }
+
     #[test]
     fn restoration_survives_closed_settings_and_keeps_signed_out_models_offline() {
         let mut settings = Subscriptions::default();
@@ -1044,7 +1057,7 @@ mod tests {
         with(&ctx, |s| {
             s.book.models.cli[0].selected = vec!["gpt-6.3-astra".into(), "gpt-6.2-sol".into()];
         });
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| models::page(ui, None));
+        let mut output = ctx.run_ui(egui::RawInput::default(), models::page);
         output.textures_delta.clear();
         let labels = output
             .shapes
@@ -1129,7 +1142,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let labels = || {
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| models::page(ui, None));
+            let mut output = ctx.run_ui(egui::RawInput::default(), models::page);
             output.textures_delta.clear();
             output
                 .shapes
@@ -1234,12 +1247,23 @@ mod tests {
         let ctx = egui::Context::default();
         settings.remove_provider(&ctx, &mut registry, 0);
         assert_eq!(registry.cli[0].selected, ["codex-model"]);
-        assert!(settings.status(0).is_some_and(|s| s.contains("checkout")));
+        assert!(
+            settings
+                .status(0)
+                .is_some_and(|s| s.contains("saved Codex sign-in"))
+        );
         settings.remove_provider(&ctx, &mut registry, 1);
         assert!(!settings.configured(1, &registry.cli[1]));
 
-        settings.codex.root = Some(PathBuf::from("/example"));
-        settings.codex.finish(Outcome::Restored(None));
+        settings.startup(&ctx, None, |_| None);
+        settings.remove_provider(&ctx, &mut registry, 0);
+        assert_eq!(registry.cli[0].selected, ["codex-model"]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while settings.restoring(0) {
+            assert!(std::time::Instant::now() < deadline);
+            settings.poll(&mut registry);
+            std::thread::yield_now();
+        }
         settings.remove_provider(&ctx, &mut registry, 0);
         assert!(!settings.configured(0, &registry.cli[0]));
     }

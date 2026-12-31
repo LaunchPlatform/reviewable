@@ -3,6 +3,8 @@ use crate::Agent;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod checkout;
+pub use checkout::Checkout;
 mod preferences;
 pub(crate) use preferences::login::Login;
 pub use preferences::login::SavedLogin;
@@ -52,7 +54,7 @@ fn binary(agent: Agent) -> &'static str {
 
 fn find(
     agent: Agent,
-    repository: &Path,
+    repository: &Checkout,
     path: &std::ffi::OsStr,
     fallback: Vec<PathBuf>,
     cancel: &AtomicBool,
@@ -108,14 +110,15 @@ impl Installation {
     ///
     /// # Errors
     /// Rejects unsafe permissions, checkout paths and non-executable files.
-    pub fn inspect(agent: Agent, entry: PathBuf, repository: &Path) -> Result<Self, &'static str> {
-        let root = repository
-            .canonicalize()
-            .map_err(|_| "Open a checkout first.")?;
+    pub fn inspect(
+        agent: Agent,
+        entry: PathBuf,
+        repository: &Checkout,
+    ) -> Result<Self, &'static str> {
         if !entry.is_absolute() || !executable(&entry) {
             return Err("Enter an absolute path to an executable file.");
         }
-        let target = crate::worker::resolve(&entry, &root).map_err(
+        let target = crate::worker::resolve(&entry, repository).map_err(
             |_| "Choose a CLI outside the checkout with secure file and directory permissions.",
         )?;
         if [&entry, &target]
@@ -165,7 +168,7 @@ impl Installation {
 
     pub(crate) fn launch(
         &self,
-        repository: &Path,
+        repository: &Checkout,
         cancel: &AtomicBool,
     ) -> Result<crate::worker::Process, &'static str> {
         self.launch_with_auth(repository, cancel, None)
@@ -173,7 +176,7 @@ impl Installation {
 
     fn launch_with_auth(
         &self,
-        repository: &Path,
+        repository: &Checkout,
         cancel: &AtomicBool,
         auth: Option<&str>,
     ) -> Result<crate::worker::Process, &'static str> {
@@ -182,7 +185,7 @@ impl Installation {
         }
         crate::worker::Process::launch_checked(
             self.agent,
-            &self.target,
+            &self.entry,
             repository,
             cancel,
             auth,
@@ -204,7 +207,7 @@ impl Installation {
 /// Rejects unsupported entry points, accounts, billing or model lists.
 pub fn sign_in(
     installation: &Installation,
-    repository: &Path,
+    repository: &Checkout,
     cancel: &AtomicBool,
 ) -> Result<crate::connection::Connection, &'static str> {
     browser_login(installation, repository, cancel, None)
@@ -217,7 +220,7 @@ pub fn sign_in(
 /// Rejects failed launches, browser login and unverified accounts.
 pub fn sign_in_remembered(
     installation: &Installation,
-    repository: &Path,
+    repository: &Checkout,
     cancel: &AtomicBool,
 ) -> Result<crate::connection::Connection, &'static str> {
     browser_login(
@@ -230,7 +233,7 @@ pub fn sign_in_remembered(
 
 fn browser_login(
     installation: &Installation,
-    repository: &Path,
+    repository: &Checkout,
     cancel: &AtomicBool,
     login: Option<Login>,
 ) -> Result<crate::connection::Connection, &'static str> {
@@ -249,7 +252,7 @@ fn browser_login(
 /// Rejects unsupported entry points and malformed handshakes.
 pub fn probe(
     installation: &Installation,
-    repository: &Path,
+    repository: &Checkout,
     cancel: &AtomicBool,
 ) -> Result<String, &'static str> {
     let process = installation.launch(repository, cancel)?;
@@ -274,6 +277,32 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     #[test]
+    fn unopened_worktree_cannot_supply_a_cli_or_an_intermediate_link() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let repo = dir.path().join("unopened");
+        let active = dir.path().join("active");
+        std::fs::create_dir(&repo).unwrap();
+        std::fs::create_dir(&active).unwrap();
+        std::fs::write(repo.join(".git"), "gitdir: elsewhere").unwrap();
+        let vendor = dir.path().join("vendor");
+        std::fs::write(&vendor, "#!/bin/sh\nexit 1").unwrap();
+        std::fs::set_permissions(&vendor, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let local = repo.join("local");
+        std::fs::copy(&vendor, &local).unwrap();
+        let alias = dir.path().join("alias");
+        symlink(&vendor, repo.join("out")).unwrap();
+        symlink(repo.join("out"), &alias).unwrap();
+        for agent in [Agent::Codex, Agent::GrokBuild] {
+            for path in [&local, &alias] {
+                assert!(
+                    Installation::inspect(agent, path.clone(), &Checkout::from(active.as_path()))
+                        .is_err()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn external_hard_links_to_checkout_programs_cannot_be_approved() {
         let dir = tempfile::Builder::new()
             .permissions(std::fs::Permissions::from_mode(0o700))
@@ -287,7 +316,10 @@ mod tests {
         let link = dir.path().join("custom");
         std::fs::hard_link(&file, &link).unwrap();
         for agent in [Agent::Codex, Agent::GrokBuild] {
-            assert!(Installation::inspect(agent, link.clone(), &repo).is_err());
+            assert!(
+                Installation::inspect(agent, link.clone(), &Checkout::from(repo.as_path()))
+                    .is_err()
+            );
         }
     }
 
@@ -307,28 +339,30 @@ mod tests {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         symlink(&target, &link).unwrap();
-        let inspect = || Installation::inspect(Agent::Codex, link.clone(), &repo);
+        let checkout = Checkout::from(repo.as_path());
+        let inspect =
+            || Installation::inspect(Agent::Codex, link.clone(), &Checkout::from(repo.as_path()));
         let cancel = AtomicBool::new(false);
         let mut cli = inspect().unwrap();
         assert_eq!(cli.target(), target.canonicalize().unwrap());
         assert_eq!(
-            probe(&cli, &repo, &cancel),
+            probe(&cli, &checkout, &cancel),
             Err("Approve this CLI before running it.")
         );
         cli.approve();
-        assert!(cli.launch(dir.path(), &cancel).is_err());
+        assert!(cli.launch(&Checkout::from(dir.path()), &cancel).is_err());
         let changed = Err("CLI changed. Check the installation again.");
         std::fs::remove_file(&link).unwrap();
         symlink(&replacement, &link).unwrap();
-        assert_eq!(probe(&cli, &repo, &cancel), changed);
+        assert_eq!(probe(&cli, &checkout, &cancel), changed);
         let mut cli = inspect().unwrap();
         cli.approve();
         std::fs::rename(&target, &replacement).unwrap();
-        assert_eq!(probe(&cli, &repo, &cancel), changed);
+        assert_eq!(probe(&cli, &checkout, &cancel), changed);
         std::fs::rename(&replacement, repo.join("tool")).unwrap();
         symlink(repo.join("tool"), &replacement).unwrap();
         assert!(inspect().is_err());
-        assert!(cli.launch(&repo, &cancel).is_err());
+        assert!(cli.launch(&checkout, &cancel).is_err());
     }
 
     #[test]
@@ -354,8 +388,15 @@ mod tests {
             let entry = profile.join(name);
             symlink(store.join(name), &entry).unwrap();
             let cancel = AtomicBool::new(false);
-            let search =
-                |path: &std::ffi::OsStr| find(agent, &repo, path, vec![fallback.clone()], &cancel);
+            let search = |path: &std::ffi::OsStr| {
+                find(
+                    agent,
+                    &Checkout::from(repo.as_path()),
+                    path,
+                    vec![fallback.clone()],
+                    &cancel,
+                )
+            };
             let path = std::env::join_paths([Path::new("."), &repo, &profile]).unwrap();
             let cli = search(&path).unwrap();
             assert_eq!(cli.entry(), entry);

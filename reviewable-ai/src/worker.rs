@@ -2,11 +2,11 @@
 //! A fresh home prevents reuse of user CLI routing, credentials and hooks.
 //! This is transport isolation, not a sandbox for arbitrary executables.
 
-use crate::Agent;
+use crate::{Agent, installation::Checkout};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -37,6 +37,7 @@ pub fn wait_for_cleanup() {
 /// A single session. The only output queue is a buffered OS pipe.
 /// Drop on the worker thread to tear down the process group and private home.
 pub struct Process {
+    pub(crate) paths: Arc<SessionPaths>,
     runtime: Runtime,
     child: Child,
     input: ChildStdin,
@@ -59,25 +60,62 @@ impl std::fmt::Debug for Process {
     }
 }
 
-/// Validate the entry point as well as the file it resolves to. A directory
-/// alias into the checkout can otherwise hide an outward-pointing symlink.
-pub(crate) fn resolve(executable: &Path, root: &Path) -> Result<std::path::PathBuf> {
+// Existing sessions also observe checkout changes during browser login,
+// discovery and turns. Never run these filesystem checks on the UI thread.
+pub(crate) struct SessionPaths {
+    checkout: Checkout,
+    entry: PathBuf,
+    target: PathBuf,
+    home: PathBuf,
+    checked: AtomicU64,
+    pub(crate) blocked: AtomicBool,
+}
+
+impl SessionPaths {
+    pub(crate) fn changed(&self) -> bool {
+        self.checked.load(Ordering::Acquire) != self.checkout.generation()
+    }
+
+    pub(crate) fn check(&self) -> Result<()> {
+        while self.changed() {
+            let generation = self.checkout.generation();
+            if self
+                .checkout
+                .boundary()
+                .and_then(|boundary| {
+                    boundary.outside(&self.entry)?;
+                    boundary.outside(&self.target)?;
+                    boundary.outside(&self.home)
+                })
+                .is_err()
+            {
+                self.blocked.store(true, Ordering::Release);
+                return Err(LAUNCH);
+            }
+            self.checked.store(generation, Ordering::Release);
+        }
+        if self.blocked.load(Ordering::Acquire) {
+            Err(LAUNCH)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub(crate) fn resolve(executable: &Path, checkout: &Checkout) -> Result<PathBuf> {
     if !executable.is_absolute()
-        || !root.is_dir()
         || executable
             .components()
             .any(|c| c == std::path::Component::ParentDir)
     {
         return Err(LAUNCH);
     }
+    let boundary = checkout.boundary().map_err(|()| LAUNCH)?;
     let binary = executable.canonicalize().map_err(|_| LAUNCH)?;
-    if !binary.is_file() || binary.starts_with(root) || executable.starts_with(root) {
+    boundary.outside(executable).map_err(|()| LAUNCH)?;
+    boundary.outside(&binary).map_err(|()| LAUNCH)?;
+    if !binary.is_file() {
         return Err(LAUNCH);
-    }
-    for parent in executable.ancestors().skip(1) {
-        if parent.canonicalize().map_err(|_| LAUNCH)?.starts_with(root) {
-            return Err(LAUNCH);
-        }
     }
     #[cfg(unix)]
     check_installation(&binary)?;
@@ -123,13 +161,20 @@ impl Process {
         repository: &Path,
         cancel: &AtomicBool,
     ) -> Result<Self> {
-        Self::launch_checked(agent, executable, repository, cancel, None, |_| Ok(()))
+        Self::launch_checked(
+            agent,
+            executable,
+            &Checkout::from(repository),
+            cancel,
+            None,
+            |_| Ok(()),
+        )
     }
 
     pub(crate) fn launch_checked(
         agent: Agent,
         executable: &Path,
-        repository: &Path,
+        repository: &Checkout,
         cancel: &AtomicBool,
         auth: Option<&str>,
         verify: impl FnOnce(&Path) -> Result<()>,
@@ -141,13 +186,14 @@ impl Process {
         {
             return Err(LAUNCH);
         }
-        let root = repository.canonicalize().map_err(|_| LAUNCH)?;
-        let binary = resolve(executable, &root)?;
+        let generation = repository.generation();
+        let binary = resolve(executable, repository)?;
         // Ignore TMPDIR from the invoking environment. Never nest in a checkout.
         let temp = Path::new("/tmp").canonicalize().map_err(|_| LAUNCH)?;
-        if temp.starts_with(&root) {
-            return Err(LAUNCH);
-        }
+        repository
+            .boundary()
+            .and_then(|b| b.outside(&temp))
+            .map_err(|()| LAUNCH)?;
         let mut builder = tempfile::Builder::new();
         #[cfg(unix)]
         {
@@ -159,6 +205,15 @@ impl Process {
             .prefix("reviewable-agent-")
             .tempdir_in(temp)
             .map_err(|_| LAUNCH)?;
+        let paths = Arc::new(SessionPaths {
+            checkout: repository.clone(),
+            entry: executable.into(),
+            target: binary.clone(),
+            home: home.path().into(),
+            checked: AtomicU64::new(generation),
+            blocked: AtomicBool::new(false),
+        });
+        paths.check()?;
         if let Some(auth) = auth {
             use std::io::Write;
             if agent != Agent::Codex {
@@ -213,11 +268,13 @@ impl Process {
             let _guard = runtime.enter();
             // Check the approved file after all potentially slow setup.
             verify(&binary)?;
+            paths.check()?;
             command.spawn().map_err(|_| LAUNCH)?
         };
         let input = child.stdin.take().ok_or(LAUNCH)?;
         let output = BufReader::new(child.stdout.take().ok_or(LAUNCH)?);
         Ok(Self {
+            paths,
             runtime,
             child,
             input,
@@ -322,7 +379,7 @@ impl Process {
         } else if Instant::now() >= self.deadline {
             Err(TIMEOUT)
         } else {
-            Ok(())
+            self.paths.check()
         }
     }
 

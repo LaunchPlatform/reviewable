@@ -1,6 +1,6 @@
 //! Local CLI preferences. Never deserialize an approved Installation.
 use super::{
-    Agent, AtomicBool, Installation, Ordering, Path, PathBuf, binary, fallback_dirs, find,
+    Agent, AtomicBool, Checkout, Installation, Ordering, Path, PathBuf, binary, fallback_dirs, find,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -41,10 +41,10 @@ fn directory() -> Result<PathBuf> {
 
 // Check existing ancestors before creating anything. A checkout must never
 // provide an approval file, even via an application data directory symlink.
-fn location(dir: &Path, root: &Path, agent: Agent) -> Result<PathBuf> {
-    let root = root.canonicalize().map_err(|_| STORAGE)?;
+fn location(dir: &Path, root: &Checkout, agent: Agent) -> Result<PathBuf> {
+    let root = root.boundary().map_err(|()| STORAGE)?;
     if !dir.is_absolute()
-        || dir.starts_with(&root)
+        || root.contains(dir)
         || dir
             .components()
             .any(|c| c == std::path::Component::ParentDir)
@@ -60,7 +60,8 @@ fn location(dir: &Path, root: &Path, agent: Agent) -> Result<PathBuf> {
                     return Err(STORAGE);
                 }
                 let actual = parent.canonicalize().map_err(|_| STORAGE)?;
-                if actual.starts_with(&root) || !actual.is_dir() {
+                root.outside(parent).map_err(|()| STORAGE)?;
+                if !actual.is_dir() {
                     return Err(STORAGE);
                 }
                 #[cfg(unix)]
@@ -71,7 +72,7 @@ fn location(dir: &Path, root: &Path, agent: Agent) -> Result<PathBuf> {
     Ok(dir.join(format!("{}.json", binary(agent))))
 }
 
-fn load(dir: &Path, root: &Path, agent: Agent) -> Option<Record> {
+fn load(dir: &Path, root: &Checkout, agent: Agent) -> Option<Record> {
     let file = location(dir, root, agent).ok()?;
     let meta = file.symlink_metadata().ok()?;
     if !meta.is_file() || meta.len() > 65536 {
@@ -113,7 +114,7 @@ pub struct Discovery {
 pub fn discover(
     agent: Agent,
     custom: Option<PathBuf>,
-    root: &Path,
+    root: &Checkout,
     cancel: &AtomicBool,
 ) -> Discovery {
     let saved = directory().ok().and_then(|dir| load(&dir, root, agent));
@@ -123,7 +124,7 @@ pub fn discover(
 fn select(
     agent: Agent,
     custom: Option<PathBuf>,
-    root: &Path,
+    root: &Checkout,
     cancel: &AtomicBool,
     saved: Option<&Record>,
 ) -> Discovery {
@@ -158,11 +159,16 @@ fn select(
 ///
 /// # Errors
 /// Refuses changed executables or unsafe storage locations.
-pub fn remember(cli: &Installation, root: &Path, cancel: &AtomicBool) -> Result<Installation> {
+pub fn remember(cli: &Installation, root: &Checkout, cancel: &AtomicBool) -> Result<Installation> {
     save(&directory()?, cli, root, cancel)
 }
 
-fn save(dir: &Path, cli: &Installation, root: &Path, cancel: &AtomicBool) -> Result<Installation> {
+fn save(
+    dir: &Path,
+    cli: &Installation,
+    root: &Checkout,
+    cancel: &AtomicBool,
+) -> Result<Installation> {
     let mut current = Installation::inspect(cli.agent, cli.entry.clone(), root)?;
     let record = Record::from(&current);
     if record != Record::from(cli) {
@@ -199,11 +205,11 @@ fn write(path: &Path, record: &Record) -> Result<()> {
 ///
 /// # Errors
 /// Refuses unsafe locations or failed writes.
-pub fn forget(agent: Agent, root: &Path) -> Result<()> {
+pub fn forget(agent: Agent, root: &Checkout) -> Result<()> {
     clear(&directory()?, root, agent)
 }
 
-fn clear(dir: &Path, root: &Path, agent: Agent) -> Result<()> {
+fn clear(dir: &Path, root: &Checkout, agent: Agent) -> Result<()> {
     let file = location(dir, root, agent)?;
     if !dir.exists() {
         return Ok(());
@@ -228,12 +234,11 @@ mod tests {
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in("/tmp")
             .unwrap();
-        let root = temp.path().join("checkout");
         let dir = temp.path().join("preferences");
         let entry = temp.path().join("my-cli");
         let first = temp.path().join("v1");
         let second = temp.path().join("v2");
-        fs::create_dir(&root).unwrap();
+        let root = Checkout::default();
         for path in [&first, &second] {
             fs::write(path, "offline").unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -258,8 +263,18 @@ mod tests {
             assert!(saved.candidate.unwrap().approved());
             let manual = reload(Some(second.clone()));
             assert!(!manual.preferred && !manual.candidate.unwrap().approved());
-            let new_root = temp.path();
-            assert!(load(&dir, new_root, agent).is_none());
+            root.update(Some(temp.path()));
+            assert!(load(&dir, &root, agent).is_none());
+            assert!(clear(&dir, &root, agent).is_err());
+            root.update(None);
+            let marker = dir.join(".git");
+            fs::create_dir(&marker).unwrap();
+            fs::write(marker.join("HEAD"), "ref: refs/heads/main").unwrap();
+            assert!(load(&dir, &root, agent).is_none());
+            assert!(save(&dir, &cli, &root, &cancel).is_err());
+            fs::remove_file(marker.join("HEAD")).unwrap();
+            fs::remove_dir(marker).unwrap();
+            assert!(reload(None).candidate.unwrap().approved());
             fs::remove_file(&entry).unwrap();
             assert_eq!(reload(None).candidate, Err(MISSING));
             symlink(&second, &entry).unwrap();
@@ -285,17 +300,18 @@ mod tests {
         fs::create_dir(&root).unwrap();
         fs::write(&path, "fixture").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        let cli = Installation::inspect(Agent::Codex, path, &root).unwrap();
+        let checkout = Checkout::from(root.as_path());
+        let cli = Installation::inspect(Agent::Codex, path, &checkout).unwrap();
         let cancel = AtomicBool::new(false);
         symlink(&root, &dir).unwrap();
-        assert!(save(&dir, &cli, &root, &cancel).is_err());
+        assert!(save(&dir, &cli, &checkout, &cancel).is_err());
         assert!(fs::read_dir(&root).unwrap().next().is_none());
         fs::remove_file(&dir).unwrap();
-        save(&dir, &cli, &root, &cancel).unwrap();
-        let file = location(&dir, &root, Agent::Codex).unwrap();
-        fs::copy(&file, location(&dir, &root, Agent::GrokBuild).unwrap()).unwrap();
-        assert!(load(&dir, &root, Agent::GrokBuild).is_none());
+        save(&dir, &cli, &checkout, &cancel).unwrap();
+        let file = location(&dir, &checkout, Agent::Codex).unwrap();
+        fs::copy(&file, location(&dir, &checkout, Agent::GrokBuild).unwrap()).unwrap();
+        assert!(load(&dir, &checkout, Agent::GrokBuild).is_none());
         fs::set_permissions(&file, fs::Permissions::from_mode(0o666)).unwrap();
-        assert!(load(&dir, &root, Agent::Codex).is_none());
+        assert!(load(&dir, &checkout, Agent::Codex).is_none());
     }
 }

@@ -542,11 +542,19 @@ pub fn finish_subscriptions(ctx: &Context) {
     reviewable_ai::worker::wait_for_cleanup();
 }
 
-pub(super) fn poll(
-    ctx: &Context,
-    tabs: &crate::shell::TabStrip,
-    repository: Option<&std::path::Path>,
-) {
+// Only the application drives real CLI sessions. Storybook also polls
+// context state, but must never access the user's saved sign-in.
+pub(super) fn providers(ctx: &Context, repository: Option<&std::path::Path>) {
+    with(ctx, |s| {
+        s.settings.subscriptions.startup(
+            ctx,
+            repository,
+            reviewable_ai::installation::SavedLogin::find,
+        )
+    });
+}
+
+pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
     with(ctx, |s| {
         if !tabs
             .tabs()
@@ -555,7 +563,6 @@ pub(super) fn poll(
         {
             s.settings.leave();
         }
-        s.settings.subscriptions.startup(ctx, repository);
         s.dirty |= s.settings.poll(&mut s.book.models);
         ctx.data_mut(|d| {
             d.insert_temp(
