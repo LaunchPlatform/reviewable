@@ -1,4 +1,4 @@
-//! Compact a pair of parsed tables on the preview worker.
+//! Merge a pair of parsed tables on the preview worker.
 use super::{Cell, LineKind, Revision, Style, revise_cell};
 use crate::shell::markdown::Span;
 use gix::diff::blob::{Algorithm, Diff, InternedInput};
@@ -100,38 +100,12 @@ pub(super) fn merge(
     {
         return None;
     }
-    let mut rows = align_rows(old, new, &columns);
+    let rows = align_rows(old, new, &columns);
     // Bound the cross product of a tall table and a wide one.
     if rows.len() * columns.len() > 2048 {
         return None;
     }
-    let changed = |&(i, j): &Pair, &(x, y): &Pair| {
-        i.zip(x).map(|(r, c)| &old[r][c]) != j.zip(y).map(|(r, c)| &new[r][c])
-    };
-    let mut keep = vec![false; columns.len()];
-    rows.retain(|row| {
-        let mut edited = false;
-        for (column, visible) in columns.iter().zip(&mut keep) {
-            if changed(row, column) {
-                edited = true;
-                *visible = true;
-            }
-        }
-        edited || row.0 == Some(0)
-    });
-    if !keep.contains(&true) {
-        return None;
-    }
-    // Keep the first shared column for row identity even after a leading insertion.
-    if let Some(label) = columns.iter().position(|(a, b)| a.is_some() && b.is_some()) {
-        keep[label] = true;
-    }
-    let visible: Vec<_> = columns
-        .into_iter()
-        .zip(keep)
-        .filter_map(|(c, k)| k.then_some(c))
-        .collect();
-    let alignments = visible
+    let alignments = columns
         .iter()
         .map(|&(a, b)| match b {
             Some(j) => right[j],
@@ -139,16 +113,24 @@ pub(super) fn merge(
         })
         .collect();
     let mut result = Vec::new();
+    let mut changes = Vec::new();
+    let mut previous_changed = false;
     for (i, j) in rows {
+        let mut changed = false;
         let mut row = Vec::new();
-        for &(x, y) in &visible {
+        for &(x, y) in &columns {
             let before = i.zip(x).map(|(r, c)| take(&mut old[r][c]));
             let after = j.zip(y).map(|(r, c)| take(&mut new[r][c]));
+            changed |= before != after;
             row.push(merge_cell(before, after));
         }
+        if changed && !previous_changed {
+            changes.push(result.len());
+        }
+        previous_changed = changed;
         result.push(row);
     }
-    Some(Revision::Table(alignments, result))
+    Some(Revision::Table(alignments, result, changes))
 }
 
 fn merge_cell(before: Option<Cell>, after: Option<Cell>) -> Cell {
@@ -195,17 +177,46 @@ mod tests {
     use super::*;
     use crate::shell::markdown::Markdown;
 
-    fn compact(old: &str, new: &str) -> Vec<Vec<Cell>> {
+    fn merged(old: &str, new: &str) -> Vec<Vec<Cell>> {
         let mut a = Markdown::parse(old);
         let mut b = Markdown::parse(new);
-        let Some(Revision::Table(_, rows)) = Revision::merge(&mut a.0[0], &mut b.0[0]) else {
-            panic!("expected a compact table")
+        let Some(Revision::Table(_, rows, _)) = Revision::merge(&mut a.0[0], &mut b.0[0]) else {
+            panic!("expected one merged table")
         };
         rows
     }
 
     #[test]
-    fn leading_column_changes_keep_row_labels_and_omit_unchanged_fields() {
+    fn unchanged_machines_separate_the_added_and_removed_rows() {
+        let old = "| Platform | Theme |\n| --- | --- |\n| Linux | Dark |\n| macOS | Light |\n| Windows | Dark |\n| Linux VM | Light |";
+        let new = old
+            .replace("| macOS", "| Steam Deck | Dark |\n| macOS")
+            .replace("| Linux VM | Light |", "");
+        let rows = merged(old, &new);
+        let names: Vec<_> = rows.iter().map(|row| text(&row[0])).collect();
+        assert_eq!(
+            names,
+            [
+                "Platform",
+                "Linux",
+                "Steam Deck",
+                "macOS",
+                "Windows",
+                "Linux VM"
+            ]
+        );
+        for (i, row) in rows.iter().enumerate() {
+            let expected = match i {
+                2 => Some(LineKind::Added),
+                5 => Some(LineKind::Removed),
+                _ => None,
+            };
+            assert!(row.iter().all(|cell| cell.spans[0].revision == expected));
+        }
+    }
+
+    #[test]
+    fn leading_column_changes_keep_row_labels_and_unchanged_fields() {
         let small = "| Name | Count |\n| --- | --- |\n| A | 1 |\n| B | 2 |";
         let large =
             "| Status | Name | Count |\n| --- | --- | --- |\n| OK | A | 1 |\n| Fail | B | 2 |";
@@ -213,13 +224,14 @@ mod tests {
             (small, large, LineKind::Added),
             (large, small, LineKind::Removed),
         ] {
-            let rows = compact(old, new);
+            let rows = merged(old, new);
             assert_eq!(rows.len(), 3);
             for (row, (status, label)) in
                 rows.iter()
                     .zip([("Status", "Name"), ("OK", "A"), ("Fail", "B")])
             {
-                assert_eq!(row.len(), 2);
+                assert_eq!(row.len(), 3);
+                assert_eq!(row[2].spans[0].revision, None);
                 assert_eq!(text(&row[0]), status);
                 assert_eq!(row[0].spans[0].revision, Some(kind));
                 assert_eq!(text(&row[1]), label);
@@ -233,8 +245,9 @@ mod tests {
         let old = "| Name | Count |\n| --- | --- |\n| B | 2 |\n| A | 1 |";
         let new = "| Name | Count |\n| --- | --- |\n| X | 0 |\n| B | 3 |\n| A | 1 |";
         for (before, after, kind) in [(old, new, LineKind::Added), (new, old, LineKind::Removed)] {
-            let rows = compact(before, after);
-            assert_eq!(rows.len(), 3);
+            let rows = merged(before, after);
+            assert_eq!(rows.len(), 4);
+            assert_eq!(text(&rows[3][0]), "A");
             assert_eq!(text(&rows[1][0]), "X");
             assert!(rows[1].iter().all(|c| c.spans[0].revision == Some(kind)));
             assert_eq!(text(&rows[2][0]), "B");

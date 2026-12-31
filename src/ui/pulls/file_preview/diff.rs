@@ -251,6 +251,7 @@ impl Preview {
 #[derive(Default)]
 pub(super) struct Measurements {
     revisions: super::super::markdown::Layout,
+    table_offset: Option<(usize, f32)>,
     source: super::super::markdown::Layout,
     before: super::super::markdown::Layout,
     rows: [super::super::markdown::Layout; 2],
@@ -318,6 +319,11 @@ impl View<'_> {
                         target = row.annotations(ui, active, self.gutter);
                     }
                     if paired {
+                        let offset = self
+                            .measurements
+                            .table_offset
+                            .filter(|(hunk, _)| Some(*hunk) == active)
+                            .map_or(0., |(_, y)| y);
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = gap;
                             for side in 0..2 {
@@ -329,27 +335,30 @@ impl View<'_> {
                                     ));
                                     ui.spacing_mut().item_spacing.x = 8.;
                                     if side == 0 {
+                                        ui.add_space(offset.max(0.));
                                         target = self.source(ui, rows, index, active);
                                     } else {
-                                        // A compact table may be much shorter than the source
-                                        // above the focused edit. Keep them visible together.
-                                        if let Some(rect) = target
-                                            && matches!(
-                                                row.revision.as_deref(),
-                                                Some(edits::Revision::Table(..))
-                                            )
+                                        ui.add_space((-offset).max(0.));
+                                        if let Some(rendered) = self.unified(ui, row, active)
+                                            && let (Some(hunk), Some(source)) = (active, target)
                                         {
-                                            ui.add_space(
-                                                (rect.top() - ui.next_widget_position().y).max(0.),
-                                            );
+                                            // Align the two edits when different wrapping or row
+                                            // heights would put one outside the viewport.
+                                            let delta = rendered.top() - source.top();
+                                            if delta.abs() > ui.clip_rect().height() * 0.25 {
+                                                self.measurements.table_offset =
+                                                    Some((hunk, offset + delta));
+                                                ui.ctx().request_discard("align linked table edit");
+                                            }
+                                            target =
+                                                Some(if delta > 0. { rendered } else { source });
                                         }
-                                        self.unified(ui, row);
                                     }
                                 });
                             }
                         });
                     } else {
-                        self.unified(ui, row);
+                        target = self.unified(ui, row, active).or(target);
                     }
                 })
                 .response;
@@ -433,18 +442,20 @@ impl View<'_> {
         }
     }
 
-    fn unified(&mut self, ui: &mut Ui, row: &Row) {
+    fn unified(&mut self, ui: &mut Ui, row: &Row, active: Option<usize>) -> Option<egui::Rect> {
         if let Some(revision) = &row.revision {
+            let mut target = None;
             let rect = Frame::NONE
                 .inner_margin(5)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width().max(1.));
-                    revision.show(
+                    target = revision.show(
                         ui,
                         self.selection,
                         &mut self.measurements.revisions,
                         self.after.document.0.len(),
                         row.after.start,
+                        active.map(|i| i - row.hunks.start),
                     );
                 })
                 .response
@@ -465,12 +476,13 @@ impl View<'_> {
                     ui.visuals().weak_text_color(),
                 );
             }
-            return;
+            return target;
         }
         if row.changed() {
             self.block(ui, row, LineKind::Removed);
         }
         self.block(ui, row, LineKind::Added);
+        None
     }
 
     fn block(&mut self, ui: &mut Ui, row: &Row, side: LineKind) {
@@ -818,11 +830,13 @@ mod tests {
                 labels.contains(&"Commands") && labels.contains(&"Files, Zen"),
                 "{labels:?}"
             );
-            assert!(
-                !labels
-                    .iter()
-                    .any(|&s| matches!(s, "Sidebar" | "Tabs" | "Props"))
-            );
+            for label in ["Sidebar", "Tabs", "Props", "A", "B", "C"] {
+                assert_eq!(
+                    labels.iter().filter(|&&s| s == label).count(),
+                    1,
+                    "{labels:?}"
+                );
+            }
         }
     }
 
@@ -884,7 +898,7 @@ mod tests {
     }
 
     #[test]
-    fn linked_table_keeps_the_compact_edit_beside_its_source() {
+    fn linked_table_keeps_the_edit_beside_its_source() {
         let old = format!(
             "| Name | Count |\n| --- | --- |\n{}| Last | 100 |",
             "| Same | 1 |\n".repeat(90)
@@ -898,6 +912,7 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let mut visible = false;
+        let mut source_visible = false;
         for frame in 0..12 {
             let output = ctx.run_ui(
                 egui::RawInput {
@@ -910,10 +925,17 @@ mod tests {
                 },
                 |ui| preview.show(ui, Layout::Linked, Some(0)),
             );
-            visible = output.shapes.iter().any(|item| matches!(&item.shape, egui::Shape::Text(t) if t.galley.text()=="Last" && item.clip_rect.contains(t.pos)));
+            let contains = |label| {
+                output.shapes.iter().any(|item| {
+                matches!(&item.shape, egui::Shape::Text(t) if t.galley.text() == label && item.clip_rect.contains(t.pos))
+            })
+            };
+            visible = contains("Last");
+            source_visible = contains("+ | Last | 200 |");
             output.drop_without_applying_deltas();
         }
         assert!(visible, "the linked edit scrolled out of view");
+        assert!(source_visible, "the source edit scrolled out of view");
     }
 
     #[test]

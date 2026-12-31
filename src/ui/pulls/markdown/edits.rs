@@ -11,7 +11,7 @@ use std::ops::Range;
 
 pub(in crate::ui::pulls) enum Revision {
     Prose(Cell),
-    Table(Vec<pulldown_cmark::Alignment>, Vec<Vec<Cell>>),
+    Table(Vec<pulldown_cmark::Alignment>, Vec<Vec<Cell>>, Vec<usize>),
 }
 
 impl Revision {
@@ -31,15 +31,33 @@ impl Revision {
         layout: &mut super::Layout,
         count: usize,
         index: usize,
-    ) {
+        focus: Option<usize>,
+    ) -> Option<egui::Rect> {
         match self {
-            Self::Prose(cell) => layout.static_row(ui, count, index, |ui| {
-                super::line(ui, cell, None, Some(selection), &mut None);
-            }),
-            Self::Table(columns, rows) => {
+            Self::Prose(cell) => {
+                layout.static_row(ui, count, index, |ui| {
+                    super::line(ui, cell, None, Some(selection), &mut None);
+                });
+                None
+            }
+            Self::Table(columns, rows, changes) => {
                 layout.prepare(ui, count);
                 let cache = layout.tables.entry(index).or_default();
+                let origin = ui.next_widget_position();
                 super::table::show(ui, columns, rows, None, Some(cache), &mut None);
+                let index = *changes.get(focus?)?;
+                // The table has zero inter-row spacing and no image cells.
+                let mut top = origin;
+                for (i, size) in cache.rows.iter().enumerate() {
+                    let super::layout::Measurement::Fixed(extent) = size else {
+                        return None;
+                    };
+                    if i == index {
+                        return Some(egui::Rect::from_min_size(top, *extent));
+                    }
+                    top.y += extent.y;
+                }
+                None
             }
         }
     }
