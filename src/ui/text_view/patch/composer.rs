@@ -274,6 +274,7 @@ impl Book {
             self.threads.writes.park_sending(&mut self.draft);
             let retry = self.draft.take_if(|d| {
                 d.reply_to.is_none()
+                    && d.has_text()
                     && (matches!(d.delivery, crate::shell::Delivery::Failed(_))
                         || (self.threads.range_status == crate::ui::review::RangeStatus::Outside
                             && d.delivery == crate::shell::Delivery::Ready))
@@ -774,7 +775,17 @@ fn zen_gutter_keeps_navigation_on_a_typed_draft() {
     );
     assert!(book.draft.is_none());
     assert!(!book.shortcut(crate::ui::nav::NavKey::Tab));
+    // An empty selection outside a review hunk can be replaced by another drag.
+    select(&mut book, &mut nav, 1, 8, 10);
+    book.set_delivery(super::ReviewAccess::Pull);
+    book.threads.range_status = crate::ui::review::RangeStatus::Outside;
     select(&mut book, &mut nav, 0, 2, 5);
+    assert_eq!(
+        book.draft.as_ref().unwrap().mode,
+        crate::shell::ComposerMode::Ask
+    );
+    assert!(book.flags.draft_focus);
+    book.threads.range_status = crate::ui::review::RangeStatus::Inline;
     let draft = book.draft.as_mut().unwrap();
     draft.body = "keep".into();
     let editor = draft.editor;
