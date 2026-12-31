@@ -74,9 +74,11 @@ impl Connection {
     ) -> Result<Self> {
         let (mut client, caps) = match process.agent() {
             Agent::Codex => {
+                crate::codex::trace::event("session connecting");
                 let mut codex = Codex::probe(process, cancel)?;
                 codex.login(cancel, open)?;
                 let caps = codex.discover(cancel)?;
+                crate::codex::trace::event("session authenticated");
                 (Client::Codex(codex), caps)
             }
             Agent::GrokBuild => {
@@ -106,6 +108,9 @@ impl Connection {
                         Command::Refresh(reply) => {
                             let result = client.refresh(&account);
                             let failed = result.is_err();
+                            if failed && account.agent == Agent::Codex {
+                                crate::codex::trace::event("session closing refresh_failed");
+                            }
                             let _ = reply.send(result);
                             if failed {
                                 break;
@@ -146,6 +151,15 @@ impl Connection {
                     };
                     let retryable = matches!(code, Some(-32001 | -32602));
                     let failed = result.is_err() && !retryable;
+                    if account.agent == Agent::Codex {
+                        crate::codex::trace::event(if retryable {
+                            "session retained retryable_rejection"
+                        } else if failed {
+                            "session closing turn_failed"
+                        } else {
+                            "session retained turn_complete"
+                        });
+                    }
                     let result = result.map_err(|reason| match code {
                         Some(code) if retryable => {
                             format!("Codex turn/start RPC error {code}. Try again.")

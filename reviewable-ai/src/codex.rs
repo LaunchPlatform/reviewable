@@ -4,6 +4,7 @@ pub(crate) mod trace;
 use crate::{Agent, Billing, Capabilities, Session, VerifiedTurn, worker::Process};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
+pub use trace::set_trace_sink;
 
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Unexpected Codex protocol response.";
@@ -269,6 +270,11 @@ impl<W: Wire> Client<W> {
                     .trace
                     .receive(&event, self.next, scope.or(thread), None);
                 if scope.is_none() || !mcp_startup_progress(p) {
+                    trace::event(if scope.is_none() {
+                        "invalid mcp_thread"
+                    } else {
+                        "invalid mcp_progress"
+                    });
                     return Err(INVALID);
                 }
                 dispatch.ignore();
@@ -341,7 +347,7 @@ impl<W: Wire> Client<W> {
         {
             return Err(SCOPE);
         }
-        field(thread, "id")
+        field(thread, "id").inspect_err(|_| trace::event("invalid thread_id"))
     }
 
     fn call(&mut self, method: &'static str, params: &Value, cancel: &AtomicBool) -> Result<Value> {
@@ -623,6 +629,11 @@ impl<W: Wire> Client<W> {
                 continue;
             }
             if p["threadId"] != thread {
+                trace::event(if p["threadId"].is_string() {
+                    "invalid stream_thread_mismatch"
+                } else {
+                    "invalid stream_thread_missing"
+                });
                 return Err(INVALID);
             }
             match method {
@@ -639,7 +650,10 @@ impl<W: Wire> Client<W> {
                     return Ok(answer);
                 }
                 "item/agentMessage/delta" if p["turnId"] == turn => {
-                    let text = p["delta"].as_str().ok_or(INVALID)?;
+                    let text = p["delta"].as_str().ok_or_else(|| {
+                        trace::event("invalid stream_delta");
+                        INVALID
+                    })?;
                     if text.len() + answer.len() > MAX {
                         return Err("Codex answer too large.");
                     }

@@ -277,6 +277,18 @@ Without devenv, a system install of Rust 1.99.1, a C compiler, and git is enough
 cargo run -- /path/to/repo
 ```
 
+## Troubleshooting
+
+[Capture detailed diagnostics for one run](docs/diagnostics.md#capture-one-run-for-sharing)
+with a new file in your home folder.
+
+```sh
+cargo run --bin reviewable -- --log-file "$HOME/reviewable.jsonl" .
+```
+
+Reproduce the problem, close Reviewable and inspect the file before sharing.
+The same command covers app navigation, background jobs, Git, GitHub and Codex.
+
 ## Optional language servers
 
 Trusting a checkout allows installed language servers to run project tools and read

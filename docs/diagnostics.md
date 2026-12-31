@@ -2,6 +2,46 @@
 
 For frame timings, enable **Record UI metrics for this session** in **Settings → Diagnostics**. Use **Copy latest metrics** for a one-second summary. Uncheck the box to stop. This works independently of file logging. See [Profiling Reviewable’s UI](ui-profiling.md).
 
+## Capture one run for sharing
+
+Start Reviewable from the checkout with a new filename in your home folder.
+The final dot opens the current checkout. Replace it with a different project
+path or omit it to start without a project.
+
+```sh
+cargo run --bin reviewable -- --log-file "$HOME/reviewable.jsonl" .
+```
+
+For a built executable, use `reviewable --log-file "$HOME/reviewable.jsonl" .`.
+Use the foreground executable, since the detached `revw` launcher accepts only
+a project path. Choose a new file outside the repository and the rolling logs
+folder. Reviewable refuses to overwrite existing files.
+
+1. Reproduce the problem once. Note the last action and the approximate time.
+2. Close the window and open `reviewable.jsonl` in a text editor. The last
+   line should contain `"event":"capture_end"` and `"dropped":0`. A nonzero
+   count, missing footer or `truncated` event means records may be missing.
+   The writer uses a bounded queue and stops at 4 MiB. Try a shorter run with
+   a new filename if necessary.
+3. Review the contents before attaching the file to a troubleshooting chat.
+   Reviewable never uploads it. Delete the file when done. **Clear logs**
+   only clears the rolling logs.
+
+The file contains one JSON object per line. It captures all application
+diagnostic events through TRACE, independently of the normal log level.
+Look at `component`, `event` and `unix_ms` to follow UI commands, repository
+loads, Git operations, GitHub requests, settings, indexing, language servers
+and background jobs. Group related events by `operation`. A command records
+the requested action, not its outcome. Some actions bypass the command router.
+Only instrumented events are recorded. Raw terminal and third-party output
+are excluded.
+
+The file includes the build, OS, timing, command names, process ID, request
+status, review line numbers and sanitized validation details. It omits
+command arguments, file paths, source, prompts, responses, credentials, PR
+numbers, repository commit prefixes and GitHub request IDs. Even without
+those values, a trace can reveal work times and usage patterns.
+
 ## Reproduce and collect
 
 1. Open **Settings → Diagnostics**. Use **Copy diagnostic info** to capture the version, build revision, debug or release profile, platform, effective level, storage availability and dropped count. The copy contains no log entries or local path. A source archive without Git metadata may show `unknown`. Packagers can supply a full Git object ID through `REVIEWABLE_REVISION` at build time.
@@ -65,14 +105,19 @@ For local PR performance traces and benchmark methodology, see [file-switch timi
 
 ## Codex App Server dispatch
 
-For a local reproduction, launch the rebuilt application from the repository root
-in the project shell. Only share lines beginning with `codex +`.
+The same `--log-file` capture includes Codex dispatch events when you use
+Ask AI. For a missing model, check `codex` records with `event` set to
+`models`. Their `detail` includes `signed_in`, `saved` and `active`, without
+model names. For a failed turn, find the last `reject` or `transport` line
+before `session closing`. For example, `invalid stream_thread_mismatch`
+means a notification carried a different thread ID. An `account/read`
+alone is a verification check. A browser login starts with `account/login/start`.
 
-```sh
-REVIEWABLE_CODEX_TRACE=1 target/debug/reviewable 2> >(grep --line-buffered '^codex +' >&2)
-```
+### Inspect dispatch in the terminal
 
-Tracing is off by default. It writes to stderr on the protocol worker. Time is
+For stderr only, use `REVIEWABLE_CODEX_TRACE=1 target/debug/reviewable`.
+Only share lines beginning with `codex +`. Both forms of tracing are off by default.
+Time is
 relative to the first traced client in the process. Outbound lines mark attempted sends. Inbound
 lines report the decision at dispatch. A response can pass dispatch and still
 fail later checks on the account, billing, model or sandbox. A match of

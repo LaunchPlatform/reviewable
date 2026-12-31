@@ -338,3 +338,57 @@ fn refresh_recovers_newly_advertised_models_and_rejects_an_account_switch() {
         );
     assert!(fixture(Agent::Codex, &other).refresh(&cancel).is_err());
 }
+
+#[test]
+fn trace_explains_a_rejected_stream_and_session_loss_without_content() {
+    // Isolate the process-wide sink from concurrently running connection fixtures.
+    const CHILD: &str = "REVIEWABLE_TEST_CODEX_DISPATCH";
+    static LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    if std::env::var_os(CHILD).is_none() {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "connection::tests::trace_explains_a_rejected_stream_and_session_loss_without_content"])
+            .env(CHILD, "1")
+            .env_remove("REVIEWABLE_CODEX_TRACE")
+            .status().unwrap();
+        assert!(result.success());
+        return;
+    }
+    assert!(crate::codex::set_trace_sink(|line| LINES
+        .lock()
+        .unwrap()
+        .push(line)));
+    let script = CODEX.replace("# before answer", r#"echo '{"method":"item/agentMessage/delta","params":{"threadId":"PRIVATE-thread","turnId":"a1","delta":"PRIVATE-answer"}}'"#);
+    let connection = fixture(Agent::Codex, &script);
+    let error = connection
+        .answer("example", "PRIVATE-prompt", &AtomicBool::new(false), |_| {
+            panic!("foreign output")
+        })
+        .unwrap_err();
+    assert_eq!(error, "Unexpected Codex protocol response.");
+    let log = LINES.lock().unwrap().join("\n");
+    assert!(log.contains("session authenticated"));
+    assert!(log.contains("invalid stream_thread_mismatch"));
+    assert!(
+        log.lines()
+            .any(|line| line.contains("item/agentMessage/delta")
+                && line.contains("thread_match=Some(false)")
+                && line.ends_with("reject"))
+    );
+    assert!(log.ends_with("session closing turn_failed"));
+    for secret in ["PRIVATE", "auth.openai.com", "fixture", "example"] {
+        assert!(!log.contains(secret));
+    }
+
+    LINES.lock().unwrap().clear();
+    let missing = CODEX.replace(r#""thread":{"id""#, r#""thread":{"unused""#);
+    let connection = fixture(Agent::Codex, &missing);
+    assert_eq!(
+        connection
+            .answer("example", "PRIVATE", &AtomicBool::new(false), |_| {})
+            .unwrap_err(),
+        "Unexpected Codex protocol response."
+    );
+    let log = LINES.lock().unwrap().join("\n");
+    assert!(log.contains("invalid thread_id"));
+    assert!(!log.contains("out request turn/start"));
+}

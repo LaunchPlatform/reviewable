@@ -302,6 +302,16 @@ impl Process {
     fn finish<T>(&mut self, result: Result<T>, cancel: &AtomicBool) -> Result<T> {
         let result = self.ready(cancel).and(result);
         if let Err(reason) = result {
+            if self.agent == Agent::Codex {
+                crate::codex::trace::event(match reason {
+                    INVALID => "transport invalid_frame",
+                    TIMEOUT => "transport timeout",
+                    CANCELLED => "transport cancelled",
+                    LIMIT => "transport limit",
+                    STOPPED => "transport stopped",
+                    _ => "transport failed",
+                });
+            }
             self.failure = Some(reason);
             // Only cancellation leaves a final write available for the adapter's
             // protocol interrupt. A failed transport must not keep a child alive.

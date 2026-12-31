@@ -19,6 +19,14 @@ pub(crate) struct Fields {
     comment: Option<Comment>,
 }
 
+impl Fields {
+    pub(super) fn omit_identifiers(&mut self) {
+        self.pr = None;
+        self.revision = None;
+        self.request_id = None;
+    }
+}
+
 #[derive(Clone, Serialize)]
 pub(crate) struct Comment {
     pub(crate) delivery: &'static str,
@@ -214,7 +222,7 @@ impl Request {
             validation: None,
             comment,
         };
-        if super::level() >= Debug && endpoint != "review.preflight" {
+        if super::enabled(Debug) && endpoint != "review.preflight" {
             emit(Debug, "github", "send", Some(fields.clone()));
         }
         Self {
@@ -254,7 +262,7 @@ impl Request {
         self.record(Error, reason, None);
     }
     fn record(&self, level: super::Level, event: &'static str, validation: Option<Validation>) {
-        if level > super::level() {
+        if !super::enabled(level) {
             return;
         }
         let mut fields = self.fields.clone();
