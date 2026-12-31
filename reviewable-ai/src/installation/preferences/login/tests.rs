@@ -111,7 +111,11 @@ fn exercise(scenario: &str) {
     vault
         .put(id, &original.replace("fixture\\\"", "other\\\""))
         .expect("simulate changed account");
-    assert!(restart().is_err(), "different account was accepted");
+    assert_eq!(
+        restart().expect_err("different account was accepted"),
+        "Codex returned a different user or workspace than the saved login.",
+        "compare identities after processing startup notifications"
+    );
     vault.put(id, &original).expect("reset account");
     if scenario != "normal" {
         fs::write(temp.path().join("flag"), "").expect("simulate failure");
@@ -166,6 +170,8 @@ test ! -e config.toml
 touch config.toml
 if test -f auth.json; then
   test "$(cat auth.json)" = 'fixture-token'
+  echo '{"method":"account/updated","params":{"authMode":"chatgpt","planType":"pro"}}'
+  echo '{"method":"account/rateLimits/updated"}'
   echo 'rotated' > auth.json
   id=1
 else

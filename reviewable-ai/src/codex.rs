@@ -65,7 +65,7 @@ struct Client<W> {
     next: u64,
     initialized: bool,
     version: Option<String>,
-    login_completed: bool,
+    awaiting_initial_identity: bool,
     used: Option<u8>,
     observed: Option<String>,
     rejection: Option<i64>,
@@ -140,9 +140,10 @@ impl Codex {
     }
 
     pub(crate) fn resume(&mut self, expected: &str, cancel: &AtomicBool) -> Result<Capabilities> {
+        self.0.awaiting_initial_identity = true;
         let mut caps = self.0.discover(cancel)?;
         if caps.account != expected {
-            return Err(CHANGED);
+            return Err("Codex returned a different user or workspace than the saved login.");
         }
         self.0.wire.authenticated = true;
         caps.billing = Billing::Subscription;
@@ -260,7 +261,7 @@ impl<W: Wire> Client<W> {
             next: 0,
             initialized: false,
             version: None,
-            login_completed: false,
+            awaiting_initial_identity: false,
             used: None,
             observed: None,
             rejection: None,
@@ -371,10 +372,11 @@ impl<W: Wire> Client<W> {
     }
 
     fn call(&mut self, method: &'static str, params: &Value, cancel: &AtomicBool) -> Result<Value> {
-        // Login completion can precede its account and usage notifications.
+        // Browser login and restored sessions can both announce the account on startup.
         // Only the immediately following read establishes the initial identity.
         let mut announced = None;
-        let initial = std::mem::take(&mut self.login_completed) && method == "account/read";
+        let initial =
+            std::mem::take(&mut self.awaiting_initial_identity) && method == "account/read";
         self.next += 1;
         self.trace.send(method);
         self.wire.send(
@@ -486,7 +488,7 @@ impl<W: Wire> Client<W> {
                         if event["params"]["loginId"] == id
                             && event["params"]["success"] == true =>
                     {
-                        dispatch.accept(); self.login_completed = true;
+                        dispatch.accept(); self.awaiting_initial_identity = true;
                         break Ok(());
                     }
                     Some("account/updated" | "account/rateLimits/updated") => dispatch.ignore(),
