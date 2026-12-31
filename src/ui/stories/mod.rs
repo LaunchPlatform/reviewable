@@ -301,6 +301,7 @@ fn group_icon(group: &str) -> &'static str {
         "Navigation map" => "compass",
         "Hover actions" => "cursor-click",
         "Hover toolbar" => "cursor",
+        "Hunk actions" => "selection-plus",
         "Sticky scopes" => "push-pin",
         "Syntax highlighting" => "code",
         "Symbol inspection" => "brackets-curly",
