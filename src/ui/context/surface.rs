@@ -275,14 +275,13 @@ fn response(
     layout: Option<(&mut widgets::Rows, widgets::Reflow)>,
 ) {
     let calls = m.activity.as_ref().map_or(&[][..], |a| a.as_slice());
-    if layout.is_some() || m.status == Status::Pending {
-        widgets::thinking(ui, &m.thinking, calls, m.status);
-    }
-    if let Some(collapsed) = disclosure {
-        collapsed.show_body(ui, |ui| response_body(ui, m, action, layout));
-    } else {
+    widgets::approval(ui, calls, m.status);
+    widgets::answer(ui, disclosure, |ui| {
+        if layout.is_some() || m.status == Status::Pending {
+            widgets::thinking(ui, &m.thinking, calls, m.status);
+        }
         response_body(ui, m, action, layout);
-    }
+    });
 }
 
 fn response_body(

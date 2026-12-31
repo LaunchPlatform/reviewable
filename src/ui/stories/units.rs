@@ -231,17 +231,15 @@ impl StoryState for Question {
             };
             self.visited |= card
                 .show(ui, |ui, disclosure| {
-                    crate::ui::context::widgets::thinking(
-                        ui,
-                        "Checked the fields on the key.",
-                        &[],
-                        crate::ui::context::Status::Complete,
-                    );
-                    disclosure
-                        .unwrap_or(thread::Collapsed(false))
-                        .show_body(ui, |ui| {
-                            ui.label("The key is stored under name.");
-                        });
+                    crate::ui::context::widgets::answer(ui, disclosure, |ui| {
+                        crate::ui::context::widgets::thinking(
+                            ui,
+                            "Checked the fields on the key.",
+                            &[],
+                            crate::ui::context::Status::Complete,
+                        );
+                        ui.label("The key is stored under name.");
+                    });
                 })
                 .inner
                 .is_some();

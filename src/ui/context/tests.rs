@@ -2701,7 +2701,8 @@ fn chat_annotation_hides_answer_until_expanded() {
     };
     let before = labels();
     assert!(
-        before.contains("Thinking")
+        before.contains("Response hidden")
+            && !before.contains("Thinking")
             && !before.contains("Hidden answer")
             && before.contains("cache.rs · Whole file")
             && !before.contains("path/to/")
@@ -2715,7 +2716,9 @@ fn chat_annotation_hides_answer_until_expanded() {
             .0
             .to_string(),
     );
-    assert!(labels().contains("Hidden answer"));
+    let expanded = labels();
+    assert!(expanded.contains("Thinking") && expanded.contains("Hidden answer"));
+    assert!(!expanded.contains("Response hidden"));
     click(
         &ctx,
         &crate::ui::kit::phosphor_icon("caret-down")
@@ -2723,7 +2726,14 @@ fn chat_annotation_hides_answer_until_expanded() {
             .0
             .to_string(),
     );
-    assert!(!labels().contains("Hidden answer"));
+    let closed = labels();
+    assert!(
+        closed.contains("Response hidden")
+            && !closed.contains("Thinking")
+            && !closed.contains("Hidden answer")
+    );
+    click(&ctx, "Response hidden");
+    assert!(labels().contains("Hidden answer"));
 }
 
 #[test]

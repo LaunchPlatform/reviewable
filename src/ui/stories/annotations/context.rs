@@ -7,7 +7,9 @@ use crate::ui::{call_path::CallPathView, fixtures};
 use egui::{Align, Color32, Frame, Layout, RichText, ScrollArea, Ui, vec2};
 
 mod inspection;
-use crate::ui::context::widgets::{Chat, ChatAnnotation, Sessions, Tab, Transcript, bubble};
+use crate::ui::context::widgets::{
+    Chat, ChatAnnotation, Sessions, Tab, Transcript, answer, bubble,
+};
 use crate::ui::context::{
     dock::{self, Tool},
     motion::Motion,
@@ -244,7 +246,7 @@ impl Preview {
                             self.reveal_code |= card
                                 .show(ui, |ui, disclosure| {
                                     model(ui);
-                                    disclosure.unwrap_or(Collapsed(false)).show_body(ui, |ui| {
+                                    answer(ui, disclosure, |ui| {
                                         ui.label(ANSWER);
                                     });
                                 })
@@ -277,8 +279,8 @@ impl Preview {
             collapsible: true,
         };
         let response = card.show(ui, |ui, disclosure| {
-            activity(ui, 3);
-            disclosure.unwrap_or(Collapsed(false)).show_body(ui, |ui| {
+            answer(ui, disclosure, |ui| {
+                activity(ui, 3);
                 ui.label(EXPLANATION);
             });
             if self.inline.dismissed && ui.link("Restore in code").clicked() {

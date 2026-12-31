@@ -257,6 +257,7 @@ impl ChatAnnotation<'_> {
             ui.spacing_mut().item_spacing.y = 8.;
             let mut jump = None;
             let mut disclosure = None;
+            let id = ui.make_persistent_id("annotation-answer");
             // Reserve the corner first so long filenames wrap clear of the toggle.
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), ui.spacing().interact_size.y),
@@ -267,7 +268,7 @@ impl ChatAnnotation<'_> {
                         if !self.collapsible {
                             ui.set_invisible();
                         }
-                        let state = answer_toggle(ui);
+                        let state = answer_toggle(ui, id);
                         disclosure = self.collapsible.then_some(state);
                     });
                     ui.with_layout(
@@ -305,8 +306,7 @@ impl ChatAnnotation<'_> {
 }
 
 /// The chat copy is independent of the expanded annotation in the code view.
-fn answer_toggle(ui: &mut Ui) -> Collapsed {
-    let id = ui.make_persistent_id("annotation-answer");
+fn answer_toggle(ui: &mut Ui, id: egui::Id) -> Collapsed {
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or_default();
     let (icon, label) = if open {
         ("caret-down", "Collapse answer")
@@ -321,22 +321,39 @@ fn answer_toggle(ui: &mut Ui) -> Collapsed {
     Collapsed(!open)
 }
 
-pub(in crate::ui) fn thinking(
+pub(in crate::ui) fn answer(
     ui: &mut Ui,
-    details: &str,
+    disclosure: Option<Collapsed>,
+    body: impl FnOnce(&mut Ui),
+) {
+    let Some(collapsed) = disclosure else {
+        body(ui);
+        return;
+    };
+    let id = ui.make_persistent_id("annotation-answer");
+    ui.push_id("answer-placeholder", |ui| {
+        Collapsed(!collapsed.0).show_body(ui, |ui| {
+            if ui
+                .link(RichText::new("Response hidden").weak().italics())
+                .on_hover_text("Show response")
+                .clicked()
+            {
+                ui.data_mut(|d| d.insert_temp(id, true));
+                ui.ctx().request_repaint();
+            }
+        });
+    });
+    collapsed.show_body(ui, body);
+}
+
+// A pending decision must remain reachable when the tool history is hidden.
+pub(super) fn approval(
+    ui: &mut Ui,
     calls: &[std::sync::OnceLock<super::ToolCall>],
     status: super::Status,
 ) {
-    let pending = status == super::Status::Pending;
-    let calls = &calls[..calls.partition_point(|slot| slot.get().is_some())];
-    if calls.is_empty() && details.is_empty() {
-        if pending {
-            pending_reply(ui);
-        }
-        return;
-    }
-    if pending
-        && let Some(call) = calls.last().and_then(std::sync::OnceLock::get)
+    if status == super::Status::Pending
+        && let Some(call) = calls.iter().rev().find_map(std::sync::OnceLock::get)
         && call.status.get().is_none()
         && let Some(approval) = call.approval.get()
         && approval.decision.get().is_none()
@@ -352,6 +369,22 @@ pub(in crate::ui) fn thinking(
                 }
             });
         });
+    }
+}
+
+pub(in crate::ui) fn thinking(
+    ui: &mut Ui,
+    details: &str,
+    calls: &[std::sync::OnceLock<super::ToolCall>],
+    status: super::Status,
+) {
+    let pending = status == super::Status::Pending;
+    let calls = &calls[..calls.partition_point(|slot| slot.get().is_some())];
+    if calls.is_empty() && details.is_empty() {
+        if pending {
+            pending_reply(ui);
+        }
+        return;
     }
     let title = match calls.last().and_then(std::sync::OnceLock::get) {
         None => "Thinking".into(),
