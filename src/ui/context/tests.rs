@@ -1072,7 +1072,7 @@ fn answer_links_respect_the_shared_original_lines_and_active_revision() {
     ctx.global_style_mut(|style| style.animation_time = 0.);
     click(
         &ctx,
-        &crate::ui::kit::phosphor_icon("caret-right")
+        &crate::ui::kit::phosphor_icon("dots-three")
             .unwrap()
             .0
             .to_string(),
@@ -2728,11 +2728,21 @@ fn chat_annotation_hides_answer_until_expanded() {
             .collect::<Vec<_>>()
             .join(" ")
     };
+    let dots = crate::ui::kit::phosphor_icon("dots-three")
+        .unwrap()
+        .0
+        .to_string();
+    let caret = crate::ui::kit::phosphor_icon("caret-right")
+        .unwrap()
+        .0
+        .to_string();
     let before = labels();
     assert!(
         !before.contains("Example model")
             && before.contains("Reviewed side")
-            && before.contains("Response hidden")
+            && before.contains(&dots)
+            && !before.contains(&caret)
+            && !before.contains("Response hidden")
             && !before.contains("Thinking")
             && !before.contains("Hidden answer")
             && before.contains("cache.rs · Whole file")
@@ -2740,16 +2750,10 @@ fn chat_annotation_hides_answer_until_expanded() {
             && !before.contains("Expand"),
         "{before}"
     );
-    click(
-        &ctx,
-        &crate::ui::kit::phosphor_icon("caret-right")
-            .unwrap()
-            .0
-            .to_string(),
-    );
+    click(&ctx, &dots);
     let expanded = labels();
     assert!(expanded.contains("Thinking") && expanded.contains("Hidden answer"));
-    assert!(!expanded.contains("Response hidden"));
+    assert!(!expanded.contains(&dots));
     click(
         &ctx,
         &crate::ui::kit::phosphor_icon("caret-down")
@@ -2759,11 +2763,9 @@ fn chat_annotation_hides_answer_until_expanded() {
     );
     let closed = labels();
     assert!(
-        closed.contains("Response hidden")
-            && !closed.contains("Thinking")
-            && !closed.contains("Hidden answer")
+        closed.contains(&dots) && !closed.contains("Thinking") && !closed.contains("Hidden answer")
     );
-    click(&ctx, "Response hidden");
+    click(&ctx, &caret);
     assert!(labels().contains("Hidden answer"));
 }
 
@@ -2775,16 +2777,23 @@ fn streaming_answer_keeps_the_source_and_question_in_place() {
         .unwrap()
         .0
         .to_string();
-    let frame = |width, collapsible| {
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            ui.set_width(width);
-            super::widgets::ChatAnnotation {
-                question: "Why clone?",
-                source: "src/cache.rs:43",
-                collapsible,
-            }
-            .show(ui, |_, _| {});
-        });
+    ctx.global_style_mut(|style| style.animation_time = 0.);
+    let frame = |width, collapsible, event: egui::Event| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events: vec![event],
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(width);
+                super::widgets::ChatAnnotation {
+                    question: "Why clone?",
+                    source: "src/cache.rs:43",
+                    collapsible,
+                }
+                .show(ui, |_, _| {});
+            },
+        );
         out.textures_delta.clear();
         let bounds = |text: &str| {
             out.shapes.iter().find_map(|shape| match &shape.shape {
@@ -2799,9 +2808,13 @@ fn streaming_answer_keeps_the_source_and_question_in_place() {
         )
     };
     for width in (180_u16..=320).step_by(10) {
-        let (question, source, toggle) = frame(f32::from(width), false);
+        let (question, source, toggle) = frame(f32::from(width), false, egui::Event::PointerGone);
         assert!(toggle.is_none());
-        let (next_question, next_source, toggle) = frame(f32::from(width), true);
+        let (next_question, next_source, toggle) = frame(
+            f32::from(width),
+            true,
+            egui::Event::PointerMoved(question.center()),
+        );
         assert_eq!(
             (question, source),
             (next_question, next_source),

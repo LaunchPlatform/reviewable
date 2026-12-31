@@ -477,6 +477,38 @@ mod tests {
     use super::{Message, Preview, Tab};
 
     #[test]
+    fn linked_chat_divider_only_appears_with_the_answer() {
+        use super::super::tests::{click_in, icon};
+        struct Card(Preview);
+        impl super::StoryState for Card {
+            fn ui(&mut self, ui: &mut egui::Ui) {
+                self.0.event(ui);
+            }
+        }
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let mut card = Card(Preview::new(Tab::Chat(0)));
+        let has_divider = |card: &mut Card| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| card.0.event(ui));
+            out.textures_delta.clear();
+            out.shapes.iter().any(|s| {
+                matches!(&s.shape,
+                egui::Shape::LineSegment { points: [a, b], .. }
+                    if (a.y - b.y).abs() < 0.1 && a.distance(*b) > 100.)
+            })
+        };
+        assert!(!has_divider(&mut card));
+        click_in(
+            &ctx,
+            &mut card,
+            "Why clone the tree here?",
+            &icon("caret-right"),
+        );
+        assert!(has_divider(&mut card));
+    }
+
+    #[test]
     fn following_a_source_link_does_not_restore_a_dismissed_note() {
         use super::super::tests::click;
         let mut preview = Preview::new(Tab::Chat(0));

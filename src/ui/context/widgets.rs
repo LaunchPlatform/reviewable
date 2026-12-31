@@ -256,6 +256,7 @@ impl ChatAnnotation<'_> {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 8.;
             let mut jump = None;
+            let actions = HoverActions::for_card(ui);
             let mut disclosure = None;
             let id = ui.make_persistent_id("annotation-answer");
             // Reserve the corner first so long filenames wrap clear of the toggle.
@@ -268,7 +269,7 @@ impl ChatAnnotation<'_> {
                         if !self.collapsible {
                             ui.set_invisible();
                         }
-                        let state = answer_toggle(ui, id);
+                        let state = actions.show(ui, |ui| answer_toggle(ui, id));
                         disclosure = self.collapsible.then_some(state);
                     });
                     ui.with_layout(
@@ -298,7 +299,9 @@ impl ChatAnnotation<'_> {
                 },
             );
             ui.add(egui::Label::new(self.question).wrap());
-            ui.add(egui::Separator::default().spacing(1.));
+            if !matches!(disclosure, Some(Collapsed(true))) {
+                ui.add(egui::Separator::default().spacing(1.));
+            }
             content(ui, disclosure);
             jump
         })
@@ -357,11 +360,7 @@ pub(in crate::ui) fn answer(
     let id = ui.make_persistent_id("annotation-answer");
     ui.push_id("answer-placeholder", |ui| {
         Collapsed(!collapsed.0).show_body(ui, |ui| {
-            if ui
-                .link(RichText::new("Response hidden").weak().italics())
-                .on_hover_text("Show response")
-                .clicked()
-            {
+            if kit::icon_button(ui, "dots-three", "Show response").clicked() {
                 ui.data_mut(|d| d.insert_temp(id, true));
                 ui.ctx().request_repaint();
             }
