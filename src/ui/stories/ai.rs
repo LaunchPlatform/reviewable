@@ -265,7 +265,7 @@ struct Citations {
 }
 impl StoryState for Citations {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        use crate::ui::{kit, worker::Worker};
+        use crate::ui::worker::Worker;
         if let Some(Ok(reply)) = Worker::poll(&mut self.job) {
             self.answer = Some(reply);
         }
@@ -273,11 +273,12 @@ impl StoryState for Citations {
         ui.weak("Click a citation to preview its destination. Right-click for GitHub.");
         if let Some((text, body)) = &self.answer {
             egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 let _ = body.show_answer(ui, None);
                 if let Some((url, _)) = crate::ui::context::take_github(ui.ctx()) {
                     self.destination = Some(url);
                 }
-                kit::HoverActions::for_card(ui).copy(ui, text, "Copy Markdown");
+                crate::ui::context::widgets::inline_copy(ui, text, Some(body));
             });
             if let Some(url) = &self.destination {
                 ui.label("Reviewable destination");

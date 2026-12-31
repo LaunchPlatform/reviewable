@@ -7,7 +7,9 @@ use crate::ui::{call_path::CallPathView, fixtures};
 use egui::{Align, Color32, Frame, Layout, RichText, ScrollArea, Ui, vec2};
 
 mod inspection;
-use crate::ui::context::widgets::{Chat, Sessions, Tab, Transcript, bubble};
+use crate::ui::context::widgets::{
+    Chat, ChatAnnotation, Sessions, Tab, Transcript, answer, bubble,
+};
 use crate::ui::context::{
     dock::{self, Tool},
     motion::Motion,
@@ -45,7 +47,6 @@ pub(in crate::ui::stories) fn stories() -> Vec<Story> {
             for line in 1..=64 {
                 preview.sessions.submit(Message {
                     question: format!("Would editing line {line} invalidate the cache?"),
-                    model: MODELS[0],
                     inline: false,
                 });
             }
@@ -119,7 +120,6 @@ const ANSWER: &str =
 
 struct Message {
     question: String,
-    model: &'static str,
     inline: bool,
 }
 struct Preview {
@@ -206,7 +206,6 @@ impl Preview {
                     if input.agent_input(ui, "Ask a follow-up…").1 {
                         let message = Message {
                             question: std::mem::take(&mut input.draft),
-                            model: input.model,
                             inline: false,
                         };
                         self.sessions.submit(message);
@@ -217,13 +216,9 @@ impl Preview {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 20.;
                 match i {
-                    0 => {
-                        self.reveal_code |=
-                            bubble(ui, "Why clone the tree here?", Some("cache.rs:43"));
-                        self.event(ui);
-                    }
+                    0 => self.event(ui),
                     1 => {
-                        bubble(ui, "When does the parser run?", None);
+                        bubble(ui, "When does the parser run?");
                         ui.label("A cache miss falls through to parse(id) on line 45.");
                     }
                     _ => {}
@@ -234,22 +229,24 @@ impl Preview {
                 }
                 transcript.show(ui, i, &chat.messages, None, |ui, index, message, _| {
                     ui.push_id(index, |ui| {
-                        self.reveal_code |= bubble(
-                            ui,
-                            &message.question,
-                            message.inline.then_some("cache.rs:43"),
-                        );
-                        ui.horizontal(|ui| {
-                            if index == 0 || chat.messages[index - 1].model != message.model {
-                                ui.weak(message.model);
-                            }
-                            if message.inline
-                                && ui.link(RichText::new("cache.rs:43").underline()).clicked()
-                            {
-                                self.reveal_code = true;
-                            }
-                        });
-                        ui.label(ANSWER);
+                        if message.inline {
+                            let card = ChatAnnotation {
+                                question: &message.question,
+                                source: "src/cache.rs:43",
+                                collapsible: true,
+                            };
+                            self.reveal_code |= card
+                                .show(ui, |ui, disclosure| {
+                                    answer(ui, disclosure, |ui| {
+                                        ui.label(ANSWER);
+                                    });
+                                })
+                                .inner
+                                .is_some();
+                        } else {
+                            bubble(ui, &message.question);
+                            ui.label(ANSWER);
+                        }
                     })
                     .response
                 });
@@ -266,36 +263,25 @@ impl Preview {
     }
 
     fn event(&mut self, ui: &mut Ui) {
-        let frame = AnnotationKind::Ai.frame(ui).inner_margin(12);
-        let response = frame
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    AnnotationKind::Ai.heading(ui, "Agent annotated");
-                    if ui
-                        .link(
-                            RichText::new("cache.rs:43")
-                                .color(AnnotationKind::Ai.color(ui))
-                                .underline(),
-                        )
-                        .clicked()
-                    {
-                        self.reveal_code = true;
-                    }
-                });
+        let card = ChatAnnotation {
+            question: "Why clone the tree here?",
+            source: "src/cache.rs:43",
+            collapsible: true,
+        };
+        let response = card.show(ui, |ui, disclosure| {
+            answer(ui, disclosure, |ui| {
                 activity(ui, 3);
-                crate::ui::context::widgets::annotation_answer(ui, |ui| {
-                    ui.label(EXPLANATION);
-                });
-                if self.inline.dismissed && ui.link("Restore in code").clicked() {
-                    self.inline.dismissed = false;
-                    self.restore = Some((Motion::restore(), 0.));
-                    self.reveal_code = true;
-                }
-            })
-            .response;
+                ui.label(EXPLANATION);
+            });
+            if self.inline.dismissed && ui.link("Restore in code").clicked() {
+                self.inline.dismissed = false;
+                self.restore = Some((Motion::restore(), 0.));
+                self.reveal_code = true;
+            }
+        });
+        self.reveal_code |= response.inner.is_some();
         if std::mem::take(&mut self.reveal_chat) {
-            response.scroll_to_me(Some(Align::Center));
+            response.response.scroll_to_me(Some(Align::Center));
         }
     }
 }
@@ -466,7 +452,10 @@ impl Preview {
             }
             Collapsed(self.inline.collapsed).show_body(ui, |ui| {
                 ui.separator();
-                ui.label(EXPLANATION);
+                ui.scope(|ui| {
+                    ui.label(EXPLANATION);
+                    crate::ui::context::widgets::inline_copy(ui, EXPLANATION, None);
+                });
                 ui.spacing_mut().item_spacing.y = 18.;
                 ui.add_space(9.);
                 self.inline.show(ui, REVIEW, prev);
@@ -475,7 +464,6 @@ impl Preview {
         if let Some(turn) = self.inline.turns.get(turns) {
             self.sessions.submit(Message {
                 question: turn.question.clone(),
-                model: turn.model,
                 inline: true,
             });
             self.layout.expanded = false;
@@ -487,6 +475,38 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::{Message, Preview, Tab};
+
+    #[test]
+    fn linked_chat_divider_only_appears_with_the_answer() {
+        use super::super::tests::{click_in, icon};
+        struct Card(Preview);
+        impl super::StoryState for Card {
+            fn ui(&mut self, ui: &mut egui::Ui) {
+                self.0.event(ui);
+            }
+        }
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let mut card = Card(Preview::new(Tab::Chat(0)));
+        let has_divider = |card: &mut Card| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| card.0.event(ui));
+            out.textures_delta.clear();
+            out.shapes.iter().any(|s| {
+                matches!(&s.shape,
+                egui::Shape::LineSegment { points: [a, b], .. }
+                    if (a.y - b.y).abs() < 0.1 && a.distance(*b) > 100.)
+            })
+        };
+        assert!(!has_divider(&mut card));
+        click_in(
+            &ctx,
+            &mut card,
+            "Why clone the tree here?",
+            &icon("caret-right"),
+        );
+        assert!(has_divider(&mut card));
+    }
 
     #[test]
     fn following_a_source_link_does_not_restore_a_dismissed_note() {
@@ -545,7 +565,6 @@ mod tests {
     fn reply() -> Message {
         Message {
             question: "Does this reparse?".into(),
-            model: "GPT-5",
             inline: true,
         }
     }

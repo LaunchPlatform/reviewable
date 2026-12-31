@@ -83,7 +83,10 @@ fn file_and_range_cards_use_distinct_rows_and_diff_sides() {
     assert_eq!(s.book.notes.len(), 1);
     assert_eq!(s.book.notes[0].input.draft, "file draft");
     assert_eq!(s.book.notes[0].location.destination().line, 0);
-    assert_eq!(s.book.notes[0].location.label(), "cache.rs · Whole file");
+    assert_eq!(
+        s.book.notes[0].location.source_label(None),
+        "cache.rs · Whole file"
+    );
     let diff = crate::diff::parse_unified("@@ -1,3 +1,3 @@\n keep\n-old\n+new\n end\n");
     let split = viewer::map_split(&diff.rows);
     let unified = viewer::map_unified(&diff.lines);
@@ -96,7 +99,7 @@ fn file_and_range_cards_use_distinct_rows_and_diff_sides() {
                 end: 2,
             }),
         };
-        assert_eq!(loc.label(), "cache.rs:1–2");
+        assert_eq!(loc.source_label(None), "cache.rs:1–2");
         let dest = loc.destination();
         assert_eq!(dest.line, 1);
         assert_eq!(dest.highlight_side, Some(side));
@@ -193,7 +196,7 @@ fn reopening_a_closed_chat_preserves_models_drafts_and_thread_identity() {
     assert_eq!(original.input.model, 1);
     assert_eq!(original.messages.len(), 1);
     assert_eq!(original.messages[0].thread, Some(restored.notes[0].key));
-    assert_eq!(restored.notes[0].location.label(), "cache.rs:3");
+    assert_eq!(restored.notes[0].location.source_label(None), "cache.rs:3");
 }
 
 #[test]
@@ -476,11 +479,22 @@ fn wide_agent_annotations_wrap_markdown_by_default() {
         s.complete(id, Some((answer, body)));
         key
     });
-    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-        ui.set_width(1800.);
-        super::inline(ui, key, &state);
-    });
-    output.textures_delta.clear();
+    ctx.global_style_mut(|style| style.animation_time = 0.);
+    let frame = |events| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(1800.);
+                super::inline(ui, key, &state);
+            },
+        );
+        output.textures_delta.clear();
+        output
+    };
+    let output = frame(vec![]);
     let paragraph = output
         .shapes
         .iter()
@@ -492,6 +506,23 @@ fn wide_agent_annotations_wrap_markdown_by_default() {
     assert!(
         paragraph.galley.size().x < 800.,
         "paragraph spans the monitor"
+    );
+    let bounds = paragraph.visual_bounding_rect();
+    let hovered = frame(vec![egui::Event::PointerMoved(bounds.center())]);
+    let glyph = crate::ui::kit::phosphor_icon("copy").unwrap().0.to_string();
+    let copy = hovered
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == glyph => Some(t.visual_bounding_rect()),
+            _ => None,
+        })
+        .expect("copy control on hover");
+    assert!(
+        copy.center().x > bounds.center().x
+            && copy.center().y <= bounds.bottom()
+            && copy.center().y > bounds.center().y,
+        "copy {copy:?} should overlay the lower-right of {bounds:?}"
     );
 }
 
@@ -1039,7 +1070,13 @@ fn answer_links_respect_the_shared_original_lines_and_active_revision() {
         s.book.sessions.select(Tab::Chat(0));
     });
     ctx.global_style_mut(|style| style.animation_time = 0.);
-    click(&ctx, "Expand");
+    click(
+        &ctx,
+        &crate::ui::kit::phosphor_icon("dots-three")
+            .unwrap()
+            .0
+            .to_string(),
+    );
     click(&ctx, "caller");
     super::with(&ctx, |s| {
         let dest = s.jump.take().unwrap().destination();
@@ -1907,7 +1944,7 @@ fn pasted_json_lines_share_a_left_margin_in_a_right_aligned_question() {
     let mut center = 0.;
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         center = ui.max_rect().center().x;
-        super::widgets::bubble(ui, question, None);
+        super::widgets::bubble(ui, question);
     });
     output.textures_delta.clear();
     let text = output
@@ -1930,7 +1967,7 @@ fn pasted_json_lines_share_a_left_margin_in_a_right_aligned_question() {
 }
 
 #[test]
-fn hovering_an_inline_question_links_back_to_its_original_columns() {
+fn inline_question_links_back_to_its_original_columns() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
     super::with(&ctx, |s| {
@@ -1978,7 +2015,7 @@ fn hovering_an_inline_question_links_back_to_its_original_columns() {
     let idle = frame(vec![]);
     let bounds = find(&idle, "why?").unwrap();
     let link = "cache.rs:9:5–10:2";
-    assert!(find(&idle, link).is_none());
+    assert!(find(&idle, link).is_some());
     frame(vec![egui::Event::PointerMoved(bounds.center())]);
     let hover = frame(vec![]);
     assert_eq!(find(&hover, "why?"), Some(bounds));
@@ -2658,11 +2695,14 @@ fn chat_annotation_hides_answer_until_expanded() {
     crate::ui::kit::install_fonts(&ctx);
     ctx.global_style_mut(|style| style.animation_time = 0.);
     super::with(&ctx, |s| {
-        s.document = Some(document());
+        let mut doc = document();
+        doc.view.path = "path/to/cache.rs".into();
+        s.document = Some(doc);
         s.whole();
         let key = s.focus.take().unwrap();
         let id = s.book.submit(Some(key), question(0));
         let m = s.book.message(id).unwrap();
+        m.label = "Example model · Reviewed side".into();
         m.thinking = "Looked up the source".into();
         m.status = Status::Complete;
         m.answer = "Hidden answer".into();
@@ -2688,13 +2728,159 @@ fn chat_annotation_hides_answer_until_expanded() {
             .collect::<Vec<_>>()
             .join(" ")
     };
+    let dots = crate::ui::kit::phosphor_icon("dots-three")
+        .unwrap()
+        .0
+        .to_string();
+    let caret = crate::ui::kit::phosphor_icon("caret-right")
+        .unwrap()
+        .0
+        .to_string();
     let before = labels();
     assert!(
-        before.contains("Thinking") && !before.contains("Hidden answer"),
+        !before.contains("Example model")
+            && before.contains("Reviewed side")
+            && before.contains(&dots)
+            && !before.contains(&caret)
+            && !before.contains("Response hidden")
+            && !before.contains("Thinking")
+            && !before.contains("Hidden answer")
+            && before.contains("cache.rs · Whole file")
+            && !before.contains("path/to/")
+            && !before.contains("Expand"),
         "{before}"
     );
-    click(&ctx, "Expand");
+    click(&ctx, &dots);
+    let expanded = labels();
+    assert!(expanded.contains("Thinking") && expanded.contains("Hidden answer"));
+    assert!(!expanded.contains(&dots));
+    click(
+        &ctx,
+        &crate::ui::kit::phosphor_icon("caret-down")
+            .unwrap()
+            .0
+            .to_string(),
+    );
+    let closed = labels();
+    assert!(
+        closed.contains(&dots) && !closed.contains("Thinking") && !closed.contains("Hidden answer")
+    );
+    click(&ctx, &caret);
     assert!(labels().contains("Hidden answer"));
-    click(&ctx, "Collapse");
-    assert!(!labels().contains("Hidden answer"));
+}
+
+#[test]
+fn streaming_answer_keeps_the_source_and_question_in_place() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let caret = crate::ui::kit::phosphor_icon("caret-right")
+        .unwrap()
+        .0
+        .to_string();
+    ctx.global_style_mut(|style| style.animation_time = 0.);
+    let frame = |width, collapsible, event: egui::Event| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events: vec![event],
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(width);
+                super::widgets::ChatAnnotation {
+                    question: "Why clone?",
+                    source: "src/cache.rs:43",
+                    collapsible,
+                }
+                .show(ui, |_, _| {});
+            },
+        );
+        out.textures_delta.clear();
+        let bounds = |text: &str| {
+            out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect()),
+                _ => None,
+            })
+        };
+        (
+            bounds("Why clone?").unwrap(),
+            bounds("cache.rs:43").unwrap(),
+            bounds(&caret),
+        )
+    };
+    for width in (180_u16..=320).step_by(10) {
+        let (question, source, toggle) = frame(f32::from(width), false, egui::Event::PointerGone);
+        assert!(toggle.is_none());
+        let (next_question, next_source, toggle) = frame(
+            f32::from(width),
+            true,
+            egui::Event::PointerMoved(question.center()),
+        );
+        assert_eq!(
+            (question, source),
+            (next_question, next_source),
+            "width {width}"
+        );
+        let toggle = toggle.unwrap();
+        assert!(toggle.right() > source.right() && toggle.bottom() < question.top());
+    }
+}
+
+#[test]
+fn final_snippet_and_whole_answer_have_separate_copy_targets() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    ctx.global_style_mut(|style| style.animation_time = 0.);
+    let text = "Run this command.\n\n```sh\ncargo test\n```";
+    let body = render(text, &AtomicBool::new(false));
+    let frame = |events| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                super::widgets::style(ui);
+                ui.set_width(400.);
+                let _ = body.show_answer(ui, None);
+                super::widgets::inline_copy(ui, text, Some(&body));
+            },
+        );
+        out.textures_delta.clear();
+        out
+    };
+    let glyph = crate::ui::kit::phosphor_icon("copy").unwrap().0.to_string();
+    let positions = |out: &egui::FullOutput, text: &str| {
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().trim() == text => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let code = positions(&frame(vec![]), "cargo test")[0];
+    frame(vec![egui::Event::PointerMoved(code)]);
+    let mut controls = positions(&frame(vec![]), &glyph);
+    assert_eq!(controls.len(), 2);
+    controls.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert!(
+        controls[1].x - controls[0].x > 24.,
+        "overlapping copy buttons {controls:?}"
+    );
+    for (pos, expected) in controls.into_iter().zip([text, "cargo test"]) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let out = frame(vec![
+            egui::Event::PointerMoved(pos),
+            button(true),
+            button(false),
+        ]);
+        assert!(out.platform_output.commands.iter().any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(value) if value.trim_end() == expected)), "expected {expected:?} at {pos:?}");
+    }
 }

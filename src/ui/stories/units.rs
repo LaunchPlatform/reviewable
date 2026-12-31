@@ -94,7 +94,7 @@ pub(super) fn stories() -> Vec<Story> {
                 Box::new(Question {
                     text: "Why is this key missing?\n```json\n{\n  \"name\": \"&str\"\n}\n```"
                         .into(),
-                    source: Some("cache.rs:43:5–12"),
+                    source: Some("src/cache.rs:43:5–12"),
                     visited: false,
                 })
             },
@@ -223,8 +223,28 @@ struct Question {
 impl StoryState for Question {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.text_edit_multiline(&mut self.text);
-        if crate::ui::context::widgets::bubble(ui, &self.text, self.source) {
-            self.visited = true;
+        if let Some(source) = self.source {
+            let card = crate::ui::context::widgets::ChatAnnotation {
+                question: &self.text,
+                source,
+                collapsible: true,
+            };
+            self.visited |= card
+                .show(ui, |ui, disclosure| {
+                    crate::ui::context::widgets::answer(ui, disclosure, |ui| {
+                        crate::ui::context::widgets::thinking(
+                            ui,
+                            "Checked the fields on the key.",
+                            &[],
+                            crate::ui::context::Status::Complete,
+                        );
+                        ui.label("The key is stored under name.");
+                    });
+                })
+                .inner
+                .is_some();
+        } else {
+            crate::ui::context::widgets::bubble(ui, &self.text);
         }
         if self.visited {
             ui.monospace("cache.rs:43    let cache_id = key.name;");
