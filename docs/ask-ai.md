@@ -34,10 +34,11 @@ Note proposals stay tied to the selection. Prior conversations stay local.
 
 ### Additional lookups
 
-Open **Project → AI models**. Expand **Tool permissions** under a signed-in
-CLI provider or in the editor for an API model. A CLI login shares the policy
-across its models until disconnect. API entries save the policy with the
-destination. Older entries default to **Ask each time**.
+Open **Project → AI models**. **Tool permissions** opens expanded in the
+model editor. New configurations start with both tools set to **Allow**.
+CLI models share permissions across a provider. API models save permissions
+individually. Existing settings are preserved. Older API entries without a
+saved policy use **Ask each time**.
 
 - **Off** omits the lookup and rejects calls to it.
 - **Ask each time** shows each request in the reply. Choose **Allow once** or

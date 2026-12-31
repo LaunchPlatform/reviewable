@@ -33,27 +33,27 @@
    It rechecks the account, subscription quota and model list before enabling
    saved models. No browser opens and no code is sent. If the check fails,
    open **AI models** to see the reason and reconnect through **Edit → Connect**.
-3. Use the arrows to move models between **Available** and **In Ask AI**.
+3. Use the arrows to move models between **Available** and **Selected**.
    **Edit** opens the last saved model list, even after restarting Reviewable.
    Older settings contain only previously selected models. Choose **Connect**
    to load the full list and use the provider in this window.
    Use **Refresh models** to recheck the catalog without signing in again.
    Saved models missing from the catalog stay visible in settings until
-   you remove them. Only currently available models appear in Ask AI. Enter a custom display name or clear it to restore the short name. Reviewable remembers these choices and permissions for this user across projects. Pick a model and an optional reasoning effort in the composer. Check your selection before
+   you remove them. Only currently available models appear in Ask AI. Enter a custom display name or clear it to restore the short name. Choose **Save** for a new provider or **Update** when editing. These choices and tool permissions apply across projects. Returning to **All models** discards unsaved edits. Pick a model and an optional reasoning effort in the composer. Check your selection before
    clicking **Send** or **Retry**. Both immediately share your question
    and attached code, including all parts, with the provider.
    Each question uses a fresh thread or ACP session in the same signed-in
    process. Responses stream into chat. Tool-based annotations and the raw
    HTTP console require a direct model.
 4. Closing the window ends its process and preserves any saved login.
-   **Disconnect** removes the saved login and ends this window’s connection.
+   **Remove** clears the saved models, names and permissions, ends this window’s connection and removes the saved Codex login.
    Other running windows keep their own processes. If deletion fails, unlock
-   your keyring and retry **Disconnect**. Moving a model back removes its display name and hides it from the picker without ending the session. After disconnecting, **Remove** clears the saved provider choices. A Codex overload or invalid-parameters
+   your keyring and retry **Remove**. To hide a model and clear its display name while staying signed in, move it back to **Available** and choose **Update**. A Codex overload or invalid-parameters
    rejection before a turn starts keeps the model available for manual
    **Retry**. Each attempt rechecks the account, quota and model. The
    console reports numeric RPC codes and known notification names without
    copying CLI messages. Cancellation or an ambiguous failure can terminate
-   the process. Disconnect and sign in again to recover. An unavailable
+   the process. Sign in again to recover. An unavailable
    subscription never redirects to another provider or uses a saved API key.
 
 ## Compatibility and limits

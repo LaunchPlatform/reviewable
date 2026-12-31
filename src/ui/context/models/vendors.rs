@@ -23,6 +23,7 @@ impl Editor {
         Self {
             draft: Target {
                 name: p.0.into(),
+                access: super::new_access(),
                 root: p.1.into(),
                 profile: "default".into(),
                 region: "us-east-1".into(),

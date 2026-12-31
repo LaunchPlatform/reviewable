@@ -8,12 +8,6 @@ impl StoryState for Example {
         Settings::example(ui, &mut self.1, &mut self.0);
     }
 }
-use crate::ui::context::subscriptions::Subscriptions;
-impl StoryState for Subscriptions {
-    fn ui(&mut self, ui: &mut egui::Ui) {
-        self.example(ui);
-    }
-}
 use crate::ui::context::console::Console;
 struct ConsoleExample {
     console: Console,
@@ -83,7 +77,7 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &["ai", "access"],
             group: "Settings",
             name: "Tool permissions",
-            make: || Box::new(reviewable_ai::provider::Access::default()),
+            make: || Box::new(crate::ui::context::models::new_access()),
         },
         Story {
             folder: "Components/Review",
@@ -159,7 +153,14 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &["configuration", "ai"],
             group: "Settings",
             name: "CLI models",
-            make: || Box::new(Subscriptions::default()),
+            make: || Box::new(Example(Settings::cli_example(0), Registry::default())),
+        },
+        Story {
+            folder: "Components/Preferences",
+            tags: &["configuration", "ai"],
+            group: "Settings",
+            name: "Grok models",
+            make: || Box::new(Example(Settings::cli_example(1), Registry::default())),
         },
     ]
 }

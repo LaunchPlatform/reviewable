@@ -1,8 +1,13 @@
 //! Transfer provider model IDs without changing their wire names.
-use super::{Action, short_name};
+use super::short_name;
 use crate::ui::kit;
 use egui::Ui;
 use std::collections::BTreeMap;
+
+pub(super) enum Action {
+    Select(String),
+    Remove(String),
+}
 
 fn list(ui: &mut Ui, title: &str, count: usize, contents: impl FnOnce(&mut Ui)) {
     egui::Frame::group(ui.style())
@@ -33,7 +38,7 @@ fn alias(ui: &mut Ui, model: &str, aliases: &mut BTreeMap<String, String>) {
                 .desired_width(ui.available_width())
                 .hint_text(short_name(model)),
         )
-        .on_hover_text("Display name in Ask AI · Clear to restore the suggested name")
+        .on_hover_text("Display name · Clear to restore the suggested name")
         .changed()
     {
         if name.trim().is_empty() {
@@ -65,7 +70,7 @@ pub(super) fn show(
     let available: Vec<_> = models.iter().filter(|m| !selected.contains(m)).collect();
     let mut paint = |ui: &mut Ui, right: bool| {
         if right {
-            list(ui, "In Ask AI", selected.len(), |ui| {
+            list(ui, "Selected", selected.len(), |ui| {
                 if selected.is_empty() {
                     ui.weak("Add a model from Available to choose its display name.");
                 }
@@ -79,7 +84,7 @@ pub(super) fn show(
                             if kit::icon_button(
                                 ui,
                                 arrow,
-                                &format!("Remove {} from Ask AI", short_name(model)),
+                                &format!("Deselect {}", short_name(model)),
                             )
                             .clicked()
                             {
@@ -118,8 +123,7 @@ pub(super) fn show(
                             |ui| {
                                 let name = short_name(model);
                                 let arrow = if stacked { "arrow-down" } else { "arrow-right" };
-                                if kit::icon_button(ui, arrow, &format!("Add {name} to Ask AI"))
-                                    .clicked()
+                                if kit::icon_button(ui, arrow, &format!("Select {name}")).clicked()
                                 {
                                     action = Some(Action::Select(model.clone()));
                                 }
