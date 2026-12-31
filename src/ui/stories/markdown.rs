@@ -56,6 +56,7 @@ pub(super) fn stories() -> Vec<Story> {
             make: || {
                 Box::new(Fixture {
                     active: true,
+                    navigate: true,
                     before: Some(Preview::SAMPLE_BEFORE),
                     source: Preview::SAMPLE_AFTER,
                     ..Fixture::default()
@@ -196,6 +197,7 @@ struct Fixture {
     path: &'static str,
     source: &'static str,
     active: bool,
+    navigate: bool,
     before: Option<&'static str>,
     mode: DiffMode,
     preview: Preview,
@@ -209,6 +211,7 @@ impl Default for Fixture {
             path: "docs/release.md",
             source: SOURCE,
             active: false,
+            navigate: false,
             before: None,
             mode: DiffMode::Unified,
             preview: Preview::default(),
@@ -227,6 +230,31 @@ impl StoryState for Fixture {
 
     fn ui(&mut self, ui: &mut egui::Ui) {
         widgets::style(ui);
+        if self.navigate && ui.button("Next file").clicked() {
+            use crate::settings::MarkdownMode;
+            let mode = crate::ui::pulls::file_preview::opening_mode(
+                ui.ctx(),
+                crate::settings::MarkdownViews::default(),
+            );
+            (self.path, self.before, self.source) = if self.path == "docs/release.md" {
+                ("README.md", Some("# Installation"), "# Getting started")
+            } else {
+                (
+                    "docs/release.md",
+                    Some(Preview::SAMPLE_BEFORE),
+                    Preview::SAMPLE_AFTER,
+                )
+            };
+            self.preview = Preview::default();
+            self.preview.linked = mode == MarkdownMode::Linked;
+            self.active = matches!(mode, MarkdownMode::Linked | MarkdownMode::Preview);
+            self.mode = if mode == MarkdownMode::Split {
+                DiffMode::Split
+            } else {
+                DiffMode::Unified
+            };
+            ui.ctx().request_repaint();
+        }
         widgets::document_toolbar(
             ui,
             &widgets::Title {

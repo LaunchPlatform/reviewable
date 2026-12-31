@@ -2484,6 +2484,51 @@ mod tests {
     }
 
     #[test]
+    fn markdown_mode_follows_hunks_across_files() {
+        use crate::ui::{DiffMode, nav::NavKey, project_menu::MarkdownView};
+
+        let dir = repo_with_branches_and_commits();
+        dir.write("a.md", "# First\n");
+        dir.write("b.md", "# Second\n");
+        git(&dir, &["add", "a.md", "b.md"]);
+        git(&dir, &["commit", "-m", "Add guides"]);
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::open_sync_for_test(dir.display().to_string());
+        app.toggle_zen_without_ctx();
+        app.apply(Cmd::Change {
+            path: "a.md".into(),
+            new_tab: false,
+        });
+        wait_for_view(&mut app, &ctx);
+        app.poll_background(&ctx);
+        assert!(matches!(
+            app.menu_document().unwrap().preview,
+            Some(MarkdownView::Rendered)
+        ));
+
+        for (key, target, preview, layout) in [
+            (NavKey::J, "b.md", MarkdownView::Linked, DiffMode::Unified),
+            (NavKey::K, "a.md", MarkdownView::Source, DiffMode::Split),
+            (NavKey::J, "b.md", MarkdownView::Source, DiffMode::Unified),
+            (NavKey::K, "a.md", MarkdownView::Rendered, DiffMode::Unified),
+        ] {
+            app.apply_nav_key(NavKey::Tab, 1.);
+            app.apply_nav_key(key, 2.);
+            app.flush_deferred_nav_load();
+            wait_for_view(&mut app, &ctx);
+            assert!(
+                matches!(&app.session.as_ref().unwrap().center, Center::Diff { path, .. } if path == target)
+            );
+            let doc = app.menu_document().unwrap();
+            assert!(
+                doc.preview == Some(preview),
+                "lost Markdown mode on {target}"
+            );
+            assert_eq!(doc.mode, Some(layout));
+        }
+    }
+
+    #[test]
     fn zen_tracks_the_loaded_document_when_switching_between_files_and_diffs() {
         use crate::ui::nav::NavLevel;
         let dir = repo_with_branches_and_commits();

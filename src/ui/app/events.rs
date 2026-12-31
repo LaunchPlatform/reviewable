@@ -824,6 +824,10 @@ impl crate::ui::ReviewApp {
     ) {
         use crate::ui::command_panel::CommandId;
         use crate::ui::project_menu::{Edit, Event, View};
+        let choosing_view = matches!(
+            event,
+            Event::View(View::Layout(_) | View::Preview | View::Linked)
+        );
         match event {
             Event::Browse => cmds.push(Cmd::Browse),
             Event::Reload => cmds.push(Cmd::Refresh),
@@ -914,6 +918,13 @@ impl crate::ui::ReviewApp {
             Event::Theme(choice) => cmds.push(Cmd::Settings(
                 crate::ui::settings::SettingsEvent::Theme(choice),
             )),
+        }
+        if choosing_view
+            && let Some(mode) = self
+                .menu_document()
+                .and_then(crate::ui::project_menu::Document::markdown_mode)
+        {
+            crate::ui::pulls::file_preview::remember_mode(ctx, mode);
         }
     }
 }

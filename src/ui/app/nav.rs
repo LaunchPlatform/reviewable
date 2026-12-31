@@ -1302,7 +1302,6 @@ impl crate::ui::ReviewApp {
     /// Rotate the configured order so the current view is first. The HUD and
     /// keyboard dispatch share this order, including reverse navigation.
     fn markdown_cycle(&self) -> Option<[crate::settings::MarkdownMode; 4]> {
-        use crate::{settings::MarkdownMode, ui::project_menu::MarkdownView};
         let level = if self.pull_navigation() {
             if !self.in_review() {
                 return None;
@@ -1321,14 +1320,7 @@ impl crate::ui::ReviewApp {
         if !matches!(level, NavLevel::File | NavLevel::Hunk) {
             return None;
         }
-        let doc = self.menu_document()?;
-        let mode = doc.mode?;
-        let current = match doc.preview? {
-            MarkdownView::Rendered => MarkdownMode::Preview,
-            MarkdownView::Linked => MarkdownMode::Linked,
-            MarkdownView::Source if mode == DiffMode::Split => MarkdownMode::Split,
-            MarkdownView::Source => MarkdownMode::Unified,
-        };
+        let current = self.menu_document()?.markdown_mode()?;
         let mut order = self.preferences.settings().markdown_views.order;
         let i = order.iter().position(|m| *m == current)?;
         order.rotate_left(i);
