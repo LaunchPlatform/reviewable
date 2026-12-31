@@ -88,7 +88,7 @@ impl crate::ui::ReviewApp {
     fn open_gutter_draft(
         &mut self,
         ctx: &egui::Context,
-        drag: GutterDrag,
+        drag: &GutterDrag,
         action: Option<crate::shell::ComposerMode>,
     ) {
         let Some(path) = self
@@ -205,14 +205,14 @@ impl crate::ui::ReviewApp {
             self.search.find.focus_side(drag.side);
         }
         if open && let Some(drag) = self.gutter.take() {
-            self.open_gutter_draft(ctx, drag, None);
+            self.open_gutter_draft(ctx, &drag, None);
         }
     }
 
     pub(in crate::ui) fn finish_frame_selection(&mut self, ctx: &egui::Context) {
         if let Some((drag, action)) = self.code.hunk_action.take() {
             self.search.find.focus_side(drag.side);
-            self.open_gutter_draft(ctx, drag, Some(action));
+            self.open_gutter_draft(ctx, &drag, Some(action));
         }
         let input = pointer_frame(ctx);
         let over_pin_or_find = input.pos.is_some_and(|pos| {

@@ -224,6 +224,12 @@ impl Book {
         mode: DiffMode,
         zen: crate::ui::NavMode,
     ) {
+        // Only an explicit drag can reanchor a failed or out-of-range comment.
+        if self.draft.as_ref().is_some_and(ReviewDraft::has_text) {
+            self.flags.draft_scroll = true;
+            self.flags.draft_focus = true;
+            return;
+        }
         let (side, head) = (drag.side, drag.head);
         self.select(Some(drag), source, mode, zen);
         if let Some(draft) = &mut self.draft
@@ -879,6 +885,23 @@ fn reselect_after_failed_line_comment_preserves_the_review_draft() {
     let draft = book.draft.as_mut().unwrap();
     draft.body = "test".into();
     draft.delivery = crate::shell::Delivery::Failed("Select just the deletion".into());
+    book.select_hunk(
+        &mut crate::ui::nav::NavState::default(),
+        (
+            GutterDrag {
+                anchor: 2,
+                head: 6,
+                side: 1,
+            },
+            crate::shell::ComposerMode::Ask,
+        ),
+        &source,
+        DiffMode::Split,
+        crate::ui::NavMode::Off,
+    );
+    let saved = book.draft.as_ref().unwrap();
+    assert_eq!((saved.start_line, saved.end_line), (818, 831));
+    assert!(matches!(saved.delivery, crate::shell::Delivery::Failed(_)));
     select(&mut book, 828, 823);
     let draft = book.draft.unwrap();
     assert_eq!(draft.body, "test");

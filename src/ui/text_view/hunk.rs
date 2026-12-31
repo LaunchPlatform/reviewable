@@ -5,6 +5,8 @@ use crate::shell::ComposerMode;
 use crate::ui::{GutterDrag, RowGeom, kit};
 use egui::{Rect, Ui, pos2, vec2};
 
+const BAR_WIDTH: f32 = 184.;
+
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct Preview {
     side: u8,
@@ -27,11 +29,20 @@ impl Preview {
             return None;
         }
         let gutter = Rect::from_x_y_ranges(row.rect.left()..=row.text_left, row.rect.y_range());
-        let size = vec2(184., 32.);
-        // Keep the gutter available for dragging even in a narrow right pane.
-        let left = if viewport.right() - row.text_left < size.x
-            && gutter.left() - viewport.left() >= size.x
-        {
+        // Leave both gutters free. Use the code space to the left of a narrow
+        // right pane, or icon buttons when neither side fits both labels.
+        let right_space = row.rect.right().min(viewport.right()) - row.text_left;
+        let left_space = gutter.left() - viewport.left() - gutter.width();
+        let place_left = row.side == 1 && right_space < BAR_WIDTH && left_space > right_space;
+        let space = if place_left { left_space } else { right_space };
+        let size = if space >= BAR_WIDTH {
+            vec2(BAR_WIDTH, 32.)
+        } else if space >= 68. {
+            vec2(68., 32.)
+        } else {
+            vec2(34., 60.)
+        };
+        let left = if place_left {
             gutter.left() - size.x
         } else {
             row.text_left
@@ -67,14 +78,23 @@ impl Preview {
         painter.vline(x, top..=bottom, (2., color));
     }
 
-    fn toolbar(self, ui: &mut Ui, fade: kit::HoverActions, active: bool) -> Option<ComposerMode> {
+    fn toolbar(
+        self,
+        ui: &mut Ui,
+        fade: kit::HoverActions,
+        active: kit::Toggle,
+    ) -> Option<ComposerMode> {
         let mut bar = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt(("hunk-actions", self.side, self.first))
                 .max_rect(self.bar.shrink(4.))
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                .layout(if self.bar.height() > self.bar.width() {
+                    egui::Layout::top_down(egui::Align::Center)
+                } else {
+                    egui::Layout::left_to_right(egui::Align::Center)
+                }),
         );
-        if !active {
+        if !active.is_on() {
             bar.disable();
         }
         fade.show(&mut bar, |ui| {
@@ -85,8 +105,13 @@ impl Preview {
                 ui.visuals().window_stroke(),
                 egui::StrokeKind::Inside,
             );
-            let ask = kit::menu_button(ui, "sparkle", "Ask AI");
-            let comment = kit::menu_button(ui, "chat-circle", "Comment");
+            let button = if self.bar.width() < BAR_WIDTH {
+                kit::icon_button
+            } else {
+                kit::menu_button
+            };
+            let ask = button(ui, "sparkle", "Ask AI");
+            let comment = button(ui, "chat-circle", "Comment");
             if ask.clicked() {
                 Some(ComposerMode::Ask)
             } else if comment.clicked() {
@@ -124,6 +149,11 @@ impl CodeState {
         let on_bar = self.over_hunk_bar(input.pos);
         if self.frame.scrolled
             || self.divider_drag
+            || input.pos.is_some_and(|pos| {
+                self.deletion_marks
+                    .iter()
+                    .any(|mark| mark.rect.contains(pos))
+            })
             || egui::Popup::is_any_open(ui.ctx())
             || (!on_bar
                 && (input.button.released
@@ -156,7 +186,7 @@ impl CodeState {
         self.hunk_preview = (opacity > 0.).then_some(preview);
         if opacity > 0. {
             preview.paint_range(ui, &self.geoms, viewport, opacity);
-            if let Some(mode) = preview.toolbar(ui, fade, hovered.is_some()) {
+            if let Some(mode) = preview.toolbar(ui, fade, hovered.is_some().into()) {
                 self.hunk_action = Some((
                     GutterDrag {
                         side: preview.side,

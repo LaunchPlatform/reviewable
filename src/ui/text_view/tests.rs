@@ -5159,3 +5159,52 @@ fn hunk_hover_targets_only_changed_lines_and_yields_to_drag() {
         assert!(app.code.selection.is_none());
     }
 }
+
+#[test]
+fn hunk_hover_leaves_deletion_chips_available() {
+    check_hunk_hover(crate::ui::DiffMode::Unified);
+}
+
+#[test]
+fn hunk_hover_keeps_the_opposite_gutter_draggable() {
+    check_hunk_hover(crate::ui::DiffMode::Split);
+}
+
+fn check_hunk_hover(mode: crate::ui::DiffMode) {
+    use crate::ui::{Center, DiffMode, DiffOrigin};
+    let mut app = open_file_app();
+    app.session.as_mut().unwrap().center = Center::diff(
+        "src/demo.rs".into(),
+        crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new"),
+        DiffOrigin::Gitoxide,
+    );
+    app.diff_mode = mode;
+    app.split_ratio = 0.2;
+    let ctx = egui::Context::default();
+    run_code_frame(&mut app, &ctx, 0.1, None, None);
+    run_code_frame(&mut app, &ctx, 0.5, None, None);
+    if mode == DiffMode::Unified {
+        let chip = app.code.deletion_marks[0].rect.center();
+        run_code_frame(&mut app, &ctx, 0.6, Some(chip), None);
+        assert!(
+            app.code.hunk_preview.is_none(),
+            "the chip belongs to the deletion popup"
+        );
+    } else {
+        let point = |side| {
+            let row = app
+                .code
+                .geoms
+                .iter()
+                .find(|r| r.side == side && r.line_no == Some(1))
+                .unwrap();
+            egui::pos2(row.text_left - 10., row.rect.center().y)
+        };
+        let (left, right) = (point(0), point(1));
+        run_code_frame(&mut app, &ctx, 0.6, Some(left), None);
+        assert!(
+            !app.code.hunk_preview.unwrap().bar.contains(right),
+            "the opposite gutter must remain draggable"
+        );
+    }
+}
