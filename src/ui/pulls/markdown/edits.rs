@@ -1,5 +1,6 @@
 //! Compare visible text on the preview worker. Markdown delimiters, link
 //! destinations and escapes don't occupy columns in a rendered paragraph.
+mod table;
 use super::{Block, Cell, Style};
 use crate::{
     diff::{LineKind, word_changes},
@@ -8,12 +9,41 @@ use crate::{
 };
 use std::ops::Range;
 
+pub(in crate::ui::pulls) enum Revision {
+    Prose(Cell),
+    Table(Vec<pulldown_cmark::Alignment>, Vec<Vec<Cell>>),
+}
+
+impl Revision {
+    pub(in crate::ui::pulls) fn merge(before: &mut Block, after: &mut Block) -> Option<Self> {
+        match (before, after) {
+            (Block::Table(left, old), Block::Table(right, new)) => {
+                table::merge(left, old, right, new)
+            }
+            (a, b) => revision(a, b).map(Self::Prose),
+        }
+    }
+
+    pub(in crate::ui::pulls) fn show(&self, ui: &mut egui::Ui, selection: &super::menu::Selection) {
+        match self {
+            Self::Prose(cell) => super::line(ui, cell, None, Some(selection), &mut None),
+            Self::Table(columns, rows) => {
+                super::table::show(ui, columns, rows, None, None, &mut None);
+            }
+        }
+    }
+}
+
 /// Only collapse matching prose. Changed links, list markers and formatting
 /// need both originals so no structural change disappears in the merge.
 pub(in crate::ui::pulls) fn revision(before: &Block, after: &Block) -> Option<Cell> {
     let (Block::Line(a), Block::Line(b)) = (before, after) else {
         return None;
     };
+    revise_cell(a, b)
+}
+
+fn revise_cell(a: &Cell, b: &Cell) -> Option<Cell> {
     if a.code_block
         || b.code_block
         || a.indent != b.indent

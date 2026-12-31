@@ -15,7 +15,7 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct Row {
-    revision: Option<Box<crate::shell::markdown::Cell>>,
+    revision: Option<Box<edits::Revision>>,
     before: Range<usize>,
     after: Range<usize>,
     hunks: Range<usize>,
@@ -178,7 +178,10 @@ pub(super) fn align(
                     return None;
                 }
                 if row.before.len() == 1 && row.after.len() == 1 {
-                    row.revision = edits::revision(old_block, new_block).map(Box::new);
+                    row.revision = edits::Revision::merge(old_block, new_block).map(Box::new);
+                    if row.revision.is_some() {
+                        continue;
+                    }
                 }
                 edits::compare(old_block, new_block);
             }
@@ -419,7 +422,7 @@ impl View<'_> {
     }
 
     fn unified(&mut self, ui: &mut Ui, row: &Row) {
-        if let Some(cell) = &row.revision {
+        if let Some(revision) = &row.revision {
             let rect = Frame::NONE
                 .inner_margin(5)
                 .show(ui, |ui| {
@@ -428,15 +431,7 @@ impl View<'_> {
                         ui,
                         self.after.document.0.len(),
                         row.after.start,
-                        |ui| {
-                            super::super::markdown::line(
-                                ui,
-                                cell,
-                                None,
-                                Some(self.selection),
-                                &mut None,
-                            );
-                        },
+                        |ui| revision.show(ui, self.selection),
                     );
                 })
                 .response
@@ -766,6 +761,56 @@ mod tests {
         assert_eq!(edit.before, 1..2);
         assert!(edit.after.is_empty());
         assert!(!rows[0].changed());
+    }
+
+    #[test]
+    fn single_table_edit_is_one_revision_in_both_preview_modes() {
+        let old = "| Component | Props | Stories |\n| --- | --- | --- |\n| Sidebar | A | Empty |\n| Commands | B | Files |\n| Tabs | C | Many |";
+        let new = old.replace("Files", "Files, Zen");
+        for mode in [Layout::Unified, Layout::Linked] {
+            let rows = compare(old, &new);
+            assert_eq!((rows[0].old_line, rows[0].new_line), (Some(4), Some(4)));
+            assert_eq!(rows[0].targets.len(), 1);
+            let mut doc = super::super::Prepared::from(Markdown::parse(&new));
+            doc.comparison = Some((Markdown::parse(old), rows));
+            let mut preview = Preview {
+                ready: Some(doc),
+                ..Preview::default()
+            };
+            let mut output = egui::Context::default().run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400., 900.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| preview.show(ui, mode, None),
+            );
+            output.textures_delta.clear();
+            let labels: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|item| match &item.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                labels.iter().filter(|&&s| s == "Component").count(),
+                1,
+                "{labels:?}"
+            );
+            assert!(
+                labels.contains(&"Commands") && labels.contains(&"Files, Zen"),
+                "{labels:?}"
+            );
+            assert!(
+                !labels
+                    .iter()
+                    .any(|&s| matches!(s, "Sidebar" | "Tabs" | "Props"))
+            );
+        }
     }
 
     #[test]
