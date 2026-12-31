@@ -33,14 +33,28 @@ impl Vault for Memory {
 // requires account/read. Carrying over the first home would leave config.toml.
 #[test]
 fn restart_revalidates_the_account_and_restores_only_auth() {
+    exercise("normal");
+}
+
+#[test]
+fn revoked_during_discovery() {
+    exercise("revoke");
+}
+
+#[test]
+fn rotation_survives_failed_catalog() {
+    exercise("offline");
+}
+
+fn exercise(scenario: &str) {
     let temp = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
-        .unwrap();
+        .expect("fixture directory");
     let root = temp.path().join("repo");
     let dir = temp.path().join("prefs");
     let cli = temp.path().join("codex");
-    fs::create_dir(&root).unwrap();
+    fs::create_dir(&root).expect("checkout");
     let script = crate::connection::tests::CODEX
         .replace(
             "read -r login",
@@ -56,18 +70,38 @@ else
   read -r login"#,
         )
         .replace("id=2\nreply", "id=2\nfi\nreply");
+    let script = script.replace(
+        "  reply model/list",
+        &format!(
+            r"
+  if test -e '{flag}'; then
+    case {scenario} in
+      revoke) rm '{approval}';;
+      offline) exit 1;;
+    esac
+  fi
+  reply model/list",
+            flag = temp.path().join("flag").display(),
+            approval = dir.join("codex.json").display()
+        ),
+    );
     fs::write(
         &cli,
         format!("#!/bin/sh\nset -eu\nPATH=$PATH:/run/current-system/sw/bin\n{script}"),
     )
-    .unwrap();
-    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    .expect("fake codex");
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).expect("executable");
     let cancel = AtomicBool::new(false);
-    let inspected = Installation::inspect(Agent::Codex, cli.clone(), &root).unwrap();
-    let approved = super::super::save(&dir, &inspected, &root, &cancel).unwrap();
+    let inspected = Installation::inspect(Agent::Codex, cli.clone(), &root).expect("inspect");
+    let approved = super::super::save(&dir, &inspected, &root, &cancel).expect("remember");
     let vault = Memory::default();
-    let restart = || restore(dir.clone(), &root, &cancel, Box::new(vault.clone()));
-    assert!(restart().unwrap().is_none());
+    assert!(
+        load(&dir, &root, Agent::Codex)
+            .expect("saved approval")
+            .login
+            .is_none(),
+        "no login before sign-in"
+    );
     let login = Login {
         dir: dir.clone(),
         root: root.clone(),
@@ -76,44 +110,70 @@ else
         previous: None,
     };
     let first = Connection::start(
-        approved.launch(&root, &cancel).unwrap(),
+        approved.launch(&root, &cancel).expect("launch"),
         &cancel,
         Some(login),
         |_| Ok(()),
     )
-    .unwrap();
-    assert!(first.saved_login());
+    .expect("sign in");
+    assert!(first.saved_login(), "initial login persisted");
     drop(first);
-    let approval = fs::read_to_string(dir.join("codex.json")).unwrap();
-    assert!(!approval.contains("fixture"));
-    let record = load(&dir, &root, Agent::Codex).unwrap();
-    let id = record.login.as_ref().unwrap();
-    let original = vault.read(id).unwrap();
+    let approval = fs::read_to_string(dir.join("codex.json")).expect("read approval");
+    assert!(
+        !approval.contains("fixture"),
+        "credentials leaked into approval"
+    );
+    let record = load(&dir, &root, Agent::Codex).expect("approval");
+    let id = record.login.as_ref().expect("keyring reference");
+    let restart = || restore(dir.clone(), &root, &cancel, Box::new(vault.clone()), id);
+    let original = vault.read(id).expect("keyring entry");
+    clear(&dir, &root, &vault, "older-window").expect("stale disconnect");
+    assert!(vault.read(id).is_ok(), "stale window revoked new login");
     vault
         .put(id, &original.replace("fixture\\\"", "other\\\""))
-        .unwrap();
+        .expect("simulate changed account");
     assert!(restart().is_err(), "different account was accepted");
-    vault.put(id, &original).unwrap();
-    let restored = restart().unwrap().unwrap();
-    assert_eq!(restored.capabilities().models, ["example"]);
+    vault.put(id, &original).expect("reset account");
+    if scenario != "normal" {
+        fs::write(temp.path().join("flag"), "").expect("simulate failure");
+        assert!(restart().is_err(), "stale restore published a connection");
+        if scenario == "offline" {
+            assert!(
+                vault.read(id).expect("saved secret").contains("rotated"),
+                "lost token on failed discovery"
+            );
+        }
+        return;
+    }
+    let restored = restart().expect("restore");
+    assert_eq!(restored.capabilities().models, ["example"], "live catalog");
     assert_eq!(
         restored
             .answer("example", "hello", &cancel, |_| {})
-            .unwrap(),
-        "answer"
+            .expect("restored turn"),
+        "answer",
+        "answer from original account"
     );
-    assert!(vault.read(id).unwrap().contains("rotated"));
-    fs::write(cli, "replacement").unwrap();
-    assert_eq!(restart().unwrap_err(), CHANGED);
-    clear(&dir, &root, &vault).unwrap();
-    assert!(restart().unwrap().is_none());
-    assert!(vault.read(id).is_err());
+    assert!(
+        vault.read(id).expect("rotated entry").contains("rotated"),
+        "rotation missing"
+    );
+    fs::write(cli, "replacement").expect("replace executable");
+    assert_eq!(
+        restart().expect_err("replaced executable"),
+        CHANGED,
+        "rejected executable change"
+    );
+    clear(&dir, &root, &vault, id).expect("disconnect");
+    assert!(restart().is_err(), "revoked login restored");
+    assert!(vault.read(id).is_err(), "entry survived disconnect");
     assert_eq!(
         restored
             .answer("example", "again", &cancel, |_| {})
-            .unwrap(),
-        "answer"
+            .expect("other window"),
+        "answer",
+        "other window stayed connected"
     );
-    assert!(!restored.saved_login());
-    assert!(vault.read(id).is_err());
+    assert!(!restored.saved_login(), "reported saving revoked login");
+    assert!(vault.read(id).is_err(), "late write resurrected login");
 }

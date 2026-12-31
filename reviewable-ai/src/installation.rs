@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 mod preferences;
 pub(crate) use preferences::login::Login;
-pub use preferences::login::{resume, sign_out};
+pub use preferences::login::SavedLogin;
 pub use preferences::{discover, forget, remember};
 
 /// Desktop applications may inherit a minimal PATH. These are search hints

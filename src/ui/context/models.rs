@@ -804,7 +804,7 @@ impl Settings {
             return;
         }
         if !self.durable && !self.preview {
-            ui.label("User settings unavailable. Changes and credentials are session only.");
+            ui.label("Model settings unavailable. Model edits and API keys last for this window. Codex sign-in uses separate storage.");
         }
         if self.sign_in.is_some() {
             ui.label("Finish signing in with OpenRouter in your browser.");
@@ -860,7 +860,7 @@ impl Settings {
                     return;
                 }
                 if index == 0 {
-                    ui.weak("Approve and remember saves your Codex sign-in in the OS keyring for automatic reconnect. Approve once lasts for this window.");
+                    ui.weak("Choose “Approve and remember” to reconnect automatically with your OS keyring.");
                 } else {
                     ui.weak(
                         "Sign-in lasts for this window. Model choices are saved automatically.",

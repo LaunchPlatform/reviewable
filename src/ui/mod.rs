@@ -9,7 +9,7 @@ mod branch_mark;
 mod branch_picker;
 mod call_path;
 mod context;
-pub use context::History;
+pub use context::{History, finish_subscriptions};
 mod cli_install;
 mod command_panel;
 mod commit_graph;

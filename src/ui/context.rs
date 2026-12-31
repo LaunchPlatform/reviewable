@@ -514,6 +514,16 @@ pub(super) fn select_fixture_model(ctx: &Context) {
         s.book.models.default = id;
     });
 }
+/// After the event loop stops, release CLI handles and finish credential cleanup.
+pub fn finish_subscriptions(ctx: &Context) {
+    let sessions = with(ctx, |s| {
+        s.live = live::Live::default();
+        std::mem::take(&mut s.settings.subscriptions)
+    });
+    sessions.shutdown();
+    reviewable_ai::worker::wait_for_cleanup();
+}
+
 pub(super) fn poll(
     ctx: &Context,
     tabs: &crate::shell::TabStrip,

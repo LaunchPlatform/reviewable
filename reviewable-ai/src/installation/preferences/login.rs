@@ -56,47 +56,69 @@ pub(super) fn delete(dir: &Path, root: &Path, agent: Agent) -> Result<()> {
     Ok(())
 }
 
-/// Remove Reviewable's saved login, retaining executable approval and model choices.
-///
-/// # Errors
-/// Reports unsafe storage or an unavailable keyring.
-pub fn sign_out(root: &Path) -> Result<()> {
-    clear(&directory()?, root, &Keyring)
+/// Opaque reference to one particular login, including when restoration
+/// failed. A stale window must never remove a newer window's credentials.
+#[derive(Clone)]
+pub struct SavedLogin(String);
+
+impl std::fmt::Debug for SavedLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SavedLogin").finish_non_exhaustive()
+    }
 }
-fn clear(dir: &Path, root: &Path, vault: &dyn Vault) -> Result<()> {
+
+impl SavedLogin {
+    /// Look up only the approval reference. Call on a worker with an open checkout.
+    #[must_use]
+    pub fn find(root: &Path) -> Option<Self> {
+        load(&directory().ok()?, root, Agent::Codex)?
+            .login
+            .map(Self)
+    }
+
+    /// Remove this login, retaining executable approval and model choices.
+    ///
+    /// # Errors
+    /// Reports unsafe storage or an unavailable keyring.
+    pub fn sign_out(&self, root: &Path) -> Result<()> {
+        clear(&directory()?, root, &Keyring, &self.0)
+    }
+
+    /// Reconnect without searching PATH or opening a browser.
+    ///
+    /// # Errors
+    /// Rejects changed installations, inaccessible credentials and failed account checks.
+    pub fn resume(&self, root: &Path, cancel: &AtomicBool) -> Result<Connection> {
+        restore(directory()?, root, cancel, Box::new(Keyring), &self.0)
+    }
+}
+fn clear(dir: &Path, root: &Path, vault: &dyn Vault, expected: &str) -> Result<()> {
     let path = location(dir, root, Agent::Codex)?;
     if !dir.exists() {
         return Ok(());
     }
     let _guard = lock(dir)?;
     if let Some(mut record) = load(dir, root, Agent::Codex)
-        && let Some(id) = record.login.take()
+        && record.login.as_deref() == Some(expected)
     {
-        vault.remove(&id)?;
+        vault.remove(expected)?;
+        record.login = None;
         write(&path, &record)?;
     }
     Ok(())
 }
 
-/// Restore only a previously saved Codex login. Never search PATH or start browser login.
-///
-/// # Errors
-/// Rejects changed installations, inaccessible credentials and failed account checks.
-pub fn resume(root: &Path, cancel: &AtomicBool) -> Result<Option<Connection>> {
-    restore(directory()?, root, cancel, Box::new(Keyring))
-}
 fn restore(
     dir: PathBuf,
     root: &Path,
     cancel: &AtomicBool,
     vault: Box<dyn Vault>,
-) -> Result<Option<Connection>> {
-    let Some(record) = load(&dir, root, Agent::Codex) else {
-        return Ok(None);
-    };
-    let Some(id) = &record.login else {
-        return Ok(None);
-    };
+    id: &str,
+) -> Result<Connection> {
+    let record = load(&dir, root, Agent::Codex).ok_or(CHANGED)?;
+    if record.login.as_deref() != Some(id) {
+        return Err(CHANGED);
+    }
     let cli = select(Agent::Codex, None, root, cancel, Some(&record)).candidate?;
     if !cli.approved() {
         return Err(CHANGED);
@@ -113,7 +135,7 @@ fn restore(
         vault,
         previous: Some(secret),
     };
-    Connection::start(process, cancel, Some(login), |_| Err(UNAVAILABLE)).map(Some)
+    Connection::start(process, cancel, Some(login), |_| Err(UNAVAILABLE))
 }
 
 pub(crate) struct Login {
@@ -134,6 +156,10 @@ impl Login {
             vault: Box::new(Keyring),
             previous: None,
         })
+    }
+
+    pub(crate) fn reference(&self) -> Option<SavedLogin> {
+        self.record.login.clone().map(SavedLogin)
     }
 
     pub(crate) fn account(&self) -> Option<&str> {

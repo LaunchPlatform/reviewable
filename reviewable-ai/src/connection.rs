@@ -1,6 +1,6 @@
 //! Window-local connections. A single owner serializes protocol frames and
 //! drops the subprocess and its private credentials off the UI thread.
-use crate::installation::Login;
+use crate::installation::{Login, SavedLogin};
 use crate::{Agent, Billing, Capabilities, Choice, Session, codex::Codex, grok, worker::Process};
 use std::sync::{
     Arc,
@@ -55,6 +55,7 @@ enum Event {
 /// Authenticated session handle. Never included in history or the HTTP registry.
 #[derive(Clone)]
 pub struct Connection {
+    reference: Option<SavedLogin>,
     saved: Arc<AtomicBool>,
     efforts: Arc<Efforts>,
     capabilities: Arc<Capabilities>,
@@ -79,8 +80,16 @@ impl Connection {
             Agent::Codex => {
                 crate::codex::trace::event("session connecting");
                 let mut codex = Codex::probe(process, cancel)?;
-                let caps = if let Some(account) = login.as_ref().and_then(Login::account) {
-                    codex.resume(account, cancel)?
+                let caps = if let Some(session) = login.as_mut()
+                    && let Some(account) = session.account().map(str::to_owned)
+                {
+                    let result = codex.resume(&account, cancel);
+                    // A verified user and workspace can rotate tokens even if
+                    // quota or catalog checks subsequently deny a connection.
+                    if codex.observed_account() == Some(&account) {
+                        session.sync(codex.home(), &account, cancel)?;
+                    }
+                    result?
                 } else {
                     codex.login(cancel, open)?;
                     codex.discover(cancel)?
@@ -103,23 +112,29 @@ impl Connection {
             Client::Codex(c) => c.efforts().clone(),
             Client::Grok(_) => std::collections::HashMap::new(),
         };
-        let saved = Arc::new(AtomicBool::new(false));
-        let status = Arc::clone(&saved);
-        let capabilities = Arc::new(caps);
-        let identity = Arc::clone(&capabilities);
-        let mut sync = move |client: &Client, cancel: &AtomicBool| {
-            if let (Client::Codex(c), Some(session)) = (client, login.as_mut()) {
-                let ok = session.sync(c.home(), &identity.account, cancel).is_ok();
-                status.store(ok, Ordering::Relaxed);
-                if !ok {
-                    login = None;
-                }
-            }
-        };
-        sync(&client, cancel);
+        if let (Client::Codex(c), Some(session)) = (&client, login.as_mut())
+            && session.account().is_none()
+            && session.sync(c.home(), &caps.account, cancel).is_err()
+        {
+            login = None;
+        }
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled");
         }
+        let reference = login.as_ref().and_then(Login::reference);
+        let saved = Arc::new(AtomicBool::new(reference.is_some()));
+        let status = Arc::clone(&saved);
+        let capabilities = Arc::new(caps);
+        let mut sync = move |client: &Client, account: &str| {
+            if let (Client::Codex(c), Some(session)) = (client, login.as_mut())
+                && session
+                    .sync(c.home(), account, &AtomicBool::new(false))
+                    .is_err()
+            {
+                status.store(false, Ordering::Relaxed);
+                login = None;
+            }
+        };
         let account = Arc::clone(&capabilities);
         let (sender, rx) = mpsc::sync_channel::<Command>(1);
         let owner = std::thread::Builder::new()
@@ -130,7 +145,7 @@ impl Connection {
                         Command::Turn(request) => request,
                         Command::Refresh(reply) => {
                             let result = client.refresh(&account);
-                            sync(&client, &AtomicBool::new(false));
+                            sync(&client, &account.account);
                             let failed = result.is_err();
                             if failed && account.agent == Agent::Codex {
                                 crate::codex::trace::event("session closing refresh_failed");
@@ -167,7 +182,7 @@ impl Connection {
                             g.answer(&choice, &request.prompt, &request.cancel, stream)
                         }
                     };
-                    sync(&client, &AtomicBool::new(false));
+                    sync(&client, &account.account);
                     // Only an explicit rejection of an unstarted turn leaves
                     // the wire synchronized. User Retry goes through discovery again.
                     let code = match &mut client {
@@ -202,6 +217,7 @@ impl Connection {
             })
             .map_err(|_| CLOSED)?;
         Ok(Self {
+            reference,
             saved,
             capabilities,
             efforts: Arc::new(efforts),
@@ -239,6 +255,12 @@ impl Connection {
             }
         }
         Err("Cancelled")
+    }
+
+    /// Handle for explicitly disconnecting this login, even if later refreshes fail.
+    #[must_use]
+    pub fn login_reference(&self) -> Option<SavedLogin> {
+        self.reference.clone()
     }
 
     /// Whether the most recent Codex credentials were saved in the OS keyring.

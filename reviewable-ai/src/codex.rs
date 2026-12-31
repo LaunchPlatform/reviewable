@@ -67,6 +67,7 @@ struct Client<W> {
     version: Option<String>,
     login_completed: bool,
     used: Option<u8>,
+    observed: Option<String>,
     rejection: Option<i64>,
     efforts: std::collections::HashMap<String, Vec<String>>,
     effort: Option<String>,
@@ -132,6 +133,10 @@ impl Codex {
 
     pub(crate) fn home(&self) -> &std::path::Path {
         self.0.wire.directory()
+    }
+
+    pub(crate) fn observed_account(&self) -> Option<&str> {
+        self.0.observed.as_deref()
     }
 
     pub(crate) fn resume(&mut self, expected: &str, cancel: &AtomicBool) -> Result<Capabilities> {
@@ -257,6 +262,7 @@ impl<W: Wire> Client<W> {
             version: None,
             login_completed: false,
             used: None,
+            observed: None,
             rejection: None,
             efforts: std::collections::HashMap::new(),
             effort: None,
@@ -510,6 +516,8 @@ impl<W: Wire> Client<W> {
         }
         let user = field(&account, "userId").map_err(|_| ACCOUNT)?;
         let quota = self.call("account/rateLimits/read", &json!({}), cancel)?;
+        let identity = json!([user, field(&quota, "accountId").map_err(|_| LIMITS)?]).to_string();
+        self.observed = Some(identity.clone());
         let limits = &quota["rateLimits"];
         let percentage = limits["primary"]["usedPercent"]
             .as_u64()
@@ -529,7 +537,7 @@ impl<W: Wire> Client<W> {
             return Err(QUOTA);
         }
         self.used = u8::try_from(percentage).ok();
-        Ok(json!([user, field(&quota, "accountId").map_err(|_| LIMITS)?]).to_string())
+        Ok(identity)
     }
 
     // App Server may announce the turn before acknowledging its RPC. A
