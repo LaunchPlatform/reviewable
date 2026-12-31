@@ -2725,3 +2725,48 @@ fn chat_annotation_hides_answer_until_expanded() {
     );
     assert!(!labels().contains("Hidden answer"));
 }
+
+#[test]
+fn streaming_answer_keeps_the_source_and_question_in_place() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let caret = crate::ui::kit::phosphor_icon("caret-right")
+        .unwrap()
+        .0
+        .to_string();
+    let frame = |width, collapsible| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(width);
+            super::widgets::ChatAnnotation {
+                question: "Why clone?",
+                source: "src/cache.rs:43",
+                collapsible,
+            }
+            .show(ui, |_, _| {});
+        });
+        out.textures_delta.clear();
+        let bounds = |text: &str| {
+            out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect()),
+                _ => None,
+            })
+        };
+        (
+            bounds("Why clone?").unwrap(),
+            bounds("cache.rs:43").unwrap(),
+            bounds(&caret),
+        )
+    };
+    for width in (180_u16..=320).step_by(10) {
+        let (question, source, toggle) = frame(f32::from(width), false);
+        assert!(toggle.is_none());
+        let (next_question, next_source, toggle) = frame(f32::from(width), true);
+        assert_eq!(
+            (question, source),
+            (next_question, next_source),
+            "width {width}"
+        );
+        let toggle = toggle.unwrap();
+        assert!(toggle.right() > source.right() && toggle.bottom() < question.top());
+    }
+}

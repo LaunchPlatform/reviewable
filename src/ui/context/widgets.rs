@@ -262,9 +262,14 @@ impl ChatAnnotation<'_> {
                 vec2(ui.available_width(), ui.spacing().interact_size.y),
                 Layout::right_to_left(Align::Min),
                 |ui| {
-                    if self.collapsible {
-                        disclosure = Some(answer_toggle(ui));
-                    }
+                    // Keep the same space while waiting for the first streamed text.
+                    ui.scope(|ui| {
+                        if !self.collapsible {
+                            ui.set_invisible();
+                        }
+                        let state = answer_toggle(ui);
+                        disclosure = self.collapsible.then_some(state);
+                    });
                     ui.with_layout(
                         Layout::left_to_right(Align::Center).with_main_wrap(true),
                         |ui| {
