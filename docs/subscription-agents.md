@@ -22,7 +22,9 @@
    This creates a new CLI home. Reviewable neither imports a terminal login
    nor stores browser credentials in the model registry.
 3. Use the arrows to move models between **Available** and **In Ask AI**.
-   Each CLI provider has a single **Edit** action in AI models.
+   **Edit** opens the last saved model list, even after restarting Reviewable.
+   Older settings contain only previously selected models. Choose **Connect**
+   to load the full list and use the provider in this window.
    Use **Refresh models** to recheck the catalog without signing in again.
    Saved models missing from the catalog stay visible in settings until
    you remove them. Only currently available models appear in Ask AI. Enter a custom display name or clear it to restore the short name. Reviewable remembers these choices and permissions for this user across projects. Pick a model and an optional reasoning effort in the composer. Check your selection before

@@ -186,6 +186,7 @@ enum View {
     #[default]
     Saved,
     Providers,
+    CliModels(usize),
     Guide(usize),
 }
 
@@ -505,10 +506,21 @@ impl Settings {
     pub(in crate::ui) fn example(ui: &mut Ui, registry: &mut Registry, settings: &mut Self) {
         if !settings.preview {
             *registry = Registry::example().0;
+            if matches!(settings.view, View::CliModels(_)) {
+                registry.cli[0].catalog = vec!["example-fast".into(), "example-large".into()];
+                registry.cli[0].selected.push("example-large".into());
+            }
             settings.subscriptions.use_fixtures();
             settings.preview = true;
         }
         settings.show(ui, registry, None);
+    }
+    #[cfg(feature = "storybook")]
+    pub(in crate::ui) fn saved_cli_example() -> Self {
+        Self {
+            view: View::CliModels(0),
+            ..Default::default()
+        }
     }
     #[cfg(feature = "storybook")]
     pub(in crate::ui) fn chooser_example() -> Self {
@@ -627,7 +639,7 @@ impl Settings {
         for (index, provider) in CLI.into_iter().enumerate() {
             let prefs = &r.cli[index];
             let signed_in = self.subscriptions.signed_in(index);
-            if prefs.selected.is_empty() && !signed_in {
+            if prefs.selected.is_empty() && prefs.catalog.is_empty() && !signed_in {
                 continue;
             }
             let active = r.connected.iter().filter(|m| m.root == provider).count();
@@ -668,7 +680,7 @@ impl Settings {
             ui.horizontal_wrapped(|ui| {
                 if action(ui, "pencil-simple", "Edit") {
                     self.notice.clear();
-                    self.view = View::Guide(index);
+                    self.view = View::CliModels(index);
                 }
                 if signed_in {
                     if action(ui, "sign-out", "Disconnect") {
@@ -818,13 +830,26 @@ impl Settings {
                     None => {}
                 }
             }
-            View::Guide(index) => {
+            View::CliModels(index) | View::Guide(index) => {
                 if action(ui, "arrow-left", "All models") {
                     self.subscriptions.leave();
                     self.view = View::Saved;
                     return;
                 }
                 ui.add_space(8.);
+                if matches!(self.view, View::CliModels(_)) && !self.subscriptions.signed_in(index) {
+                    let provider = super::subscriptions::CLI[index];
+                    ui.horizontal(|ui| {
+                        vendors::mark(ui, provider);
+                        ui.strong(provider);
+                    });
+                    ui.weak("Changes save automatically. Connect to refresh the list or use these models.");
+                    *dirty = r.cli[index].edit_saved(ui);
+                    if action(ui, "plugs-connected", "Connect") {
+                        self.view = View::Guide(index);
+                    }
+                    return;
+                }
                 ui.weak("Sign-in lasts for this window. Model choices are saved automatically.");
                 *dirty = self.subscriptions.show(ui, repository, r, index);
             }
@@ -845,8 +870,7 @@ pub(in crate::ui) fn page(ui: &mut Ui, repository: Option<&std::path::Path>) {
 mod tests {
     use super::{Registry, Target};
 
-    #[test]
-    fn model_setup_only_shows_the_selected_provider() {
+    fn settings_clicks(registry: &mut Registry) -> impl FnMut(&str, &[&str], &[&str]) {
         use egui::{Event, Pos2, RawInput, Rect, vec2};
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
@@ -854,8 +878,7 @@ mod tests {
             durable: true,
             ..Default::default()
         };
-        let mut registry = Registry::example().0;
-        let mut frame = |events| {
+        let mut frame = move |events| {
             let mut out = ctx.run_ui(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(750., 900.))),
@@ -863,7 +886,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    settings.show(ui, &mut registry, None);
+                    settings.show(ui, registry, None);
                 },
             );
             out.textures_delta.clear();
@@ -877,7 +900,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let mut click = |button: &str, expected: &[&str], hidden: &[&str]| {
+        move |button: &str, expected: &[&str], hidden: &[&str]| {
             frame(vec![]);
             let labels = frame(vec![]);
             let shown = |name: &str| labels.iter().any(|(t, _)| t.ends_with(name));
@@ -897,40 +920,86 @@ mod tests {
                     modifiers: egui::Modifiers::NONE,
                 }]);
             }
-        };
-        click(
-            "Add model",
-            &["Local", "Edit", "Remove"],
-            &[
-                "CLI providers",
-                "API providers",
-                "Find codex",
-                "Display name",
-            ],
-        );
-        click(
-            "OpenAI",
-            &["Choose a provider", "Grok Build", "Ollama"],
-            &["Find codex", "Display name", "Remove"],
-        );
-        click(
-            "Cancel",
-            &["Display name", "gpt-4.1-mini", "Save model"],
-            &["Find codex", "Grok Build", "Ollama"],
-        );
-        click("Codex CLI", &["Choose a provider"], &["Display name"]);
+        }
+    }
+
+    #[test]
+    fn editing_saved_cli_models_skips_setup_after_restart() {
+        let mut registry = Registry::default();
+        registry.cli[0].selected.push("gpt-6.3-astra".into());
+        let mut click = settings_clicks(&mut registry);
+        click("Edit", &["Codex CLI"], &[]);
         click(
             "All models",
-            &["Codex CLI", "Find CLI"],
-            &["Grok Build", "Display name"],
+            &["In Ask AI", "Display name", "gpt-6.3-astra"],
+            &["Find CLI"],
         );
-        click("Edit", &["Local", "Remove"], &["Find CLI"]);
-        click(
-            "Cancel",
-            &["Display name", "example"],
-            &["Choose a provider"],
-        );
-        click("Remove", &["Local"], &["Display name"]);
+    }
+
+    #[test]
+    fn signed_out_transfers_survive_reopening_without_enabling_sends() {
+        let mut registry = Registry::default();
+        registry.cli[1].selected.push("grok-fast".into());
+        let arrow = |name| crate::ui::kit::phosphor_icon(name).unwrap().0.to_string();
+        {
+            let mut click = settings_clicks(&mut registry);
+            click("Edit", &["Grok Build"], &[]);
+            click(&arrow("arrow-left"), &["grok-fast"], &[]);
+            click("All models", &["grok-fast"], &["Display name"]);
+        }
+        assert_eq!(registry.cli[1].selected, Vec::<String>::new());
+        let mut saved: Registry =
+            serde_json::from_slice(&serde_json::to_vec(&registry).unwrap()).unwrap();
+        {
+            let mut click = settings_clicks(&mut saved);
+            click("Edit", &["Grok Build"], &[]);
+            click(&arrow("arrow-right"), &["grok-fast"], &["Find CLI"]);
+            click("Connect", &["Display name"], &[]);
+            click("All models", &["Find CLI"], &["Display name"]);
+        }
+        assert_eq!(saved.cli[1].selected, ["grok-fast"]);
+        assert!(saved.connected.is_empty());
+    }
+
+    #[test]
+    fn model_setup_only_shows_the_selected_provider() {
+        let mut registry = Registry::example().0;
+        {
+            let mut click = settings_clicks(&mut registry);
+            click(
+                "Add model",
+                &["Local", "Edit", "Remove"],
+                &[
+                    "CLI providers",
+                    "API providers",
+                    "Find codex",
+                    "Display name",
+                ],
+            );
+            click(
+                "OpenAI",
+                &["Choose a provider", "Grok Build", "Ollama"],
+                &["Find codex", "Display name", "Remove"],
+            );
+            click(
+                "Cancel",
+                &["Display name", "gpt-4.1-mini", "Save model"],
+                &["Find codex", "Grok Build", "Ollama"],
+            );
+            click("Codex CLI", &["Choose a provider"], &["Display name"]);
+            click(
+                "All models",
+                &["Codex CLI", "Find CLI"],
+                &["Grok Build", "Display name"],
+            );
+            click("Edit", &["Local", "Remove"], &["Find CLI"]);
+            click(
+                "Cancel",
+                &["Display name", "example"],
+                &["Choose a provider"],
+            );
+            click("Remove", &["Local"], &["Display name"]);
+        }
         assert!(registry.items.is_empty());
     }
 

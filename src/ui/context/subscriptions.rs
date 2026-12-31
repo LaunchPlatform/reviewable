@@ -119,9 +119,38 @@ struct Setup {
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub(super) struct Preferences {
+    // Model IDs for offline editing only. Live targets require a fresh account.
+    #[serde(default)]
+    pub(super) catalog: Vec<String>,
     pub(super) selected: Vec<String>,
     pub(super) aliases: std::collections::BTreeMap<String, String>,
     access: reviewable_ai::provider::Access,
+}
+
+impl Preferences {
+    pub(super) fn edit_saved(&mut self, ui: &mut Ui) -> bool {
+        let previous = self.aliases.clone();
+        let action = choices::show(
+            ui,
+            choices::Catalog::Saved(&self.catalog),
+            &self.selected,
+            &mut self.aliases,
+        );
+        let changed = super::models::permissions(ui, &mut self.access);
+        match action {
+            Some(Action::Select(model)) => self.selected.push(model),
+            Some(Action::Remove(model)) => {
+                // Older settings only stored the selected IDs.
+                if !self.catalog.contains(&model) {
+                    self.catalog.push(model.clone());
+                }
+                self.selected.retain(|id| id != &model);
+                self.aliases.remove(&model);
+            }
+            _ => return changed || self.aliases != previous,
+        }
+        true
+    }
 }
 
 struct Preset {
@@ -190,7 +219,12 @@ enum Action {
 
 fn connected_panel(ui: &mut Ui, setup: &mut Setup) -> Option<Action> {
     let models = &setup.account.as_ref()?.models;
-    let mut action = choices::show(ui, models, &setup.selected, &mut setup.aliases);
+    let mut action = choices::show(
+        ui,
+        choices::Catalog::Live(models),
+        &setup.selected,
+        &mut setup.aliases,
+    );
     ui.horizontal_wrapped(|ui| {
         if setup.checking.is_some() {
             ui.spinner();
@@ -220,9 +254,7 @@ fn panel(
         .account
         .as_ref()
         .filter(|a| a.agent == preset.agent && a.billing == Billing::Subscription);
-    let stage = if account.is_some() {
-        3
-    } else if setup.ready() {
+    let stage = if setup.ready() {
         2
     } else {
         usize::from(setup.candidate.is_some())
@@ -234,6 +266,9 @@ fn panel(
             ui.weak(format!("{used}% of quota used"));
         }
     });
+    if account.is_some() {
+        return connected_panel(ui, setup);
+    }
     ui.horizontal_wrapped(|ui| {
         for (i, title) in ["Find CLI", "Verify", "Sign in", "Models"]
             .iter()
@@ -257,9 +292,6 @@ fn panel(
         }
     });
     ui.add_space(4.);
-    if account.is_some() {
-        return connected_panel(ui, setup);
-    }
     if !cfg!(unix) || (repository.is_none() && !setup.fixture) {
         ui.weak(if cfg!(unix) {
             "Open a checkout to connect this CLI."
@@ -599,17 +631,24 @@ impl Subscriptions {
 
     pub(super) fn poll(&mut self, registry: &mut Registry) -> bool {
         let mut changed = false;
+        let mut cached = false;
         for (setup, prefs) in [&mut self.codex, &mut self.grok]
             .into_iter()
-            .zip(&registry.cli)
+            .zip(&mut registry.cli)
         {
             setup.poll();
-            if setup.account.is_some() && setup.verification == Verification::Verified {
+            if let Some(account) = &setup.account
+                && setup.verification == Verification::Verified
+            {
+                if prefs.catalog != account.models {
+                    prefs.catalog.clone_from(&account.models);
+                    cached = true;
+                }
                 setup.restore(prefs);
                 changed = true;
             }
         }
-        changed && self.sync_models(registry)
+        (changed && self.sync_models(registry)) || cached
     }
     pub(super) fn retire(
         &mut self,
@@ -818,6 +857,22 @@ mod tests {
         settings.codex.checking = Some(Worker::fixture(std::sync::Arc::default(), receive));
         settings.disconnect(&mut registry, 0);
         assert!(late.send(Outcome::Connected(Err("Late"))).is_err());
+    }
+
+    #[test]
+    fn login_caches_unselected_models_without_saving_account_or_connection() {
+        let mut settings = Subscriptions::default();
+        let mut registry = Registry::default();
+        settings.codex.example_check(Check::Account, &CODEX);
+        settings.codex.account.as_mut().unwrap().account = "private-account".into();
+        settings.codex.verification = Verification::Verified;
+        assert!(settings.poll(&mut registry));
+        let json = serde_json::to_string(&registry).unwrap();
+        assert!(!json.contains("private-account"));
+        let restored: Registry = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.cli[0].catalog, ["example-fast", "example-large"]);
+        assert!(restored.connected.is_empty());
+        assert_eq!(restored.cli[0].selected, Vec::<String>::new());
     }
 
     #[test]

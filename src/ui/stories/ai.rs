@@ -144,6 +144,13 @@ pub(super) fn stories() -> Vec<Story> {
             folder: "Components/Preferences",
             tags: &["configuration", "ai"],
             group: "Settings",
+            name: "Saved CLI models",
+            make: || Box::new(Example(Settings::saved_cli_example(), Registry::default())),
+        },
+        Story {
+            folder: "Components/Preferences",
+            tags: &["configuration", "ai"],
+            group: "Settings",
             name: "CLI models",
             make: || Box::new(Subscriptions::default()),
         },

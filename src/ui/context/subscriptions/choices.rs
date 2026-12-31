@@ -44,12 +44,21 @@ fn alias(ui: &mut Ui, model: &str, aliases: &mut BTreeMap<String, String>) {
     }
 }
 
+pub(super) enum Catalog<'a> {
+    Saved(&'a [String]),
+    Live(&'a [String]),
+}
+
 pub(super) fn show(
     ui: &mut Ui,
-    models: &[String],
+    catalog: Catalog<'_>,
     selected: &[String],
     aliases: &mut BTreeMap<String, String>,
 ) -> Option<Action> {
+    let (models, connected) = match catalog {
+        Catalog::Saved(models) => (models, false),
+        Catalog::Live(models) => (models, true),
+    };
     let mut action = None;
     let stacked = ui.available_width() < 470.;
     let available: Vec<_> = models.iter().filter(|m| !selected.contains(m)).collect();
@@ -78,7 +87,7 @@ pub(super) fn show(
                             ui.add(egui::Label::new(model).truncate())
                                 .on_hover_text(model);
                         });
-                        if !models.contains(model) {
+                        if connected && !models.contains(model) {
                             ui.weak("Unavailable for this account");
                         }
                         ui.horizontal(|ui| {
@@ -91,7 +100,11 @@ pub(super) fn show(
         } else {
             list(ui, "Available", available.len(), |ui| {
                 if available.is_empty() {
-                    ui.weak("All available models added.");
+                    ui.weak(if connected {
+                        "All available models added."
+                    } else {
+                        "Connect to discover more models."
+                    });
                 }
                 for (i, &model) in available.iter().enumerate() {
                     if i > 0 {
