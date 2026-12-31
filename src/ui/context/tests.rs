@@ -1020,6 +1020,10 @@ fn literal_replacement_character_is_valid_source() {
 }
 
 fn click(ctx: &egui::Context, label: &str) {
+    click_at(ctx, label, if label == "×" { 250. } else { 0. });
+}
+
+fn click_at(ctx: &egui::Context, label: &str, min_y: f32) {
     let mut pos = egui::Pos2::ZERO;
     for step in 0..5 {
         let events = match step {
@@ -1056,17 +1060,13 @@ fn click(ctx: &egui::Context, label: &str) {
                 .shapes
                 .iter()
                 .find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(t)
-                        if t.galley.text() == label && (label != "×" || t.pos.y > 250.) =>
-                    {
-                        Some(
-                            t.pos
-                                + t.galley.rows[0]
-                                    .rect_without_leading_space()
-                                    .center()
-                                    .to_vec2(),
-                        )
-                    }
+                    egui::Shape::Text(t) if t.galley.text() == label && t.pos.y > min_y => Some(
+                        t.pos
+                            + t.galley.rows[0]
+                                .rect_without_leading_space()
+                                .center()
+                                .to_vec2(),
+                    ),
                     _ => None,
                 })
                 .expect("visible conversation link");
@@ -3042,4 +3042,86 @@ fn first_question_names_the_chat_from_its_pull_and_respects_a_manual_name() {
     let saved = serde_json::to_string(&state.book).unwrap();
     let restored: Book = serde_json::from_str(&saved).unwrap();
     assert_eq!(restored.sessions.chats[other].title, "My review");
+}
+
+#[test]
+fn cannot_close_a_chat_and_strand_queued_edits() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let waiting = super::with(&ctx, |s| {
+        let model = s.book.models.connect("Codex", "fixture");
+        s.send(&ctx, None, question(model));
+        s.send(&ctx, None, question(model));
+        let id = s.book.sessions.chats[0].messages[1].id;
+        s.queue_action(super::widgets::QueueAction::Edit(id));
+        id
+    });
+    click_at(&ctx, "×", 0.);
+    super::with(&ctx, |s| {
+        assert!(
+            s.book.sessions.chats[0].open,
+            "queued question became inaccessible"
+        );
+        s.cancel_queued(waiting);
+    });
+    click_at(&ctx, "×", 0.);
+    super::with(&ctx, |s| assert!(!s.book.sessions.chats[0].open));
+}
+
+#[test]
+fn busy_preparation_does_not_delay_naming_another_tab() {
+    let ctx = egui::Context::default();
+    let mut s = State::default();
+    let model = s.book.models.connect("Codex", "fixture");
+    s.send(&ctx, None, question(model));
+    let other = s.book.sessions.create();
+    s.send(
+        &ctx,
+        None,
+        Input {
+            draft: "Which cache?".into(),
+            ..question(model)
+        },
+    );
+    let chat = &s.book.sessions.chats[other];
+    assert_eq!(chat.messages[0].status, Status::Queued);
+    assert!(chat.title.contains("cache"));
+}
+
+#[test]
+fn composer_keeps_focus_when_the_last_queue_row_leaves() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let waiting = super::with(&ctx, |s| {
+        let model = s.book.models.connect("Codex", "fixture");
+        s.send(&ctx, None, question(model));
+        s.send(&ctx, None, question(model));
+        s.focus_chat = Some(0);
+        s.book.sessions.chats[0].messages[1].id
+    });
+    let frame = |events| {
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                super::header(
+                    ui,
+                    super::panel::ContextUiState::default(),
+                    None,
+                    &mut vec![],
+                );
+            },
+        )
+        .drop_without_applying_deltas();
+    };
+    frame(vec![]);
+    frame(vec![egui::Event::Text("first".into())]);
+    super::with(&ctx, |s| s.cancel_queued(waiting));
+    frame(vec![]);
+    frame(vec![egui::Event::Text(" second".into())]);
+    super::with(&ctx, |s| {
+        assert_eq!(s.book.sessions.chats[0].input.draft, "first second")
+    });
 }

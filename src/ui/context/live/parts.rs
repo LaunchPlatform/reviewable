@@ -98,6 +98,7 @@ pub(super) fn patch(diff: &ParsedDiff, cancel: &AtomicBool) -> Result<String> {
     Ok(out)
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Transport {
     Direct,
     Cli,

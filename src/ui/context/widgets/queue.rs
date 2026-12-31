@@ -21,6 +21,8 @@ pub(in crate::ui) fn queued<'a>(
     let count = rows.len();
     let mut action = None;
     if count == 0 {
+        // Reserve the vertical scope so the composer keeps its ID.
+        ui.skip_ahead_auto_ids(1);
         return None;
     }
     ui.vertical(|ui| {
@@ -41,6 +43,7 @@ pub(in crate::ui) fn queued<'a>(
                         if let Some(value) = edit {
                             let response = ui.add(
                                 egui::TextEdit::multiline(value)
+                                    .id_salt(("queued-edit", id))
                                     .desired_rows(2)
                                     .desired_width(f32::INFINITY),
                             );

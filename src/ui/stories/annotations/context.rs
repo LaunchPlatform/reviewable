@@ -209,7 +209,9 @@ impl Preview {
     }
 
     fn pane(&mut self, ui: &mut Ui, tool: Tool) -> Option<ContextEvent> {
-        let event = self.sessions.header(ui, self.layout, tool);
+        let event = self.sessions.header(ui, self.layout, tool, |i| {
+            i == 0 && !self.queue.0.is_empty()
+        });
         let Some(tab) = self.sessions.tab(tool) else {
             return self.layout.top.map(|_| ContextEvent::Hide);
         };

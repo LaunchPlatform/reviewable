@@ -140,7 +140,7 @@ Choose **Export session** to include every direct request made in this window, a
 
 In **Raw request**, choose a saved provider and enter the exact user message. Leave System empty to omit it or choose **Load review prompt** and edit it. **Send raw request** sends immediately with the saved model options. No source or history is attached, no actions run, and the exchange stays out of saved chats. Use **Reset draft** to clear the inputs.
 
-Ask a follow-up while a reply is in progress. Questions wait in order above the chat input. Hover over a queued question to edit or cancel it. Editing pauses that question and those behind it until you save or discard the edit. Closing the app cancels unfinished work. The first question and pull request title give each tab a short local name. Right-click a tab to rename it.
+Ask a follow-up while a reply is in progress. Questions wait in order above the chat input. Hover over a queued question to edit or cancel it. Editing pauses that question and those behind it until you save or discard the edit. Wait for queued questions or cancel them before closing the tab. Closing the app cancels unfinished work. The first question and pull request title give each tab a short local name. Right-click a tab to rename it.
 
 **Each follow-up shares completed turns from this chat and repository with the selected model**, even when you switch providers. This can include earlier source excerpts. Start a new chat with **+** to keep a question separate. Older turns drop out as the model's context fills. Hidden reasoning, tool logs and chats saved before this feature stay local.
 

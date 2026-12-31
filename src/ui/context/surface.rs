@@ -389,7 +389,7 @@ pub(in crate::ui) fn header(
         };
         let prev = snapshot(sessions);
         let previous_len = sessions.chats.len();
-        if let Some(event) = sessions.header(ui, layout, tool) {
+        if let Some(event) = sessions.header(ui, layout, tool, |i| s.live.queued(i)) {
             events.push(event);
         }
         for chat in &mut sessions.chats[previous_len..] {

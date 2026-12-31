@@ -637,18 +637,19 @@ impl<I: Default, M> Sessions<I, M> {
         ui: &mut Ui,
         state: ContextUiState,
         tool: Tool,
+        queued: impl Fn(usize) -> bool,
     ) -> Option<ContextEvent> {
         if tool == Tool::Ai && self.active.is_none() {
             self.create();
         }
         let event = title_bar(ui, state, tool);
         ui.separator();
-        self.tabs(ui, tool);
+        self.tabs(ui, tool, queued);
         ui.separator();
         ui.add_space(5.);
         event
     }
-    fn tabs(&mut self, ui: &mut Ui, tool: Tool) {
+    fn tabs(&mut self, ui: &mut Ui, tool: Tool, queued: impl Fn(usize) -> bool) {
         let narrow = ui.available_width() < 245.;
         let icons_only = ui.available_width() < 145.;
         ui.horizontal(|ui| {
@@ -707,7 +708,8 @@ impl<I: Default, M> Sessions<I, M> {
                                         self.select(Tab::Chat(i));
                                     }
                                     let close = ui
-                                        .add(egui::Button::new("×").frame(false))
+                                        .add_enabled(!queued(i),egui::Button::new("×").frame(false))
+                                        .on_disabled_hover_text("Wait for queued questions or cancel them before closing this chat.")
                                         .on_hover_text("Close chat");
                                     if (created || changed) && self.active == Some(i) {
                                         close.scroll_to_me(None);

@@ -13,6 +13,12 @@ pub(super) struct Waiting {
     pub(super) tree: Option<Arc<crate::ui::pulls::tree::Tree>>,
 }
 
+impl super::Live {
+    pub(in crate::ui::context) fn queued(&self, chat: usize) -> bool {
+        self.queue.iter().any(|w| w.chat == chat)
+    }
+}
+
 impl State {
     pub(in crate::ui::context) fn enqueue(&mut self, ctx: &Context, id: u64) {
         let Some(chat) = self.book.sessions.active else {
@@ -20,6 +26,16 @@ impl State {
         };
         let repo = self.request_repo().cloned();
         let session = &mut self.book.sessions.chats[chat];
+        if !session.renamed
+            && let [first] = session.messages.as_slice()
+        {
+            let pull = self
+                .document
+                .as_ref()
+                .or(self.page.as_ref())
+                .and_then(|d| d.view.pull.as_ref());
+            session.title = title(&first.question, pull.map(|p| p.title.as_str()));
+        }
         let Some(m) = session.messages.last_mut() else {
             return;
         };
@@ -55,17 +71,6 @@ impl State {
             let waiting = self.live.queue.remove(index);
             if self.book.sessions.active == Some(waiting.chat) {
                 self.reveal_chat = Some(waiting.id);
-            }
-            let session = &mut self.book.sessions.chats[waiting.chat];
-            if !session.renamed
-                && let Some(first) = session.messages.first().filter(|m| m.id == waiting.id)
-            {
-                let pull = waiting
-                    .active
-                    .as_ref()
-                    .or(waiting.page.as_ref())
-                    .and_then(|doc| doc.view.pull.as_ref());
-                session.title = title(&first.question, pull.map(|p| p.title.as_str()));
             }
             self.dirty = true;
             self.prepare_live(ctx, waiting);
