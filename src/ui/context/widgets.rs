@@ -321,6 +321,19 @@ fn answer_toggle(ui: &mut Ui, id: egui::Id) -> Collapsed {
     Collapsed(!open)
 }
 
+/// Overlay the answer without adding a row or changing Markdown wrapping.
+pub(in crate::ui) fn inline_copy(ui: &mut Ui, text: &str) {
+    let mut rect = ui.min_rect();
+    rect.max.x = ui.max_rect().right();
+    let mut overlay = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("copy-answer")
+            .max_rect(rect)
+            .layout(Layout::right_to_left(Align::Max)),
+    );
+    HoverActions::for_rect(&overlay, rect).copy(&mut overlay, text, "Copy Markdown");
+}
+
 pub(in crate::ui) fn answer(
     ui: &mut Ui,
     disclosure: Option<Collapsed>,

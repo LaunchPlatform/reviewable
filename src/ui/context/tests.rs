@@ -479,11 +479,22 @@ fn wide_agent_annotations_wrap_markdown_by_default() {
         s.complete(id, Some((answer, body)));
         key
     });
-    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-        ui.set_width(1800.);
-        super::inline(ui, key, &state);
-    });
-    output.textures_delta.clear();
+    ctx.global_style_mut(|style| style.animation_time = 0.);
+    let frame = |events| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(1800.);
+                super::inline(ui, key, &state);
+            },
+        );
+        output.textures_delta.clear();
+        output
+    };
+    let output = frame(vec![]);
     let paragraph = output
         .shapes
         .iter()
@@ -495,6 +506,23 @@ fn wide_agent_annotations_wrap_markdown_by_default() {
     assert!(
         paragraph.galley.size().x < 800.,
         "paragraph spans the monitor"
+    );
+    let bounds = paragraph.visual_bounding_rect();
+    let hovered = frame(vec![egui::Event::PointerMoved(bounds.center())]);
+    let glyph = crate::ui::kit::phosphor_icon("copy").unwrap().0.to_string();
+    let copy = hovered
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == glyph => Some(t.visual_bounding_rect()),
+            _ => None,
+        })
+        .expect("copy control on hover");
+    assert!(
+        copy.center().x > bounds.center().x
+            && copy.center().y <= bounds.bottom()
+            && copy.center().y > bounds.center().y,
+        "copy {copy:?} should overlay the lower-right of {bounds:?}"
     );
 }
 
@@ -2674,6 +2702,7 @@ fn chat_annotation_hides_answer_until_expanded() {
         let key = s.focus.take().unwrap();
         let id = s.book.submit(Some(key), question(0));
         let m = s.book.message(id).unwrap();
+        m.label = "Example model · Reviewed side".into();
         m.thinking = "Looked up the source".into();
         m.status = Status::Complete;
         m.answer = "Hidden answer".into();
@@ -2701,7 +2730,9 @@ fn chat_annotation_hides_answer_until_expanded() {
     };
     let before = labels();
     assert!(
-        before.contains("Response hidden")
+        !before.contains("Example model")
+            && before.contains("Reviewed side")
+            && before.contains("Response hidden")
             && !before.contains("Thinking")
             && !before.contains("Hidden answer")
             && before.contains("cache.rs · Whole file")

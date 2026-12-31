@@ -265,7 +265,7 @@ struct Citations {
 }
 impl StoryState for Citations {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        use crate::ui::{kit, worker::Worker};
+        use crate::ui::worker::Worker;
         if let Some(Ok(reply)) = Worker::poll(&mut self.job) {
             self.answer = Some(reply);
         }
@@ -277,7 +277,7 @@ impl StoryState for Citations {
                 if let Some((url, _)) = crate::ui::context::take_github(ui.ctx()) {
                     self.destination = Some(url);
                 }
-                kit::HoverActions::for_card(ui).copy(ui, text, "Copy Markdown");
+                crate::ui::context::widgets::inline_copy(ui, text);
             });
             if let Some(url) = &self.destination {
                 ui.label("Reviewable destination");

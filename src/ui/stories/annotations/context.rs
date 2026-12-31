@@ -47,7 +47,6 @@ pub(in crate::ui::stories) fn stories() -> Vec<Story> {
             for line in 1..=64 {
                 preview.sessions.submit(Message {
                     question: format!("Would editing line {line} invalidate the cache?"),
-                    model: MODELS[0],
                     inline: false,
                 });
             }
@@ -121,7 +120,6 @@ const ANSWER: &str =
 
 struct Message {
     question: String,
-    model: &'static str,
     inline: bool,
 }
 struct Preview {
@@ -208,7 +206,6 @@ impl Preview {
                     if input.agent_input(ui, "Ask a follow-up…").1 {
                         let message = Message {
                             question: std::mem::take(&mut input.draft),
-                            model: input.model,
                             inline: false,
                         };
                         self.sessions.submit(message);
@@ -232,11 +229,6 @@ impl Preview {
                 }
                 transcript.show(ui, i, &chat.messages, None, |ui, index, message, _| {
                     ui.push_id(index, |ui| {
-                        let model = |ui: &mut Ui| {
-                            if index == 0 || chat.messages[index - 1].model != message.model {
-                                ui.weak(message.model);
-                            }
-                        };
                         if message.inline {
                             let card = ChatAnnotation {
                                 question: &message.question,
@@ -245,7 +237,6 @@ impl Preview {
                             };
                             self.reveal_code |= card
                                 .show(ui, |ui, disclosure| {
-                                    model(ui);
                                     answer(ui, disclosure, |ui| {
                                         ui.label(ANSWER);
                                     });
@@ -254,7 +245,6 @@ impl Preview {
                                 .is_some();
                         } else {
                             bubble(ui, &message.question);
-                            model(ui);
                             ui.label(ANSWER);
                         }
                     })
@@ -462,7 +452,10 @@ impl Preview {
             }
             Collapsed(self.inline.collapsed).show_body(ui, |ui| {
                 ui.separator();
-                ui.label(EXPLANATION);
+                ui.scope(|ui| {
+                    ui.label(EXPLANATION);
+                    crate::ui::context::widgets::inline_copy(ui, EXPLANATION);
+                });
                 ui.spacing_mut().item_spacing.y = 18.;
                 ui.add_space(9.);
                 self.inline.show(ui, REVIEW, prev);
@@ -471,7 +464,6 @@ impl Preview {
         if let Some(turn) = self.inline.turns.get(turns) {
             self.sessions.submit(Message {
                 question: turn.question.clone(),
-                model: turn.model,
                 inline: true,
             });
             self.layout.expanded = false;
@@ -541,7 +533,6 @@ mod tests {
     fn reply() -> Message {
         Message {
             question: "Does this reparse?".into(),
-            model: "GPT-5",
             inline: true,
         }
     }

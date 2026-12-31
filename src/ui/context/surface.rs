@@ -41,15 +41,10 @@ impl Message {
         name
     }
 
-    fn chat_label(&self, ui: &mut Ui, previous: Option<&Self>) {
-        let label = self.attribution(previous);
-        if !label.is_empty() {
-            let (name, scope) = self.name_and_scope();
-            if label == name {
-                ui.weak(format!("{name}{scope}"));
-            } else {
-                ui.weak(label);
-            }
+    fn chat_scope(&self, ui: &mut Ui) {
+        let scope = self.name_and_scope().1.trim_start_matches(" · ");
+        if !scope.is_empty() {
+            ui.weak(scope);
         }
     }
 }
@@ -313,13 +308,18 @@ fn response_body(
             if !m.thinking.is_empty() && m.answer.trim().is_empty() {
                 ui.weak("No final answer received.");
             }
+            let inline = layout.is_none();
             if let Some(md) = &m.rendered
                 && let Some(link) = md.show_answer(ui, layout)
             {
                 *action = Some(TurnAction::Cite(m.id, link));
             }
             if !m.answer.is_empty() {
-                kit::HoverActions::for_card(ui).copy(ui, &m.answer, "Copy Markdown");
+                if inline {
+                    widgets::inline_copy(ui, &m.answer);
+                } else {
+                    kit::HoverActions::for_card(ui).copy(ui, &m.answer, "Copy Markdown");
+                }
             }
             for (index, p) in m.proposals.iter().enumerate() {
                 if ui.push_id(index, |ui| p.card(ui)).inner {
@@ -501,8 +501,7 @@ impl State {
                 i,
                 &chat.messages,
                 self.reveal_chat,
-                |ui, index, m, layout| {
-                    let previous = index.checked_sub(1).and_then(|i| chat.messages.get(i));
+                |ui, _, m, layout| {
                     let r = ui
                         .push_id(m.id, |ui| {
                             if let Some(key) = m.thread
@@ -517,7 +516,7 @@ impl State {
                                 };
                                 let jump = card
                                     .show(ui, |ui, disclosure| {
-                                        m.chat_label(ui, previous);
+                                        m.chat_scope(ui);
                                         response(ui, disclosure, m, &mut action, Some(layout));
                                         if restore(ui, note, self.document.as_ref()) {
                                             self.entry =
@@ -547,7 +546,7 @@ impl State {
                                 if let Some(quote) = super::quotes::sent(ui, m) {
                                     action = Some(TurnAction::Quote(quote));
                                 }
-                                m.chat_label(ui, previous);
+                                m.chat_scope(ui);
                                 response(ui, None, m, &mut action, Some(layout));
                             }
                         })
