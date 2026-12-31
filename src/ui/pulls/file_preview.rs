@@ -1,5 +1,6 @@
 //! A preview belongs to one loaded document. Dropping it cancels both workers.
 mod diff;
+mod picker;
 use super::{
     Center, Markdown, State, Worker,
     images::{Images, Local, MAX_IMAGES, Source},
@@ -223,30 +224,6 @@ pub(in crate::ui) enum Version {
     Diff,
     Before,
     After,
-}
-
-impl Version {
-    pub(in crate::ui) fn picker(self, ui: &mut egui::Ui) -> Option<Self> {
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(8.);
-                ui.spacing_mut().item_spacing.x = 4.;
-                let changed = kit::choice::group(
-                    ui,
-                    self,
-                    &[
-                        (Self::After, "After"),
-                        (Self::Before, "Before"),
-                        (Self::Diff, "Diff"),
-                    ],
-                );
-                kit::icon(ui, "git-diff", 16.);
-                changed
-            })
-            .inner
-        })
-        .inner
-    }
 }
 
 #[derive(Default)]
@@ -622,18 +599,6 @@ impl Preview {
             }
             return;
         };
-        if doc.comparison.is_some()
-            && let Some(version) = self.version.picker(ui)
-        {
-            // "Allow once" only covers the hosts listed for the visible revision.
-            self.images.end_visit();
-            self.version = version;
-            // The same row can contain two blocks, one block or no blocks.
-            self.comparison_layout = diff::Measurements::default();
-            self.selection = super::markdown::menu::Selection::default();
-            self.last = None;
-            ui.ctx().request_repaint();
-        }
         let jump = (self.restore_y.is_none() && self.last != Some((layout, focus)))
             .then_some(focus)
             .flatten();
@@ -704,6 +669,18 @@ impl Preview {
                 .as_ref()
                 .map(|(before, _)| before.source.as_str()),
         );
+        if doc.comparison.is_some()
+            && let Some(version) = self.version.picker(ui, scroll.inner_rect)
+        {
+            // "Allow once" only covers the hosts listed for the visible revision.
+            self.images.end_visit();
+            self.version = version;
+            // The same row can contain two blocks, one block or no blocks.
+            self.comparison_layout = diff::Measurements::default();
+            self.selection = super::markdown::menu::Selection::default();
+            self.last = None;
+            ui.ctx().request_repaint();
+        }
     }
 }
 
@@ -796,6 +773,7 @@ mod tests {
         mut preview: Preview,
     ) -> impl FnMut(Layout, &str) -> Vec<(String, egui::Pos2)> {
         let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.);
         let mut paint = move |layout, events| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -822,14 +800,17 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         move |layout, choice| {
-            let mut labels = paint(layout, vec![]);
+            let labels = paint(
+                layout,
+                vec![egui::Event::PointerMoved(egui::pos2(1360., 30.))],
+            );
             let pos = labels
                 .iter()
                 .find(|(text, _)| text == choice)
                 .expect("version choice")
                 .1;
             for pressed in [true, false] {
-                labels = paint(
+                paint(
                     layout,
                     vec![
                         egui::Event::PointerMoved(pos),
@@ -842,7 +823,7 @@ mod tests {
                     ],
                 );
             }
-            labels
+            paint(layout, vec![])
         }
     }
 

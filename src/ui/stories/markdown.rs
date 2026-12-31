@@ -201,7 +201,8 @@ impl StoryState for Loading {
 impl StoryState for Version {
     fn ui(&mut self, ui: &mut egui::Ui) {
         widgets::style(ui);
-        if let Some(version) = self.picker(ui) {
+        let bounds = ui.available_rect_before_wrap();
+        if let Some(version) = self.picker(ui, bounds) {
             *self = version;
         }
     }

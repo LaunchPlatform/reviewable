@@ -120,7 +120,7 @@ Reviewable keeps the active PR and up to six recently viewed PRs in memory. Reop
 
 ## Markdown file previews
 
-Choose **Preview** to read rendered Markdown or **Source + Preview** to keep the source diff alongside it. For a Markdown diff, use the switch at the top right of the preview. **Diff** highlights changes by default. **Before** shows the original document and **After** shows the revised document. The source diff stays visible in **Source + Preview**. In the Files view, choose **Source** to return.
+Choose **Preview** to read rendered Markdown or **Source + Preview** to keep the source diff alongside it. Hover over the circle at the top right of a Markdown diff preview or focus it with Tab to reveal the version choices. **Diff** highlights changes by default. **Before** shows the original document and **After** shows the revised document. The source diff stays visible in **Source + Preview**. In the Files view, choose **Source** to return.
 
 Relative image paths start in the document directory. A leading slash starts at the repository root. Local files use images in the checkout and local diffs use Git objects from the displayed revision. GitHub previews resolve relative paths at the selected commit. Private images may be unavailable because downloads never use GitHub credentials. Markdown images and HTML `<img>` tags follow the same permission rules.
 
