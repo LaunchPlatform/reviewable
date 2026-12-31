@@ -24,7 +24,10 @@ impl Example {
     fn new() -> Self {
         let mut viewer = PatchState::default();
         viewer.access = ReviewAccess::Pull;
-        let patch = "@@ -1,6 +1,9 @@
+        let patch = "@@ -1,9 +1,12 @@
+ /// Calculate the total for this order.
+ /// Items that are out of stock are excluded.
+ #[must_use]
  fn total(items: &[Item]) -> u64 {
 -    let prices = items.iter().map(Item::price);
 -    prices.sum()
@@ -49,7 +52,7 @@ impl Example {
 
 impl StoryState for Example {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.label("Hover a changed line number to ask about the hunk or comment on it. Drag to select fewer lines. Switch to Split to try the removed lines.");
+        ui.label("Hover lines 5–8, then move up to Ask AI or Comment. Drag to select fewer lines. Switch to Split to try the removed lines.");
         self.viewer.poll(ui.ctx());
         self.viewer
             .show(ui, &self.center, None, None, ("base", "head"), &|_| None);

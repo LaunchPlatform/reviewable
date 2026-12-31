@@ -5213,3 +5213,49 @@ fn check_hunk_hover(mode: crate::ui::DiffMode, ratio: f32) {
         );
     }
 }
+
+#[test]
+fn hunk_toolbar_stays_above_the_first_line_and_accepts_diagonal_approach() {
+    use crate::ui::{Center, DiffMode, DiffOrigin};
+    let mut app = open_file_app();
+    app.diff_mode = DiffMode::Unified;
+    app.session.as_mut().unwrap().center = Center::diff(
+        "src/demo.rs".into(),
+        crate::diff::parse_unified(
+            "@@ -1,4 +1,8 @@\n first\n second\n third\n fourth\n+one\n+two\n+three\n+four",
+        ),
+        DiffOrigin::Gitoxide,
+    );
+    let ctx = egui::Context::default();
+    run_code_frame(&mut app, &ctx, 0.1, None, None);
+    let gutter = |line| {
+        let row = app
+            .code
+            .geoms
+            .iter()
+            .find(|r| r.line_no == Some(line))
+            .unwrap();
+        egui::Rect::from_x_y_ranges(row.rect.left()..=row.text_left, row.rect.y_range())
+    };
+    let (first, last) = (gutter(5), gutter(8));
+    run_code_frame(&mut app, &ctx, 0.2, Some(first.center()), None);
+    let bar = app.code.hunk_preview.unwrap().bar;
+    assert!(bar.bottom() <= first.top());
+    let button = bar.left_center() + egui::vec2(32., 0.);
+    for step in 0..=10_u8 {
+        let pos = last.center().lerp(button, f32::from(step) / 10.);
+        run_code_frame(
+            &mut app,
+            &ctx,
+            0.3 + f64::from(step) * 0.05,
+            Some(pos),
+            None,
+        );
+        assert_eq!(app.code.hunk_preview.unwrap().bar, bar);
+    }
+    run_code_frame(&mut app, &ctx, 0.9, Some(button), Some(true));
+    run_code_frame(&mut app, &ctx, 1., Some(button), Some(false));
+    let draft = app.draft.unwrap();
+    assert_eq!((draft.start_line, draft.end_line), (5, 8));
+    assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
+}

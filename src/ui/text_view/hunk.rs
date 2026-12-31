@@ -17,7 +17,13 @@ pub(in crate::ui) struct Preview {
 }
 
 impl Preview {
-    fn at(row: &RowGeom, marks: &[HunkMark], mode: DiffMode, viewport: Rect) -> Option<Self> {
+    fn at(
+        code: &CodeState,
+        row: &RowGeom,
+        marks: &[HunkMark],
+        mode: DiffMode,
+        viewport: Rect,
+    ) -> Option<Self> {
         let mark = &marks[super::scroll::hunk_near_row(marks, mode, row.row)?];
         let (first, last) = if mode == DiffMode::Split && row.side == 0 {
             mark.removed?
@@ -42,24 +48,34 @@ impl Preview {
         } else {
             vec2(34., 60.)
         };
-        let (left, top) = if space < size.x {
-            // An almost collapsed pane can be all gutter. Keep the hovered
-            // number and the neighboring pane clear, even on the last row.
-            let top = if gutter.bottom() + size.y <= viewport.bottom() {
-                gutter.bottom()
-            } else {
-                gutter.top() - size.y
-            };
-            (row.rect.right().min(viewport.right()) - size.x, top)
+        let left = if space < size.x {
+            row.rect.right().min(viewport.right()) - size.x
+        } else if place_left {
+            gutter.left() - size.x
         } else {
-            let left = if place_left {
-                gutter.left() - size.x
-            } else {
-                row.text_left
-            };
-            (left, row.rect.center().y - size.y / 2.)
+            row.text_left
         };
-        let top = top.min(viewport.bottom() - size.y).max(viewport.top());
+        // Only visible rows have geometry. Pin a clipped hunk's toolbar below
+        // the sticky headers, even if the hunk begins far above the viewport.
+        let visible_top = code
+            .sticky_rects
+            .iter()
+            .flatten()
+            .filter(|pin| pin.left() < left + size.x && pin.right() > left)
+            .fold(viewport.top(), |top, pin| top.max(pin.bottom()));
+        let first_row = code
+            .geoms
+            .iter()
+            .find(|r| r.side == row.side && r.line_no == Some(first));
+        let above = first_row.map_or(visible_top, |r| r.rect.top() - size.y - 2.);
+        let top = if space < size.x && above < visible_top {
+            // In a nearly collapsed pane the bar shares the gutter. Leave
+            // the first visible line available to start a drag.
+            first_row.map_or(visible_top, |r| r.rect.bottom())
+        } else {
+            above
+        };
+        let top = top.min(viewport.bottom() - size.y).max(visible_top);
         Some(Self {
             side: row.side,
             first,
@@ -181,11 +197,17 @@ impl CodeState {
                 if on_bar {
                     return self.hunk_preview;
                 }
-                let row = self
+                if let Some(row) = self
                     .geoms
                     .iter()
-                    .find(|r| r.rect.contains(pos) && pos.x < r.text_left)?;
-                Preview::at(row, marks, mode, viewport)
+                    .find(|r| r.rect.contains(pos) && pos.x < r.text_left)
+                    && let Some(preview) = Preview::at(self, row, marks, mode, viewport)
+                {
+                    return Some(preview);
+                }
+                // Preserve the target while crossing code diagonally to a button.
+                self.hunk_preview
+                    .filter(|preview| preview.gutter.union(preview.bar).contains(pos))
             });
         let Some(preview) = hovered.or(self.hunk_preview) else {
             return;
