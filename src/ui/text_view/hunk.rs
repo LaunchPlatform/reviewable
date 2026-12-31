@@ -100,7 +100,10 @@ impl Preview {
 
     fn paint_range(self, ui: &Ui, rows: &[RowGeom], viewport: Rect, opacity: f32) {
         let color = kit::accent(ui).gamma_multiply(opacity);
-        let pane_rows = rows.iter().filter(|r| r.side == self.side);
+        // Full-width hunk headers have no number and cannot define a split pane.
+        let pane_rows = rows
+            .iter()
+            .filter(|r| r.side == self.side && r.line_no.is_some());
         let Some(row) = pane_rows.clone().next() else {
             return;
         };
@@ -282,9 +285,14 @@ fn bracket_tracks_numbered_rows_inside_a_narrow_split() {
             gutter,
             bar: Rect::NOTHING,
         };
-        let rows = [100, 101].map(|line| {
-            let top = if line == 100 { 0. } else { 72. };
-            let rect = Rect::from_min_size(pos2(0., top), vec2(48., 72.));
+        // A full-width hunk header precedes two wrapped lines on the left.
+        let rows = [
+            (None, 0., 900.),
+            (Some(100), 72., 48.),
+            (Some(101), 144., 48.),
+        ]
+        .map(|(line, top, width)| {
+            let rect = Rect::from_min_size(pos2(0., top), vec2(width, 72.));
             RowGeom {
                 id: egui::Id::NULL,
                 row: 0,
@@ -297,7 +305,7 @@ fn bracket_tracks_numbered_rows_inside_a_narrow_split() {
                     egui::FontId::default(),
                     egui::Color32::WHITE,
                 ),
-                line_no: Some(line),
+                line_no: line,
             }
         });
         preview.paint_range(ui, &rows, ui.clip_rect(), 1.);
@@ -314,7 +322,7 @@ fn bracket_tracks_numbered_rows_inside_a_narrow_split() {
         .collect();
     output.drop_without_applying_deltas();
     assert_eq!(caps.len(), 2);
-    for (cap, top) in caps.iter().zip([0., 72.]) {
+    for (cap, top) in caps.iter().zip([72., 144.]) {
         assert!(cap[0].y < top + super::ROW_H, "cap below number: {cap:?}");
         assert!(cap[1].x < 48., "cap outside pane: {cap:?}");
     }
