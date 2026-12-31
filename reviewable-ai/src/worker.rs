@@ -322,7 +322,8 @@ impl Process {
         let frame = encode(message)?;
         self.charge(frame.len())?;
         let write = async { self.input.write_all(&frame).await.map_err(|_| STOPPED) };
-        self.runtime.block_on(guarded(self.deadline, cancel, write))
+        self.runtime
+            .block_on(guarded(self.deadline, cancel, &self.paths, write))
     }
 
     /// Read a response or notification. Deny every inbound request, including
@@ -341,7 +342,7 @@ impl Process {
             let read = read_frame(&mut self.output);
             let bytes = self
                 .runtime
-                .block_on(guarded(self.deadline, cancel, read))?;
+                .block_on(guarded(self.deadline, cancel, &self.paths, read))?;
             self.charge(bytes.len())?;
             let value: Value = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
             validate(&value)?;
@@ -485,16 +486,19 @@ pub(crate) fn check_installation(binary: &Path) -> Result<()> {
 async fn guarded<T>(
     deadline: Instant,
     cancel: &AtomicBool,
+    paths: &SessionPaths,
     io: impl Future<Output = Result<T>>,
 ) -> Result<T> {
-    let cancelled = async {
+    let stop = async {
         while !cancel.load(Ordering::Relaxed) {
+            paths.check()?;
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
+        Err(CANCELLED)
     };
     tokio::select! {
         biased;
-        () = cancelled => Err(CANCELLED),
+        reason = stop => reason,
         () = tokio::time::sleep_until(deadline.into()) => Err(TIMEOUT),
         result = io => result,
     }

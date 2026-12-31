@@ -176,12 +176,17 @@ fn save(
     }
     location(dir, root, cli.agent)?;
     fs::create_dir_all(dir).map_err(|_| STORAGE)?;
-    let path = location(dir, root, cli.agent)?;
+    location(dir, root, cli.agent)?;
     let _guard = lock(dir)?;
     if cancel.load(Ordering::Relaxed) {
         return Err("Cancelled");
     }
     login::delete(dir, root, cli.agent)?;
+    // Both the directory lock and a keyring prompt can outlive a checkout.
+    let path = location(dir, root, cli.agent)?;
+    if Installation::inspect(cli.agent, cli.entry.clone(), root)? != current {
+        return Err("CLI changed. Check the installation again.");
+    }
     write(&path, &record)?;
     current.approve();
     Ok(current)
@@ -210,13 +215,13 @@ pub fn forget(agent: Agent, root: &Checkout) -> Result<()> {
 }
 
 fn clear(dir: &Path, root: &Checkout, agent: Agent) -> Result<()> {
-    let file = location(dir, root, agent)?;
+    location(dir, root, agent)?;
     if !dir.exists() {
         return Ok(());
     }
     let _guard = lock(dir)?;
     login::delete(dir, root, agent)?;
-    match fs::remove_file(file) {
+    match fs::remove_file(location(dir, root, agent)?) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(STORAGE),

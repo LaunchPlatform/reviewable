@@ -1156,11 +1156,10 @@ mod tests {
             click("Add model", &[], &[]);
             click(provider, &["Choose a provider"], &[]);
             click(
-                "Custom path…",
-                &[find],
+                "All models",
+                &[find, "Custom path…"],
                 &["Open a checkout to connect this CLI."],
             );
-            click("All models", &[find], &["Custom path…"]);
         }
     }
 

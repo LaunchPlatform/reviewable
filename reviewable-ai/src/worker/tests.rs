@@ -127,6 +127,32 @@ fn hung_agent_times_out_during_read_and_write() {
 }
 
 #[test]
+fn checkout_conflict_preempts_stalled_protocol_io() {
+    for write in [false, true] {
+        let mut child = fake("sleep 30");
+        let checkout = child.paths.checkout.clone();
+        let home = child.directory().to_owned();
+        let cancel = AtomicBool::new(false);
+        child.deadline = Instant::now() + Duration::from_secs(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(75));
+                checkout.update(Some(&home));
+            });
+            if write {
+                assert_eq!(
+                    child.send(&json!({"input":"x".repeat(FRAME - 64)}), &cancel),
+                    Err(LAUNCH)
+                );
+            } else {
+                assert_eq!(child.receive(&cancel), Err(LAUNCH));
+            }
+        });
+        assert!(child.child.id().is_none());
+    }
+}
+
+#[test]
 fn cancellation_preempts_partial_reads_and_late_events() {
     let mut child = fake(r#"printf '{"method":"late"'; sleep 30"#);
     let cancel = AtomicBool::new(false);

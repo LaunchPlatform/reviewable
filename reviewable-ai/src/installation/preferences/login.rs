@@ -93,17 +93,18 @@ impl SavedLogin {
     }
 }
 fn clear(dir: &Path, root: &Checkout, vault: &dyn Vault, expected: &str) -> Result<()> {
-    let path = location(dir, root, Agent::Codex)?;
+    location(dir, root, Agent::Codex)?;
     if !dir.exists() {
         return Ok(());
     }
     let _guard = lock(dir)?;
+    location(dir, root, Agent::Codex)?;
     if let Some(mut record) = load(dir, root, Agent::Codex)
         && record.login.as_deref() == Some(expected)
     {
         vault.remove(expected)?;
         record.login = None;
-        write(&path, &record)?;
+        write(&location(dir, root, Agent::Codex)?, &record)?;
     }
     Ok(())
 }
@@ -167,7 +168,7 @@ impl Login {
     }
 
     pub(crate) fn sync(&mut self, home: &Path, account: &str, cancel: &AtomicBool) -> Result<()> {
-        let path = location(&self.dir, &self.root, Agent::Codex)?;
+        location(&self.dir, &self.root, Agent::Codex)?;
         let _guard = lock(&self.dir)?;
         if load(&self.dir, &self.root, Agent::Codex).as_ref() != Some(&self.record)
             || cancel.load(Ordering::Relaxed)
@@ -190,6 +191,7 @@ impl Login {
             if saved.auth != previous.auth {
                 return Err(CHANGED);
             }
+            location(&self.dir, &self.root, Agent::Codex)?;
             previous.auth = auth;
             return self.vault.put(
                 id,
@@ -207,7 +209,13 @@ impl Login {
             &id,
             &serde_json::to_string(&secret).map_err(|_| UNAVAILABLE)?,
         )?;
-        if cancel.load(Ordering::Relaxed) || write(&path, &self.record).is_err() {
+        // Recheck after the potentially interactive vault operation. Never
+        // publish a credential reference into a newly excluded directory.
+        if cancel.load(Ordering::Relaxed)
+            || location(&self.dir, &self.root, Agent::Codex)
+                .and_then(|path| write(&path, &self.record))
+                .is_err()
+        {
             let _ = self.vault.remove(&id);
             return Err(UNAVAILABLE);
         }

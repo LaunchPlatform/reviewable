@@ -29,6 +29,45 @@ impl Vault for Memory {
     }
 }
 
+#[test]
+fn checkout_opened_during_keyring_prompt_cannot_receive_a_login_reference() {
+    struct Prompt(Memory, Checkout, PathBuf);
+    impl Vault for Prompt {
+        fn read(&self, id: &str) -> Result<String> {
+            self.0.read(id)
+        }
+        fn put(&self, id: &str, value: &str) -> Result<()> {
+            self.1.update(Some(&self.2));
+            self.0.put(id, value)
+        }
+        fn remove(&self, id: &str) -> Result<()> {
+            self.0.remove(id)
+        }
+    }
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = temp.path().join("prefs");
+    let cli = temp.path().join("codex");
+    fs::write(&cli, "fixture").unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let root = Checkout::default();
+    let cancel = AtomicBool::new(false);
+    let inspected = Installation::inspect(Agent::Codex, cli, &root).unwrap();
+    super::super::save(&dir, &inspected, &root, &cancel).unwrap();
+    let memory = Memory::default();
+    let mut login = Login {
+        dir: dir.clone(),
+        root: root.clone(),
+        record: Record::from(&inspected),
+        vault: Box::new(Prompt(memory.clone(), root.clone(), dir.clone())),
+        previous: None,
+    };
+    fs::write(temp.path().join("auth.json"), "fixture").unwrap();
+    assert!(login.sync(temp.path(), "fixture", &cancel).is_err());
+    root.update(None);
+    assert!(load(&dir, &root, Agent::Codex).unwrap().login.is_none());
+    assert!(memory.0.lock().unwrap().is_empty());
+}
+
 // A second browser login would send account/login/start where the fixture
 // requires account/read. Carrying over the first home would leave config.toml.
 #[test]

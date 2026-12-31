@@ -550,7 +550,7 @@ pub(super) fn providers(ctx: &Context, repository: Option<&std::path::Path>) {
             ctx,
             repository,
             reviewable_ai::installation::SavedLogin::find,
-        )
+        );
     });
 }
 
