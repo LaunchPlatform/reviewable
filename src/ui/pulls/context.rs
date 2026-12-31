@@ -688,6 +688,44 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn markdown_first_frame_opens_in_preview_from_review_tree() {
+        use crate::ui::{Cmd, ReviewApp, SideTab, fixtures};
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.repaint_ctx.set(ctx.clone()).ok();
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            SymbolIndex::default(),
+            "local.rs",
+            "checkout",
+        ));
+        app.pulls = ready();
+        Arc::get_mut(app.pulls.context.tree.as_mut().unwrap())
+            .unwrap()
+            .sources
+            .insert("docs/file-switch.md".into(), "# Timing files".into());
+        app.apply(Cmd::PullRequest(Event::File(0)));
+        app.apply(Cmd::SideTab(SideTab::Files));
+        app.apply(Cmd::File {
+            path: "docs/file-switch.md".into(),
+            new_tab: false,
+        });
+
+        for _ in 0..400 {
+            app.poll_background(&ctx);
+            if let Some(center) = app.pulls.review_document() {
+                assert!(
+                    matches!(center, Center::Diff { path, .. } if path == "docs/file-switch.md")
+                );
+                assert!(app.pulls.viewer.borrow_mut().preview().active(center));
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("review file did not load");
+    }
+
+    #[test]
     fn sidebar_file_opens_in_the_review_and_working_tree_exits() {
         use crate::ui::{Cmd, ReviewApp, SideTab, fixtures};
         let mut app = ReviewApp::new(None);

@@ -1721,6 +1721,8 @@ impl super::ReviewApp {
         let _ = self.repaint_ctx.set(ctx.clone());
         self.poll_deferred_nav_load(ctx);
         self.poll_open(ctx);
+        // Bind preview mode to the newly installed document before its first paint.
+        self.poll_view(ctx);
         let local = self
             .session
             .as_ref()
@@ -1746,10 +1748,11 @@ impl super::ReviewApp {
                 let tab = self.tabs.active_mut();
                 self.pulls.restore(tab.id, n, &tab.view, ctx, &session.root);
                 self.pulls.update_visit(tab.id, &mut tab.view);
-                action = self.pulls.poll_file_preview(ctx, tab.id, n, settings);
                 self.pulls
                     .poll_images(ctx, n, &self.preferences.settings().image_repos);
+                // Context polling can install a file from the review tree.
                 self.pulls.poll_context(ctx, &session.root, session.trust);
+                action = self.pulls.poll_file_preview(ctx, tab.id, n, settings);
             } else if self.pulls.visible() {
                 // Preserve tab positions, but never route Zen keys to a hidden patch.
                 self.pulls
@@ -1788,7 +1791,6 @@ impl super::ReviewApp {
         }
         self.poll_picker(ctx);
         self.poll_trust(ctx);
-        self.poll_view(ctx);
         self.poll_search(ctx);
         self.poll_hover_probe(ctx);
         self.poll_index(ctx);
@@ -5253,6 +5255,29 @@ mod worker_progress_and_repaint_tests {
             );
         }
         *time += 0.1;
+    }
+
+    #[test]
+    fn markdown_first_frame_opens_in_preview_after_file_load() {
+        let (dir, mut app) = app_with_file_session("markdown-first-frame");
+        std::fs::write(dir.join("README.md"), "# Release checklist\n").unwrap();
+        let ctx = egui::Context::default();
+        app.show_file("README.md", None, "");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.view_wait.is_some() {
+            assert!(Instant::now() < deadline, "file did not load");
+            app.poll_background(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Paint immediately, before a second background poll can hide a source frame.
+        let (texts, _) = run_frame_with_output(&mut app, &ctx, 0.);
+        assert!(texts.iter().any(|text| text == "Source"), "{texts:?}");
+        assert!(
+            !texts
+                .iter()
+                .any(|text| text.contains("# Release checklist"))
+        );
     }
 
     #[test]
