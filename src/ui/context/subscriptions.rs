@@ -15,6 +15,7 @@ enum Check {
     Forget,
     Protocol,
     Account,
+    RememberAccount,
 }
 
 impl Check {
@@ -40,6 +41,9 @@ impl Check {
                     .map(|_| true),
             ),
             Self::Forget => Outcome::Preference(installation::forget(agent, &root).map(|()| false)),
+            Self::RememberAccount => Outcome::Connected(
+                input.and_then(|cli| installation::sign_in_remembered(&cli, &root, cancel)),
+            ),
             Self::Account => {
                 Outcome::Connected(input.and_then(|cli| installation::sign_in(&cli, &root, cancel)))
             }
@@ -77,6 +81,8 @@ impl Candidate {
 }
 
 enum Outcome {
+    Restored(Result<Option<Connection>, &'static str>),
+    SignedOut(Result<(), &'static str>),
     Located(Result<Candidate, &'static str>, bool),
     Preference(Result<bool, &'static str>),
     Connected(Result<Connection, &'static str>),
@@ -93,6 +99,9 @@ enum Verification {
 
 #[derive(Default)]
 struct Setup {
+    root: Option<PathBuf>,
+    restoring: Option<Worker<Outcome>>,
+    saved_login: bool,
     fixture: bool,
     example_preference: Option<PathBuf>,
     preferred: bool,
@@ -237,6 +246,11 @@ fn connected_panel(ui: &mut Ui, setup: &mut Setup) -> Option<Action> {
         }
     });
     super::models::permissions(ui, &mut setup.access);
+    if setup.keyring_failed() {
+        ui.weak(
+            "Could not save sign-in. Check your keyring. This connection lasts for this window.",
+        );
+    }
     if super::models::action(ui, "sign-out", "Disconnect") {
         action = Some(Action::Disconnect);
     }
@@ -300,6 +314,10 @@ fn panel(
         });
         return None;
     }
+    if setup.restoring.is_some() {
+        ui.label("Checking saved Codex sign-in…");
+        return None;
+    }
     if setup.busy() || setup.pending.is_some() {
         ui.horizontal_wrapped(|ui| {
             ui.spinner();
@@ -344,7 +362,13 @@ fn panel(
                     "Sign in with browser",
                     kit::Readiness::Ready,
                 ) {
-                    action = Some(Action::Run(Check::Account));
+                    action = Some(Action::Run(
+                        if preset.agent == Agent::Codex && setup.preferred {
+                            Check::RememberAccount
+                        } else {
+                            Check::Account
+                        },
+                    ));
                 }
             } else if super::models::action(ui, "arrow-clockwise", "Verify CLI") {
                 action = Some(Action::Run(Check::Protocol));
@@ -384,6 +408,14 @@ fn panel(
     action
 }
 impl Setup {
+    fn keyring_failed(&self) -> bool {
+        self.preferred
+            && self
+                .connection
+                .as_ref()
+                .is_some_and(|c| c.capabilities().agent == Agent::Codex && !c.saved_login())
+    }
+
     fn ready(&self) -> bool {
         self.verification != Verification::Pending
     }
@@ -418,18 +450,34 @@ impl Setup {
 
     fn finish(&mut self, result: Outcome) {
         match result {
+            Outcome::Restored(Ok(None)) => {}
+            Outcome::Restored(Ok(Some(connection))) => {
+                self.preferred = true;
+                self.saved_login = true;
+                self.finish(Outcome::Connected(Ok(connection)));
+            }
+            Outcome::Restored(Err(reason)) => {
+                self.saved_login = true;
+                self.status = reason.into();
+            }
+            Outcome::SignedOut(result) => {
+                self.saved_login = result.is_err();
+                self.status = result.err().unwrap_or("Disconnected.").into();
+            }
             Outcome::Connected(Ok(connection)) => {
                 self.status = if self.account.is_some() {
                     "Model list refreshed.".into()
                 } else {
                     String::new()
                 };
+                self.saved_login |= connection.saved_login();
                 self.verification = Verification::Verified;
                 self.account = Some(connection.capabilities().clone());
                 self.connection = Some(connection);
             }
             Outcome::Connected(Err(reason)) => self.status = reason.into(),
             Outcome::Preference(Ok(remember)) => {
+                self.saved_login = false;
                 self.preferred = remember;
                 self.verification = Verification::Pending;
                 if remember {
@@ -467,6 +515,24 @@ impl Setup {
         }
     }
 
+    fn sign_out(&mut self, ctx: &egui::Context) {
+        self.disconnect("Disconnected.");
+        if self.saved_login {
+            let Some(root) = self.root.clone() else {
+                self.status = "Open a checkout to remove the saved sign-in.".into();
+                return;
+            };
+            self.status = "Removing saved sign-in…".into();
+            self.preference = Worker::start("codex-sign-out", ctx.clone(), move |_| {
+                Outcome::SignedOut(installation::sign_out(&root))
+            })
+            .ok();
+            if self.preference.is_none() {
+                self.status = "Could not remove saved sign-in. Try Disconnect again.".into();
+            }
+        }
+    }
+
     fn disconnect(&mut self, reason: &str) {
         self.access = reviewable_ai::provider::Access::default();
         self.checking = None;
@@ -482,8 +548,9 @@ impl Setup {
     }
 
     fn poll(&mut self) {
-        if let Some(result) =
-            Worker::poll(&mut self.preference).or_else(|| Worker::poll(&mut self.checking))
+        if let Some(result) = Worker::poll(&mut self.restoring)
+            .or_else(|| Worker::poll(&mut self.preference))
+            .or_else(|| Worker::poll(&mut self.checking))
         {
             match result {
                 Ok(result) => self.finish(result),
@@ -494,7 +561,7 @@ impl Setup {
 
     fn example_check(&mut self, check: Check, preset: &Preset) {
         let result = match check {
-            Check::Account => {
+            Check::Account | Check::RememberAccount => {
                 self.account = Some(Capabilities {
                     agent: preset.agent,
                     account: "example".into(),
@@ -542,7 +609,7 @@ impl Setup {
             }
             match action {
                 Some(Action::Disconnect) => {
-                    self.disconnect("Disconnected.");
+                    self.sign_out(ui.ctx());
                 }
                 Some(Action::Cancel) => {
                     self.checking = None;
@@ -551,6 +618,7 @@ impl Setup {
                 Some(Action::Approve) => {
                     if let Some(cli) = &mut self.candidate {
                         cli.approve();
+                        self.preferred = false;
                         self.pending = Some(Check::Protocol);
                     }
                 }
@@ -624,6 +692,49 @@ pub(in crate::ui) struct Subscriptions {
 }
 
 impl Subscriptions {
+    pub(super) fn startup(&mut self, ctx: &egui::Context, repository: Option<&Path>) {
+        let setup = &mut self.codex;
+        if setup.fixture || setup.root.as_deref() == repository {
+            return;
+        }
+        let first = setup.root.is_none() || setup.restoring.is_some();
+        setup.restoring = None;
+        setup.root = repository.map(Path::to_owned);
+        if first
+            && !setup.busy()
+            && setup.account.is_none()
+            && let Some(root) = setup.root.clone()
+        {
+            setup.restoring = Worker::start("restore-codex", ctx.clone(), move |cancel| {
+                Outcome::Restored(installation::resume(&root, cancel))
+            })
+            .ok();
+        }
+    }
+
+    pub(super) fn status(&self, index: usize) -> Option<&str> {
+        let setup = [&self.codex, &self.grok][index];
+        if setup.restoring.is_some() {
+            Some("Checking saved sign-in…")
+        } else if setup.saved_login && setup.account.is_none() {
+            Some(&setup.status)
+        } else if setup.keyring_failed() {
+            Some("Connected for this window only. Check your keyring.")
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn can_disconnect(&self, index: usize) -> bool {
+        let setup = [&self.codex, &self.grok][index];
+        (setup.saved_login || setup.account.is_some()) && setup.preference.is_none()
+    }
+
+    pub(super) fn restoring(&self, index: usize) -> bool {
+        let setup = [&self.codex, &self.grok][index];
+        setup.restoring.is_some() || setup.preference.is_some()
+    }
+
     #[cfg(feature = "storybook")]
     pub(super) fn use_fixtures(&mut self) {
         self.codex.fixture = true;
@@ -710,8 +821,13 @@ impl Subscriptions {
         [&self.codex, &self.grok][index].account.is_some()
     }
 
-    pub(super) fn disconnect(&mut self, registry: &mut Registry, index: usize) {
-        self.setup(index).0.disconnect("Disconnected.");
+    pub(super) fn disconnect(
+        &mut self,
+        ctx: &egui::Context,
+        registry: &mut Registry,
+        index: usize,
+    ) {
+        self.setup(index).0.sign_out(ctx);
         self.sync_models(registry);
     }
 
@@ -850,6 +966,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn restoration_survives_closed_settings_and_keeps_failed_logins_removable() {
+        let mut settings = Subscriptions::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        settings.codex.restoring = Some(Worker::fixture(std::sync::Arc::default(), rx));
+        let mut registry = Registry::default();
+        registry.cli[0].selected.push("example".into());
+        settings.leave();
+        assert!(tx.send(Outcome::Restored(Err("Keyring locked"))).is_ok());
+        settings.poll(&mut registry);
+        assert!(settings.can_disconnect(0));
+        assert_eq!(settings.status(0), Some("Keyring locked"));
+        assert!(registry.connected.is_empty());
+        assert_eq!(registry.cli[0].selected, ["example"]);
+        settings.codex.finish(Outcome::SignedOut(Ok(())));
+        assert!(!settings.can_disconnect(0));
+    }
+
+    #[test]
     fn leaving_the_editor_keeps_refresh_but_disconnect_cancels_it() {
         let mut settings = Subscriptions::default();
         settings.codex.example_check(Check::Account, &CODEX);
@@ -868,7 +1002,7 @@ mod tests {
         assert_eq!(settings.codex.status, "Busy");
         let (late, receive) = std::sync::mpsc::channel();
         settings.codex.checking = Some(Worker::fixture(std::sync::Arc::default(), receive));
-        settings.disconnect(&mut registry, 0);
+        settings.disconnect(&egui::Context::default(), &mut registry, 0);
         assert!(late.send(Outcome::Connected(Err("Late"))).is_err());
     }
 
@@ -947,7 +1081,7 @@ mod tests {
         assert_eq!(registry.label(chat), "GPT-6.3 Astra");
         assert!(registry.efforts.contains_key(&chat));
         assert_eq!(registry.connected.len(), 1);
-        settings.disconnect(&mut registry, 0);
+        settings.disconnect(&egui::Context::default(), &mut registry, 0);
         assert!(registry.find(chat).is_none());
         settings.codex.selected.push(model.into());
         settings.sync_models(&mut registry);

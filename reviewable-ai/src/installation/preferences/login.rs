@@ -1,0 +1,197 @@
+//! Only an opaque keyring reference accompanies executable approval. Each
+//! login gets a new ID so late token refreshes cannot resurrect a signed-out
+//! account or overwrite another window's replacement login.
+use super::{
+    Agent, AtomicBool, Installation, Ordering, Path, PathBuf, Record, Result, directory, load,
+    location, lock, select, write,
+};
+use crate::connection::Connection;
+use serde::{Deserialize, Serialize};
+use std::fs;
+
+const UNAVAILABLE: &str =
+    "Could not access saved Codex sign-in. Unlock your keyring and try again.";
+const CHANGED: &str = "Saved Codex installation changed. Check the CLI again.";
+
+#[derive(Serialize, Deserialize)]
+struct Secret {
+    installation: Record,
+    account: String,
+    auth: String,
+}
+
+trait Vault: Send {
+    fn read(&self, id: &str) -> Result<String>;
+    fn put(&self, id: &str, value: &str) -> Result<()>;
+    fn remove(&self, id: &str) -> Result<()>;
+}
+
+struct Keyring;
+fn entry(id: &str) -> Result<keyring::Entry> {
+    let id = uuid::Uuid::parse_str(id).map_err(|_| UNAVAILABLE)?;
+    keyring::Entry::new("com.launchplatform.reviewable.codex", &id.to_string())
+        .map_err(|_| UNAVAILABLE)
+}
+impl Vault for Keyring {
+    fn read(&self, id: &str) -> Result<String> {
+        entry(id)?.get_password().map_err(|_| UNAVAILABLE)
+    }
+    fn put(&self, id: &str, value: &str) -> Result<()> {
+        entry(id)?.set_password(value).map_err(|_| UNAVAILABLE)
+    }
+    fn remove(&self, id: &str) -> Result<()> {
+        match entry(id)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(_) => Err(UNAVAILABLE),
+        }
+    }
+}
+
+pub(super) fn delete(dir: &Path, root: &Path, agent: Agent) -> Result<()> {
+    if agent == Agent::Codex
+        && let Some(id) = load(dir, root, agent).and_then(|r| r.login)
+    {
+        Keyring.remove(&id)?;
+    }
+    Ok(())
+}
+
+/// Remove Reviewable's saved login, retaining executable approval and model choices.
+///
+/// # Errors
+/// Reports unsafe storage or an unavailable keyring.
+pub fn sign_out(root: &Path) -> Result<()> {
+    clear(&directory()?, root, &Keyring)
+}
+fn clear(dir: &Path, root: &Path, vault: &dyn Vault) -> Result<()> {
+    let path = location(dir, root, Agent::Codex)?;
+    if !dir.exists() {
+        return Ok(());
+    }
+    let _guard = lock(dir)?;
+    if let Some(mut record) = load(dir, root, Agent::Codex)
+        && let Some(id) = record.login.take()
+    {
+        vault.remove(&id)?;
+        write(&path, &record)?;
+    }
+    Ok(())
+}
+
+/// Restore only a previously saved Codex login. Never search PATH or start browser login.
+///
+/// # Errors
+/// Rejects changed installations, inaccessible credentials and failed account checks.
+pub fn resume(root: &Path, cancel: &AtomicBool) -> Result<Option<Connection>> {
+    restore(directory()?, root, cancel, Box::new(Keyring))
+}
+fn restore(
+    dir: PathBuf,
+    root: &Path,
+    cancel: &AtomicBool,
+    vault: Box<dyn Vault>,
+) -> Result<Option<Connection>> {
+    let Some(record) = load(&dir, root, Agent::Codex) else {
+        return Ok(None);
+    };
+    let Some(id) = &record.login else {
+        return Ok(None);
+    };
+    let cli = select(Agent::Codex, None, root, cancel, Some(&record)).candidate?;
+    if !cli.approved() {
+        return Err(CHANGED);
+    }
+    let secret: Secret = serde_json::from_str(&vault.read(id)?).map_err(|_| UNAVAILABLE)?;
+    if secret.installation != record || secret.auth.is_empty() {
+        return Err(CHANGED);
+    }
+    let process = cli.launch_with_auth(root, cancel, Some(&secret.auth))?;
+    let login = Login {
+        dir,
+        root: root.into(),
+        record,
+        vault,
+        previous: Some(secret),
+    };
+    Connection::start(process, cancel, Some(login), |_| Err(UNAVAILABLE)).map(Some)
+}
+
+pub(crate) struct Login {
+    dir: PathBuf,
+    root: PathBuf,
+    record: Record,
+    vault: Box<dyn Vault>,
+    previous: Option<Secret>,
+}
+impl Login {
+    pub(crate) fn new(cli: &Installation, root: &Path) -> Option<Self> {
+        let dir = directory().ok()?;
+        let record = load(&dir, root, Agent::Codex)?;
+        (cli.agent == Agent::Codex && record.matches(cli)).then(|| Self {
+            dir,
+            root: root.into(),
+            record,
+            vault: Box::new(Keyring),
+            previous: None,
+        })
+    }
+
+    pub(crate) fn account(&self) -> Option<&str> {
+        self.previous.as_ref().map(|s| s.account.as_str())
+    }
+
+    pub(crate) fn sync(&mut self, home: &Path, account: &str, cancel: &AtomicBool) -> Result<()> {
+        let path = location(&self.dir, &self.root, Agent::Codex)?;
+        let _guard = lock(&self.dir)?;
+        if load(&self.dir, &self.root, Agent::Codex).as_ref() != Some(&self.record)
+            || cancel.load(Ordering::Relaxed)
+        {
+            return Err(CHANGED);
+        }
+        let file = home.join("auth.json");
+        let meta = file.symlink_metadata().map_err(|_| UNAVAILABLE)?;
+        if !meta.is_file() || meta.len() == 0 || meta.len() > 65536 {
+            return Err(UNAVAILABLE);
+        }
+        let auth = fs::read_to_string(file).map_err(|_| UNAVAILABLE)?;
+        if let Some(previous) = &mut self.previous {
+            if previous.auth == auth {
+                return Ok(());
+            }
+            let id = self.record.login.as_deref().ok_or(UNAVAILABLE)?;
+            let saved: Secret =
+                serde_json::from_str(&self.vault.read(id)?).map_err(|_| UNAVAILABLE)?;
+            if saved.auth != previous.auth {
+                return Err(CHANGED);
+            }
+            previous.auth = auth;
+            return self.vault.put(
+                id,
+                &serde_json::to_string(previous).map_err(|_| UNAVAILABLE)?,
+            );
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let old = self.record.login.replace(id.clone());
+        let secret = Secret {
+            installation: self.record.clone(),
+            account: account.into(),
+            auth,
+        };
+        self.vault.put(
+            &id,
+            &serde_json::to_string(&secret).map_err(|_| UNAVAILABLE)?,
+        )?;
+        if cancel.load(Ordering::Relaxed) || write(&path, &self.record).is_err() {
+            let _ = self.vault.remove(&id);
+            return Err(UNAVAILABLE);
+        }
+        if let Some(old) = old {
+            let _ = self.vault.remove(&old);
+        }
+        self.previous = Some(secret);
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests;

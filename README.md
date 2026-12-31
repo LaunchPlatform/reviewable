@@ -69,7 +69,7 @@ If the model includes a separate thinking block in its answer, expand **Thinking
 stores provider settings, display names, CLI model choices and permissions in
 `ai-models.json` in its local user data directory. Existing API models migrate
 automatically. Each window loads these settings at startup. Only one window
-saves chat history at a time. CLI sign-in lasts for the current window.
+saves chat history at a time. Remembered Codex sign-ins can reconnect across restarts.
 
 Click a PR or reviewed file reference to jump there in Reviewable. Right-click
 and choose **Open in browser** to visit GitHub. **Copy Markdown** keeps the GitHub URLs.
@@ -100,14 +100,18 @@ and, where available, its reasoning effort. Effort applies to this model across
 the window. Leave it at **Model default** to use the provider’s preference. **Send** and **Retry** share your question
 and attached code immediately, without a second confirmation.
 The CLI sends it to its cloud service and uses your account's quota.
-**Disconnect** or close the app window to end the login. Each question starts
+**Disconnect** ends the connection and removes the saved Codex login. Each question starts
 a fresh conversation. The app leaves your terminal login alone.
 
 Each **Find** button looks for a saved CLI, then searches `PATH` and
 desktop fallback locations (including NixOS profiles). To pick another file,
 choose **Custom path…** and **Check path**. Verify the resolved executable.
 Use **Approve once** for temporary access. **Approve and remember**
-saves the preferred CLI across restarts. A changed executable requires fresh
+saves the preferred CLI across restarts. For Codex, sign in once after
+choosing this option. Reviewable saves the login in your OS keyring, then
+checks the account and restores available models when you open a checkout.
+Grok and Codex without a working keyring stay signed in for this window.
+A changed executable requires fresh
 approval. Checkout-local CLIs are blocked. Check the protocol
 requirements and billing restrictions in [subscription support](docs/subscription-agents.md).
 The adapters have only been tested offline. Try a synthetic question before sharing code.

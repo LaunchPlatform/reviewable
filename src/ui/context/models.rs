@@ -639,11 +639,17 @@ impl Settings {
         for (index, provider) in CLI.into_iter().enumerate() {
             let prefs = &r.cli[index];
             let signed_in = self.subscriptions.signed_in(index);
-            if prefs.selected.is_empty() && prefs.catalog.is_empty() && !signed_in {
+            if prefs.selected.is_empty()
+                && prefs.catalog.is_empty()
+                && !signed_in
+                && !self.subscriptions.can_disconnect(index)
+            {
                 continue;
             }
             let active = r.connected.iter().filter(|m| m.root == provider).count();
-            let status = if !signed_in {
+            let status = if let Some(text) = self.subscriptions.status(index) {
+                text
+            } else if !signed_in {
                 "Sign in to use"
             } else if prefs.selected.is_empty() {
                 "Connected · No models selected"
@@ -682,9 +688,12 @@ impl Settings {
                     self.notice.clear();
                     self.view = View::CliModels(index);
                 }
-                if signed_in {
+                if self.subscriptions.restoring(index) {
+                    return;
+                }
+                if self.subscriptions.can_disconnect(index) {
                     if action(ui, "sign-out", "Disconnect") {
-                        self.subscriptions.disconnect(r, index);
+                        self.subscriptions.disconnect(ui.ctx(), r, index);
                         dirty = true;
                     }
                 } else if action(ui, "trash", "Remove") {
@@ -850,7 +859,13 @@ impl Settings {
                     }
                     return;
                 }
-                ui.weak("Sign-in lasts for this window. Model choices are saved automatically.");
+                if index == 0 {
+                    ui.weak("Approve and remember saves your Codex sign-in in the OS keyring for automatic reconnect. Approve once lasts for this window.");
+                } else {
+                    ui.weak(
+                        "Sign-in lasts for this window. Model choices are saved automatically.",
+                    );
+                }
                 *dirty = self.subscriptions.show(ui, repository, r, index);
             }
         }

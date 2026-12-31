@@ -14,13 +14,25 @@
    you and handle sign-in and shared code. **Approve once** keeps
    the choice in memory. **Approve and remember** saves the provider, entry
    path, resolved path and file identity in local app data under `cli-approvals`.
-   This saves no credentials. A package upgrade or changed symlink target
+   The approval file contains no credentials. A package upgrade or changed symlink target
    requires approval again. To return to PATH discovery, disconnect, choose
    **Forget saved CLI** and check again. A missing saved file stays visible
    as an error until you forget it or choose another file.
    Verification runs automatically after approval. Choose **Sign in with browser**.
    This creates a new CLI home. Reviewable neither imports a terminal login
    nor stores browser credentials in the model registry.
+
+   For Codex, **Approve and remember** also saves your next successful login
+   in the OS keyring. The approval file holds an opaque reference. If you
+   already saved a CLI path, sign in once to create the entry. If the
+   keyring cannot save the login, the connection lasts for this window.
+   **Approve once** and Grok sign-ins always last for this window only.
+
+   When a checkout opens, Reviewable checks the remembered executable and
+   starts Codex in a fresh private home with just the saved authentication.
+   It rechecks the account, subscription quota and model list before enabling
+   saved models. No browser opens and no code is sent. If the check fails,
+   open **AI models** to see the reason and reconnect through **Edit → Connect**.
 3. Use the arrows to move models between **Available** and **In Ask AI**.
    **Edit** opens the last saved model list, even after restarting Reviewable.
    Older settings contain only previously selected models. Choose **Connect**
@@ -33,7 +45,10 @@
    Each question uses a fresh thread or ACP session in the same signed-in
    process. Responses stream into chat. Tool-based annotations and the raw
    HTTP console require a direct model.
-4. **Disconnect** or close the window to end the session. Moving a model back removes its display name and hides it from the picker without ending the session. After disconnecting, **Remove** clears the saved provider choices. A Codex overload or invalid-parameters
+4. Closing the window ends its process and preserves any saved login.
+   **Disconnect** removes the saved login and ends this window’s connection.
+   Other running windows keep their own processes. If deletion fails, unlock
+   your keyring and retry **Disconnect**. Moving a model back removes its display name and hides it from the picker without ending the session. After disconnecting, **Remove** clears the saved provider choices. A Codex overload or invalid-parameters
    rejection before a turn starts keeps the model available for manual
    **Retry**. Each attempt rechecks the account, quota and model. The
    console reports numeric RPC codes and known notification names without

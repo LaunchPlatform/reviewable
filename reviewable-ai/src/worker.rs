@@ -109,7 +109,7 @@ impl Process {
         repository: &Path,
         cancel: &AtomicBool,
     ) -> Result<Self> {
-        Self::launch_checked(agent, executable, repository, cancel, |_| Ok(()))
+        Self::launch_checked(agent, executable, repository, cancel, None, |_| Ok(()))
     }
 
     pub(crate) fn launch_checked(
@@ -117,6 +117,7 @@ impl Process {
         executable: &Path,
         repository: &Path,
         cancel: &AtomicBool,
+        auth: Option<&str>,
         verify: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<Self> {
         if cancel.load(Ordering::Relaxed) {
@@ -143,6 +144,16 @@ impl Process {
             .prefix("reviewable-agent-")
             .tempdir_in(temp)
             .map_err(|_| LAUNCH)?;
+        if let Some(auth) = auth {
+            use std::io::Write;
+            if agent != Agent::Codex {
+                return Err(LAUNCH);
+            }
+            let mut file = tempfile::NamedTempFile::new_in(home.path()).map_err(|_| LAUNCH)?;
+            file.write_all(auth.as_bytes()).map_err(|_| LAUNCH)?;
+            file.persist_noclobber(home.path().join("auth.json"))
+                .map_err(|_| LAUNCH)?;
+        }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

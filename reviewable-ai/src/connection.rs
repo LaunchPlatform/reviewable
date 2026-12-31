@@ -1,5 +1,6 @@
 //! Window-local connections. A single owner serializes protocol frames and
 //! drops the subprocess and its private credentials off the UI thread.
+use crate::installation::Login;
 use crate::{Agent, Billing, Capabilities, Choice, Session, codex::Codex, grok, worker::Process};
 use std::sync::{
     Arc,
@@ -54,6 +55,7 @@ enum Event {
 /// Authenticated session handle. Never included in history or the HTTP registry.
 #[derive(Clone)]
 pub struct Connection {
+    saved: Arc<AtomicBool>,
     efforts: Arc<Efforts>,
     capabilities: Arc<Capabilities>,
     sender: mpsc::SyncSender<Command>,
@@ -70,14 +72,19 @@ impl Connection {
     pub(crate) fn start(
         process: Process,
         cancel: &AtomicBool,
+        mut login: Option<Login>,
         open: impl FnOnce(&str) -> Result<()>,
     ) -> Result<Self> {
         let (mut client, caps) = match process.agent() {
             Agent::Codex => {
                 crate::codex::trace::event("session connecting");
                 let mut codex = Codex::probe(process, cancel)?;
-                codex.login(cancel, open)?;
-                let caps = codex.discover(cancel)?;
+                let caps = if let Some(account) = login.as_ref().and_then(Login::account) {
+                    codex.resume(account, cancel)?
+                } else {
+                    codex.login(cancel, open)?;
+                    codex.discover(cancel)?
+                };
                 crate::codex::trace::event("session authenticated");
                 (Client::Codex(codex), caps)
             }
@@ -96,7 +103,23 @@ impl Connection {
             Client::Codex(c) => c.efforts().clone(),
             Client::Grok(_) => std::collections::HashMap::new(),
         };
+        let saved = Arc::new(AtomicBool::new(false));
+        let status = Arc::clone(&saved);
         let capabilities = Arc::new(caps);
+        let identity = Arc::clone(&capabilities);
+        let mut sync = move |client: &Client, cancel: &AtomicBool| {
+            if let (Client::Codex(c), Some(session)) = (client, login.as_mut()) {
+                let ok = session.sync(c.home(), &identity.account, cancel).is_ok();
+                status.store(ok, Ordering::Relaxed);
+                if !ok {
+                    login = None;
+                }
+            }
+        };
+        sync(&client, cancel);
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled");
+        }
         let account = Arc::clone(&capabilities);
         let (sender, rx) = mpsc::sync_channel::<Command>(1);
         let owner = std::thread::Builder::new()
@@ -107,6 +130,7 @@ impl Connection {
                         Command::Turn(request) => request,
                         Command::Refresh(reply) => {
                             let result = client.refresh(&account);
+                            sync(&client, &AtomicBool::new(false));
                             let failed = result.is_err();
                             if failed && account.agent == Agent::Codex {
                                 crate::codex::trace::event("session closing refresh_failed");
@@ -143,6 +167,7 @@ impl Connection {
                             g.answer(&choice, &request.prompt, &request.cancel, stream)
                         }
                     };
+                    sync(&client, &AtomicBool::new(false));
                     // Only an explicit rejection of an unstarted turn leaves
                     // the wire synchronized. User Retry goes through discovery again.
                     let code = match &mut client {
@@ -177,6 +202,7 @@ impl Connection {
             })
             .map_err(|_| CLOSED)?;
         Ok(Self {
+            saved,
             capabilities,
             efforts: Arc::new(efforts),
             sender,
@@ -213,6 +239,12 @@ impl Connection {
             }
         }
         Err("Cancelled")
+    }
+
+    /// Whether the most recent Codex credentials were saved in the OS keyring.
+    #[must_use]
+    pub fn saved_login(&self) -> bool {
+        self.saved.load(Ordering::Relaxed)
     }
 
     /// Whether the protocol worker ended after a failed or interrupted turn.
@@ -295,4 +327,4 @@ impl Connection {
 }
 
 #[cfg(all(test, unix))]
-mod tests;
+pub(crate) mod tests;

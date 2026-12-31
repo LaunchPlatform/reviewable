@@ -130,6 +130,20 @@ impl Codex {
         Ok(())
     }
 
+    pub(crate) fn home(&self) -> &std::path::Path {
+        self.0.wire.directory()
+    }
+
+    pub(crate) fn resume(&mut self, expected: &str, cancel: &AtomicBool) -> Result<Capabilities> {
+        let mut caps = self.0.discover(cancel)?;
+        if caps.account != expected {
+            return Err(CHANGED);
+        }
+        self.0.wire.authenticated = true;
+        caps.billing = Billing::Subscription;
+        Ok(caps)
+    }
+
     pub(crate) fn take_rejection(&mut self) -> Option<i64> {
         self.0.rejection.take()
     }

@@ -1,9 +1,11 @@
-//! Passive CLI discovery. Only explicit user actions may launch a program.
+//! Passive CLI discovery. Only approved programs may run.
 use crate::Agent;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod preferences;
+pub(crate) use preferences::login::Login;
+pub use preferences::login::{resume, sign_out};
 pub use preferences::{discover, forget, remember};
 
 /// Desktop applications may inherit a minimal PATH. These are search hints
@@ -166,6 +168,15 @@ impl Installation {
         repository: &Path,
         cancel: &AtomicBool,
     ) -> Result<crate::worker::Process, &'static str> {
+        self.launch_with_auth(repository, cancel, None)
+    }
+
+    fn launch_with_auth(
+        &self,
+        repository: &Path,
+        cancel: &AtomicBool,
+        auth: Option<&str>,
+    ) -> Result<crate::worker::Process, &'static str> {
         if !self.approved {
             return Err("Approve this CLI before running it.");
         }
@@ -174,6 +185,7 @@ impl Installation {
             &self.target,
             repository,
             cancel,
+            auth,
             |binary| {
                 let mut current = Self::inspect(self.agent, self.entry.clone(), repository)?;
                 current.approve();
@@ -195,8 +207,35 @@ pub fn sign_in(
     repository: &Path,
     cancel: &AtomicBool,
 ) -> Result<crate::connection::Connection, &'static str> {
+    browser_login(installation, repository, cancel, None)
+}
+
+/// Sign in with a remembered Codex executable. Keep a window-only connection
+/// if the keyring cannot store this login.
+///
+/// # Errors
+/// Rejects failed launches, browser login and unverified accounts.
+pub fn sign_in_remembered(
+    installation: &Installation,
+    repository: &Path,
+    cancel: &AtomicBool,
+) -> Result<crate::connection::Connection, &'static str> {
+    browser_login(
+        installation,
+        repository,
+        cancel,
+        Login::new(installation, repository),
+    )
+}
+
+fn browser_login(
+    installation: &Installation,
+    repository: &Path,
+    cancel: &AtomicBool,
+    login: Option<Login>,
+) -> Result<crate::connection::Connection, &'static str> {
     let process = installation.launch(repository, cancel)?;
-    crate::connection::Connection::start(process, cancel, |url| {
+    crate::connection::Connection::start(process, cancel, login, |url| {
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled");
         }

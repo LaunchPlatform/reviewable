@@ -514,7 +514,11 @@ pub(super) fn select_fixture_model(ctx: &Context) {
         s.book.models.default = id;
     });
 }
-pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
+pub(super) fn poll(
+    ctx: &Context,
+    tabs: &crate::shell::TabStrip,
+    repository: Option<&std::path::Path>,
+) {
     with(ctx, |s| {
         if !tabs
             .tabs()
@@ -523,6 +527,7 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
         {
             s.settings.leave();
         }
+        s.settings.subscriptions.startup(ctx, repository);
         s.dirty |= s.settings.poll(&mut s.book.models);
         ctx.data_mut(|d| {
             d.insert_temp(
