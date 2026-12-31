@@ -189,6 +189,11 @@ impl Signed {
         let caps = agent.discover(cancel)?;
         Ok((Self(agent), caps))
     }
+    pub(crate) fn refresh(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
+        self.0.io.begin_turn();
+        self.0.discover(cancel)
+    }
+
     pub(crate) fn answer(
         &mut self,
         choice: &crate::Choice,

@@ -137,6 +137,11 @@ impl Codex {
         &self.0.efforts
     }
 
+    pub(crate) fn refresh(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
+        self.0.wire.begin_turn();
+        self.0.discover(cancel)
+    }
+
     pub(crate) fn answer(
         &mut self,
         choice: &crate::Choice,

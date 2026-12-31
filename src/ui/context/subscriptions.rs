@@ -1,4 +1,5 @@
 //! Window-local CLI connections and the models exposed in Ask AI.
+mod choices;
 use super::{Worker, models::Registry};
 use crate::ui::kit;
 use egui::Ui;
@@ -97,6 +98,8 @@ struct Setup {
     preferred: bool,
     connection: Option<Connection>,
     registered: Vec<usize>,
+    // Preserve open composer destinations only for this exact login.
+    inactive: std::collections::HashMap<String, usize>,
     pending: Option<Check>,
     access: reviewable_ai::provider::Access,
     checking: Option<Worker<Outcome>>,
@@ -180,53 +183,29 @@ enum Action {
     Run(Check),
     Cancel,
     Select(String),
+    Remove(String),
+    Refresh,
     Disconnect,
 }
 
-fn model_choices(
-    ui: &mut Ui,
-    models: &[String],
-    selected: &[String],
-    aliases: &mut std::collections::BTreeMap<String, String>,
-) -> Option<Action> {
-    let mut action = None;
-    ui.label("Show in Ask AI");
-    for model in models {
-        let mut visible = selected.contains(model);
-        ui.push_id(model, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let name = short_name(model);
-                if ui
-                    .checkbox(&mut visible, &name)
-                    .on_hover_text(model)
-                    .changed()
-                {
-                    action = Some(Action::Select(model.clone()));
-                }
-                if visible {
-                    let mut alias = aliases.get(model).cloned().unwrap_or_default();
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut alias)
-                                .char_limit(64)
-                                .desired_width(180.)
-                                .hint_text("Custom name"),
-                        )
-                        .on_hover_text("Name in Ask AI · Clear to restore the default")
-                        .changed()
-                    {
-                        if alias.is_empty() {
-                            aliases.remove(model);
-                        } else {
-                            aliases.insert(model.clone(), alias);
-                        }
-                    }
-                }
-                ui.weak(model);
-            })
-        });
+fn connected_panel(ui: &mut Ui, setup: &mut Setup) -> Option<Action> {
+    let models = &setup.account.as_ref()?.models;
+    let mut action = choices::show(ui, models, &setup.selected, &mut setup.aliases);
+    ui.horizontal_wrapped(|ui| {
+        if setup.checking.is_some() {
+            ui.spinner();
+            ui.label("Refreshing models…");
+        } else if super::models::action(ui, "arrow-clockwise", "Refresh models") {
+            action = Some(Action::Refresh);
+        }
+        if !setup.status.is_empty() {
+            ui.weak(&setup.status);
+        }
+    });
+    super::models::permissions(ui, &mut setup.access);
+    if super::models::action(ui, "sign-out", "Disconnect") {
+        action = Some(Action::Disconnect);
     }
-
     action
 }
 
@@ -278,13 +257,8 @@ fn panel(
         }
     });
     ui.add_space(4.);
-    if let Some(account) = account {
-        action = model_choices(ui, &account.models, &setup.selected, &mut setup.aliases);
-        super::models::permissions(ui, &mut setup.access);
-        if super::models::action(ui, "sign-out", "Disconnect") {
-            action = Some(Action::Disconnect);
-        }
-        return action;
+    if account.is_some() {
+        return connected_panel(ui, setup);
     }
     if !cfg!(unix) || (repository.is_none() && !setup.fixture) {
         ui.weak(if cfg!(unix) {
@@ -382,15 +356,9 @@ impl Setup {
         self.verification != Verification::Pending
     }
     fn restore(&mut self, preferences: &Preferences) {
-        if self.verification != Verification::Configured
-            && let Some(account) = &self.account
-        {
-            self.selected = preferences
-                .selected
-                .iter()
-                .filter(|m| account.models.contains(m))
-                .cloned()
-                .collect();
+        if self.verification != Verification::Configured && self.account.is_some() {
+            // Unavailable saved choices stay editable, but cannot become live targets.
+            self.selected.clone_from(&preferences.selected);
             self.aliases.clone_from(&preferences.aliases);
             self.access = preferences.access;
             self.verification = Verification::Configured;
@@ -398,28 +366,16 @@ impl Setup {
     }
 
     fn save(&self, preferences: &mut Preferences) -> bool {
-        let Some(account) = self
-            .account
-            .as_ref()
-            .filter(|_| self.verification == Verification::Configured)
-        else {
+        if self.verification != Verification::Configured || self.account.is_none() {
             return false;
-        };
-        // Only update choices the current account can actually show.
-        let mut selected = preferences.selected.clone();
-        selected.retain(|id| !account.models.contains(id) || self.selected.contains(id));
-        for id in &self.selected {
-            if !selected.contains(id) {
-                selected.push(id.clone());
-            }
         }
-        if selected == preferences.selected
+        if self.selected == preferences.selected
             && self.access == preferences.access
             && self.aliases == preferences.aliases
         {
             return false;
         }
-        preferences.selected = selected;
+        preferences.selected.clone_from(&self.selected);
         preferences.aliases.clone_from(&self.aliases);
         preferences.access = self.access;
         true
@@ -431,6 +387,12 @@ impl Setup {
     fn finish(&mut self, result: Outcome) {
         match result {
             Outcome::Connected(Ok(connection)) => {
+                self.status = if self.account.is_some() {
+                    "Model list refreshed.".into()
+                } else {
+                    String::new()
+                };
+                self.verification = Verification::Verified;
                 self.account = Some(connection.capabilities().clone());
                 self.connection = Some(connection);
             }
@@ -475,6 +437,8 @@ impl Setup {
 
     fn disconnect(&mut self, reason: &str) {
         self.access = reviewable_ai::provider::Access::default();
+        self.checking = None;
+        self.inactive.clear();
         self.connection = None;
         self.account = None;
         self.selected.clear();
@@ -532,7 +496,8 @@ impl Setup {
         self.finish(result);
     }
 
-    fn show(&mut self, ui: &mut Ui, preset: &Preset, repository: Option<&Path>) {
+    fn show(&mut self, ui: &mut Ui, preset: &Preset, repository: Option<&Path>) -> Option<String> {
+        let mut removed = None;
         ui.push_id(preset.binary, |ui| {
             let event = panel(ui, preset, self, repository);
             let action = if let Some(check) = self.pending.take() {
@@ -595,16 +560,27 @@ impl Setup {
                         self.status = "Unable to start connection check.".into();
                     }
                 }
-                Some(Action::Select(model)) => {
-                    if self.selected.contains(&model) {
-                        self.selected.retain(|m| m != &model);
-                    } else {
-                        self.selected.push(model);
+                Some(Action::Select(model)) => self.selected.push(model),
+                Some(Action::Remove(model)) => removed = Some(model),
+                Some(Action::Refresh) => {
+                    if let Some(connection) = self.connection.clone() {
+                        self.status.clear();
+                        self.checking =
+                            Worker::start("refresh-models", ui.ctx().clone(), move |cancel| {
+                                Outcome::Connected(connection.refresh(cancel))
+                            })
+                            .ok();
+                        if self.checking.is_none() {
+                            self.status = "Could not refresh models.".into();
+                        }
+                    } else if self.fixture {
+                        self.status = "Model list refreshed.".into();
                     }
                 }
                 None => (),
             }
         });
+        removed
     }
 }
 
@@ -621,9 +597,19 @@ impl Subscriptions {
         self.grok.fixture = true;
     }
 
-    pub(super) fn poll(&mut self) {
-        self.codex.poll();
-        self.grok.poll();
+    pub(super) fn poll(&mut self, registry: &mut Registry) -> bool {
+        let mut changed = false;
+        for (setup, prefs) in [&mut self.codex, &mut self.grok]
+            .into_iter()
+            .zip(&registry.cli)
+        {
+            setup.poll();
+            if setup.account.is_some() && setup.verification == Verification::Verified {
+                setup.restore(prefs);
+                changed = true;
+            }
+        }
+        changed && self.sync_models(registry)
     }
     pub(super) fn retire(
         &mut self,
@@ -683,7 +669,10 @@ impl Subscriptions {
         let (setup, preset) = self.setup(index);
         let prefs = &mut registry.cli[index];
         setup.restore(prefs);
-        setup.show(ui, &preset, repository);
+        if let Some(model) = setup.show(ui, &preset, repository) {
+            self.remove(registry, index, &model);
+            return true;
+        }
         let changed = setup.save(prefs);
         self.sync_models(registry) || changed
     }
@@ -695,10 +684,6 @@ impl Subscriptions {
         prefs.aliases.remove(model);
         setup.selected.retain(|m| m != model);
         setup.aliases.remove(model);
-        if prefs.selected.is_empty() {
-            *prefs = Preferences::default();
-            setup.disconnect("");
-        }
         self.sync_models(registry);
     }
 
@@ -706,11 +691,18 @@ impl Subscriptions {
         let mut dirty = false;
         for (setup, preset) in [(&mut self.codex, CODEX), (&mut self.grok, GROK)] {
             setup.registered.retain(|id| {
-                if registry
-                    .find(*id)
-                    .is_some_and(|t| setup.selected.contains(&t.model))
-                {
-                    return true;
+                if let Some(target) = registry.find(*id) {
+                    if setup.selected.contains(&target.model)
+                        && setup
+                            .account
+                            .as_ref()
+                            .is_none_or(|a| a.models.contains(&target.model))
+                    {
+                        return true;
+                    }
+                    if setup.account.is_some() {
+                        setup.inactive.insert(target.model.clone(), *id);
+                    }
                 }
                 registry.connected.retain(|t| t.id != *id);
                 registry.efforts.remove(id);
@@ -719,31 +711,46 @@ impl Subscriptions {
             });
             for model in &setup.selected {
                 if setup
+                    .account
+                    .as_ref()
+                    .is_some_and(|a| !a.models.contains(model))
+                {
+                    continue;
+                }
+                if setup
                     .registered
                     .iter()
                     .any(|id| registry.find(*id).is_some_and(|t| t.model == *model))
                 {
                     continue;
                 }
-                let id = registry.connect(preset.title, model);
+                let id = if let Some(id) = setup.inactive.remove(model) {
+                    registry.register(id, preset.title, model);
+                    id
+                } else {
+                    registry.connect(preset.title, model)
+                };
                 setup.registered.push(id);
+                dirty = true;
+            }
+            for target in &mut registry.connected {
+                if !setup.registered.contains(&target.id) {
+                    continue;
+                }
                 let levels = if setup.fixture && preset.agent == Agent::Codex {
                     vec!["low".into(), "medium".into(), "high".into()]
                 } else {
                     setup
                         .connection
                         .as_ref()
-                        .map(|c| c.efforts(model).to_vec())
+                        .map(|c| c.efforts(&target.model).to_vec())
                         .unwrap_or_default()
                 };
-                if !levels.is_empty() {
-                    registry.efforts.insert(id, levels);
-                }
-                dirty = true;
-            }
-            for target in &mut registry.connected {
-                if !setup.registered.contains(&target.id) {
-                    continue;
+                if levels.is_empty() {
+                    dirty |= registry.efforts.remove(&target.id).is_some();
+                } else if registry.efforts.get(&target.id) != Some(&levels) {
+                    registry.efforts.insert(target.id, levels);
+                    dirty = true;
                 }
                 let name = setup
                     .aliases
@@ -775,13 +782,85 @@ impl Subscriptions {
             self.codex.selected.push("review-large".into());
             self.codex.used = Some(18);
         }
-        self.codex.show(ui, &CODEX, None);
+        if let Some(model) = self.codex.show(ui, &CODEX, None) {
+            self.codex.selected.retain(|m| *m != model);
+            self.codex.aliases.remove(&model);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_models_share_one_provider_row() {
+        use crate::ui::context::{models, with};
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        with(&ctx, |s| {
+            s.book.models.cli[0].selected = vec!["gpt-6.3-astra".into(), "gpt-6.2-sol".into()];
+        });
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| models::page(ui, None));
+        output.textures_delta.clear();
+        let labels = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels.iter().filter(|t| t.contains("Codex CLI")).count(),
+            1,
+            "{labels:?}"
+        );
+        assert_eq!(labels.iter().filter(|t| t.ends_with("Edit")).count(), 1);
+    }
+
+    #[test]
+    fn removing_and_readding_astra_preserves_the_catalog_and_current_chat() {
+        let mut registry = Registry::default();
+        let mut settings = Subscriptions::default();
+        let model = "gpt-6.3-astra";
+        let setup = &mut settings.codex;
+        setup.fixture = true;
+        setup.example_check(Check::Account, &CODEX);
+        setup.account.as_mut().unwrap().models = vec![model.into(), "gpt-6.2-sol".into()];
+        setup.restore(&registry.cli[0]);
+        setup.selected.push(model.into());
+        setup.aliases.insert(model.into(), "Old name".into());
+        assert!(setup.save(&mut registry.cli[0]));
+        assert!(settings.sync_models(&mut registry));
+        let chat = registry.connected[0].id;
+        settings.remove(&mut registry, 0, model);
+        assert!(registry.find(chat).is_none());
+        assert_eq!(registry.cli[0].selected, Vec::<String>::new());
+        assert!(
+            settings.signed_in(0),
+            "removing the last model discarded the signed-in catalog"
+        );
+        let setup = &mut settings.codex;
+        assert_eq!(
+            setup.account.as_ref().unwrap().models,
+            [model, "gpt-6.2-sol"]
+        );
+        setup.selected.push(model.into());
+        assert!(setup.save(&mut registry.cli[0]));
+        assert!(settings.sync_models(&mut registry));
+        assert_eq!(registry.label(chat), "GPT-6.3 Astra");
+        assert!(registry.efforts.contains_key(&chat));
+        assert_eq!(registry.connected.len(), 1);
+        settings.disconnect(&mut registry, 0);
+        assert!(registry.find(chat).is_none());
+        settings.codex.selected.push(model.into());
+        settings.sync_models(&mut registry);
+        assert!(
+            registry.find(chat).is_none(),
+            "new login reused a previous destination"
+        );
+    }
 
     #[test]
     fn saved_models_distinguish_a_missing_model_from_a_signed_out_account() {
@@ -958,7 +1037,7 @@ mod tests {
         settings.leave();
         assert!(settings.codex.busy());
         assert!(send.send(Outcome::Preference(Ok(false))).is_ok());
-        settings.poll();
+        settings.poll(&mut Registry::default());
         assert!(
             !settings.codex.preferred
                 && settings.codex.verification == Verification::Pending

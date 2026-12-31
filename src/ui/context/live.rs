@@ -1034,7 +1034,7 @@ impl State {
         } else {
             None
         };
-        let effort = super::surface::effort(ctx, target.id);
+        let effort = super::surface::effort(ctx, target.id, &self.book.models);
         let prompt = parts.prompts.join("\n\n--- Next request ---\n\n");
         let body = self.console.begin(id, chat, &target, &system, &prompt);
         if let Some(actions) = &actions {

@@ -76,8 +76,8 @@ an answer and choose **Copy Markdown** to keep the links when pasting elsewhere.
 
 Use **Add model** to choose a provider. For an API, check the endpoint,
 enter your key if required, choose a model and select **Save model**. Codex
-and Grok guide you through sign-in. Use **Edit** on a saved model to change
-its settings or reconnect. **Remove** removes just that model. The **More**
+and Grok guide you through sign-in. Each CLI provider has one **Edit** action for all of its models.
+Use **Edit** or **Remove** on individual API models. The **More**
 menu on API models includes duplication, reordering and disabling.
 
 **Tool permissions** are under each connected CLI provider and in each API
@@ -90,7 +90,10 @@ Submitting still shares the question and its attachments.
 **CLI providers (experimental, Unix)**. Open a checkout and choose
 **Project → AI models… → Add model** and select **Codex CLI** or **Grok Build**. Choose **Find codex** or **Find grok**
 and confirm the path points to the official Codex or Grok Build CLI. Reviewable checks the protocol after approval. Choose **Sign in with browser**.
-Check the models to show in Ask AI. Enter a custom name or leave it blank for the suggested short name. In chat and annotations, choose a model
+Move models from **Available** to **In Ask AI** using the arrow on each row.
+Edit the display name on the right or leave it blank for the suggested name.
+Move a model back to hide it without signing out. Use **Refresh models** to
+check the signed-in account again if a model is missing. In chat and annotations, choose a model
 and, where available, its reasoning effort. Effort applies to this model across
 the window. Leave it at **Model default** to use the provider’s preference. **Send** and **Retry** share your question
 and attached code immediately, without a second confirmation.

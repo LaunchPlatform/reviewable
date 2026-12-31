@@ -21,13 +21,17 @@
    Verification runs automatically after approval. Choose **Sign in with browser**.
    This creates a new CLI home. Reviewable neither imports a terminal login
    nor stores browser credentials in the model registry.
-3. Check any models to show in Ask AI. Enter a custom display name or clear it to restore the short name. Reviewable remembers these choices and permissions for this user across projects. After you sign in it restores only models the CLI still offers. Pick a model and an optional reasoning effort in the composer. Check your selection before
+3. Use the arrows to move models between **Available** and **In Ask AI**.
+   Each CLI provider has a single **Edit** action in AI models.
+   Use **Refresh models** to recheck the catalog without signing in again.
+   Saved models missing from the catalog stay visible in settings until
+   you remove them. Only currently available models appear in Ask AI. Enter a custom display name or clear it to restore the short name. Reviewable remembers these choices and permissions for this user across projects. Pick a model and an optional reasoning effort in the composer. Check your selection before
    clicking **Send** or **Retry**. Both immediately share your question
    and attached code, including all parts, with the provider.
    Each question uses a fresh thread or ACP session in the same signed-in
    process. Responses stream into chat. Tool-based annotations and the raw
    HTTP console require a direct model.
-4. **Disconnect** or close the window to end the session. Unchecking a model removes only that model from the picker. A Codex overload or invalid-parameters
+4. **Disconnect** or close the window to end the session. Moving a model back removes its display name and hides it from the picker without ending the session. After disconnecting, **Remove** clears the saved provider choices. A Codex overload or invalid-parameters
    rejection before a turn starts keeps the model available for manual
    **Retry**. Each attempt rechecks the account, quota and model. The
    console reports numeric RPC codes and known notification names without

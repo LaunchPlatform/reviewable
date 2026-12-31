@@ -74,6 +74,10 @@ impl Registry {
         // Window-local CLI registrations must not advance the saved API allocator.
         let id = usize::MAX - self.ephemeral;
         self.ephemeral += 1;
+        self.register(id, provider, model);
+        id
+    }
+    pub(super) fn register(&mut self, id: usize, provider: &str, model: &str) {
         self.connected.push(Target {
             id,
             name: super::subscriptions::short_name(model),
@@ -83,7 +87,6 @@ impl Registry {
             context_tokens: Some(32768),
             ..Target::default()
         });
-        id
     }
     pub(super) fn picker_label(&self, target: &Target) -> String {
         if !self
@@ -242,7 +245,7 @@ impl Settings {
         }
     }
     pub(super) fn poll(&mut self, registry: &mut Registry) -> bool {
-        self.subscriptions.poll();
+        let updated = self.subscriptions.poll(registry);
         if let Some(result) = Worker::poll(&mut self.sign_in)
             && let Some(editor) = &mut self.editor
             && editor.draft.root == openrouter::ROOT
@@ -268,7 +271,7 @@ impl Settings {
             }
         }
         let Some(outcome) = Worker::poll(&mut self.job) else {
-            return false;
+            return updated;
         };
         match outcome.unwrap_or(Err("Target worker stopped.")) {
             Ok(model) => {
@@ -288,7 +291,7 @@ impl Settings {
             }
             Err(reason) => {
                 self.notice = reason.into();
-                false
+                updated
             }
         }
     }
@@ -624,56 +627,60 @@ impl Settings {
         for (index, provider) in CLI.into_iter().enumerate() {
             let prefs = &r.cli[index];
             let signed_in = self.subscriptions.signed_in(index);
-            if prefs.selected.is_empty() && signed_in {
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    vendors::mark(ui, provider);
-                    ui.strong(provider);
-                    ui.weak("Connected · No models selected");
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if action(ui, "pencil-simple", "Edit") {
-                        self.notice.clear();
-                        self.view = View::Guide(index);
-                    }
+            if prefs.selected.is_empty() && !signed_in {
+                continue;
+            }
+            let active = r.connected.iter().filter(|m| m.root == provider).count();
+            let status = if !signed_in {
+                "Sign in to use"
+            } else if prefs.selected.is_empty() {
+                "Connected · No models selected"
+            } else if active == 0 {
+                "Unavailable for this account"
+            } else if active < prefs.selected.len() {
+                "Connected · Some models unavailable"
+            } else {
+                "Connected"
+            };
+            let names = prefs
+                .selected
+                .iter()
+                .map(|id| {
+                    prefs
+                        .aliases
+                        .get(id)
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map_or_else(|| short_name(id), str::to_owned)
+                })
+                .collect::<Vec<_>>();
+            ui.add_space(6.);
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                vendors::mark(ui, provider);
+                ui.strong(provider);
+                ui.weak(status);
+            });
+            if !names.is_empty() {
+                ui.add(egui::Label::new(names.join(" · ")).truncate())
+                    .on_hover_text(names.join("\n"));
+            }
+            ui.horizontal_wrapped(|ui| {
+                if action(ui, "pencil-simple", "Edit") {
+                    self.notice.clear();
+                    self.view = View::Guide(index);
+                }
+                if signed_in {
                     if action(ui, "sign-out", "Disconnect") {
                         self.subscriptions.disconnect(r, index);
                         dirty = true;
                     }
-                });
-                continue;
-            }
-            for model in &prefs.selected {
-                let name = prefs
-                    .aliases
-                    .get(model)
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                    .map_or_else(|| short_name(model), str::to_owned);
-                let active = r
-                    .connected
-                    .iter()
-                    .any(|m| m.root == provider && &m.model == model);
-                let status = if active {
-                    "Connected"
-                } else if signed_in {
-                    "Unavailable for this account"
-                } else {
-                    "Sign in to use"
-                };
-                let detail = format!("{provider} · {model} · {status}");
-                let (edit, remove) = row(ui, provider, &name, &detail, |_| {});
-                if edit {
+                } else if action(ui, "trash", "Remove") {
+                    r.cli[index] = super::subscriptions::Preferences::default();
                     self.notice.clear();
-                    self.view = View::Guide(index);
+                    dirty = true;
                 }
-                if remove {
-                    let id = model.clone();
-                    self.subscriptions.remove(r, index, &id);
-                    self.notice.clear();
-                    return true;
-                }
-            }
+            });
         }
         for i in 0..r.items.len() {
             let m = r.items[i].clone();

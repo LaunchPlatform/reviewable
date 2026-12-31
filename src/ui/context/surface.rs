@@ -96,15 +96,17 @@ pub(in crate::ui) fn model_actions(
     .inner
 }
 
-pub(super) fn effort(ctx: &Context, id: usize) -> Option<String> {
+pub(super) fn effort(ctx: &Context, id: usize, models: &super::models::Registry) -> Option<String> {
+    let levels = models.efforts.get(&id)?;
     ctx.data(|d| d.get_temp(egui::Id::unique(("ai-effort", id))))
+        .filter(|level| levels.contains(level))
 }
 
 fn effort_picker(ui: &mut Ui, model: usize, models: &super::models::Registry) {
     let Some(levels) = models.efforts.get(&model) else {
         return;
     };
-    let mut selected = effort(ui.ctx(), model);
+    let mut selected = effort(ui.ctx(), model, models);
     let previous = selected.clone();
     egui::ComboBox::from_id_salt("effort")
         .selected_text(selected.as_deref().unwrap_or("Effort"))
