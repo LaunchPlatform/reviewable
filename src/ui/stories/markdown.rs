@@ -38,6 +38,23 @@ fn long_document() -> Box<dyn StoryState> {
     })
 }
 
+fn diagram_story() -> Story {
+    Story {
+        folder: "Integrations/Files",
+        tags: &["markdown", "preview", "diff", "mermaid"],
+        group: "Markdown",
+        name: "Diagram under the version switch",
+        make: || {
+            Box::new(Fixture {
+                active: true,
+                before: Some("```mermaid\nflowchart LR\nBuild --> Deploy\n```"),
+                source: "```mermaid\nflowchart LR\nBuild --> Test --> Deploy\n```",
+                ..Fixture::default()
+            })
+        },
+    }
+}
+
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
@@ -68,20 +85,7 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Review rendered changes",
             make: || Box::new(Fixture::review()),
         },
-        Story {
-            folder: "Integrations/Files",
-            tags: &["markdown", "preview", "diff", "mermaid"],
-            group: "Markdown",
-            name: "Diagram under the version switch",
-            make: || {
-                Box::new(Fixture {
-                    active: true,
-                    before: Some("```mermaid\nflowchart LR\nBuild --> Deploy\n```"),
-                    source: "```mermaid\nflowchart LR\nBuild --> Test --> Deploy\n```",
-                    ..Fixture::default()
-                })
-            },
-        },
+        diagram_story(),
         Story {
             folder: "Integrations/Files",
             tags: &["markdown", "preview", "diff"],
