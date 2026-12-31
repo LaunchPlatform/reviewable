@@ -16,7 +16,11 @@ use crate::shell::markdown::{
 use crate::ui::context::widgets::{Reflow, Rows};
 use egui::{RichText, Ui};
 use std::sync::{Arc, atomic::AtomicBool};
-type Clicked = Option<Arc<crate::exploration::LineLink>>;
+#[derive(Default)]
+struct Clicked {
+    answer: bool,
+    line: Option<Arc<crate::exploration::LineLink>>,
+}
 
 #[derive(Default)]
 pub(super) struct Markdown {
@@ -153,7 +157,7 @@ impl Markdown {
             Some((images, &self.sources)),
             Some((selection, layout, blocks)),
             None,
-            &mut None,
+            &mut Clicked::default(),
         );
     }
 
@@ -161,8 +165,13 @@ impl Markdown {
         if self.document.0.is_empty() {
             ui.weak("No description provided.");
         }
-        self.document
-            .render(ui, Some((images, &self.sources)), None, None, &mut None);
+        self.document.render(
+            ui,
+            Some((images, &self.sources)),
+            None,
+            None,
+            &mut Clicked::default(),
+        );
     }
 }
 
@@ -259,17 +268,20 @@ impl crate::shell::markdown::diagrams::Chart {
 
 impl Document {
     pub(in crate::ui) fn show_body(&self, ui: &mut Ui) {
-        self.render(ui, None, None, None, &mut None);
+        self.render(ui, None, None, None, &mut Clicked::default());
     }
 
     pub(in crate::ui) fn show_answer(
         &self,
         ui: &mut Ui,
         answer: Option<(&mut Rows, Reflow)>,
-    ) -> Clicked {
-        let mut clicked = None;
+    ) -> Option<Arc<crate::exploration::LineLink>> {
+        let mut clicked = Clicked {
+            answer: true,
+            line: None,
+        };
         self.render(ui, None, None, answer, &mut clicked);
-        clicked
+        clicked.line
     }
 
     fn render(
@@ -344,7 +356,7 @@ fn prepared_label(ui: &mut Ui, cell: &Cell, key: f32) {
     menu::label(ui, egui::Label::new(galley));
 }
 
-pub(super) fn line(
+fn line(
     ui: &mut Ui,
     cell: &Cell,
     images: Option<(&Images, &[Source])>,
@@ -387,9 +399,14 @@ fn preview_line(ui: &mut Ui, cell: &Cell, images: Option<(&Images, &[Source])>) 
             Style::Marker | Style::Task(_) => {
                 ui.horizontal_top(|ui| {
                     ui.add_space(6.);
-                    run(ui, std::slice::from_ref(first), egui::Align::Min, &mut None);
+                    run(
+                        ui,
+                        std::slice::from_ref(first),
+                        egui::Align::Min,
+                        &mut Clicked::default(),
+                    );
                     ui.vertical(|ui| {
-                        show_content(ui, rest, images, egui::Align::Min, &mut None);
+                        show_content(ui, rest, images, egui::Align::Min, &mut Clicked::default());
                     });
                 });
                 return;
@@ -400,7 +417,7 @@ fn preview_line(ui: &mut Ui, cell: &Cell, images: Option<(&Images, &[Source])>) 
             _ => {}
         }
     }
-    show_cell(ui, cell, images, egui::Align::Min, &mut None);
+    show_cell(ui, cell, images, egui::Align::Min, &mut Clicked::default());
 }
 
 fn show_cell(
@@ -582,13 +599,27 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align, clicked: &mut Clicked) {
         ui.text_style_height(&egui::TextStyle::Body)
     });
     match &spans[0].link {
+        Some(Link::Web(link)) if clicked.answer && link.starts_with("https://github.com/") => {
+            let response = ui.link(job).on_hover_text(link.as_ref());
+            if response.clicked() || response.middle_clicked() {
+                let new_tab = response.middle_clicked() || ui.input(|i| i.modifiers.command);
+                crate::ui::context::follow_github(ui.ctx(), link, new_tab.into());
+            }
+            response.context_menu(|ui| {
+                if ui.add(kit::button("Open in browser")).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(link.to_string()));
+                    ui.close();
+                }
+                copy_link(ui, link);
+            });
+        }
         Some(Link::Web(link)) => {
             ui.hyperlink_to(job, link.as_ref())
                 .context_menu(|ui| copy_link(ui, link));
         }
         Some(Link::Citation(target)) => {
             if ui.link(job).on_hover_text(&target.address).clicked() {
-                *clicked = Some(Arc::clone(target));
+                clicked.line = Some(Arc::clone(target));
             }
         }
         None => {

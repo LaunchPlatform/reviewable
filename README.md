@@ -71,8 +71,10 @@ stores provider settings, display names, CLI model choices and permissions in
 automatically. Each window loads these settings at startup. Only one window
 saves chat history at a time. CLI sign-in lasts for the current window.
 
-In GitHub reviews, click PR and file references to open GitHub. Hover over
-an answer and choose **Copy Markdown** to keep the links when pasting elsewhere.
+Click a PR or reviewed file reference to jump there in Reviewable. Right-click
+and choose **Open in browser** to visit GitHub. **Copy Markdown** keeps the GitHub URLs.
+In chat, choose **Expand** to read an annotation alongside its tool history.
+The annotation in the code view shows progress only while the request is running.
 
 Use **Add model** to choose a provider. For an API, check the endpoint,
 enter your key if required, choose a model and select **Save model**. Codex

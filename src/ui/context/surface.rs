@@ -274,7 +274,25 @@ fn response(
     layout: Option<(&mut widgets::Rows, widgets::Reflow)>,
 ) {
     let calls = m.activity.as_ref().map_or(&[][..], |a| a.as_slice());
-    widgets::thinking(ui, &m.thinking, calls, m.status);
+    if layout.is_some() || m.status == Status::Pending {
+        widgets::thinking(ui, &m.thinking, calls, m.status);
+    }
+    if layout.is_some()
+        && m.thread.is_some()
+        && (m.status == Status::Complete || m.streaming.is_some())
+    {
+        widgets::annotation_answer(ui, |ui| response_body(ui, m, action, layout));
+    } else {
+        response_body(ui, m, action, layout);
+    }
+}
+
+fn response_body(
+    ui: &mut Ui,
+    m: &Message,
+    action: &mut Option<TurnAction>,
+    layout: Option<(&mut widgets::Rows, widgets::Reflow)>,
+) {
     match m.status {
         Status::Pending => {
             if let Some(body) = &m.streaming {

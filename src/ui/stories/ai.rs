@@ -259,6 +259,7 @@ impl StoryState for Streaming {
 type ExampleReply = (String, std::sync::Arc<crate::shell::markdown::Markdown>);
 #[derive(Default)]
 struct Citations {
+    destination: Option<String>,
     job: Option<crate::ui::worker::Worker<ExampleReply>>,
     answer: Option<ExampleReply>,
 }
@@ -269,12 +270,19 @@ impl StoryState for Citations {
             self.answer = Some(reply);
         }
         ui.set_max_width(480.);
-        ui.weak("Hover over the answer to copy Markdown. Links open GitHub.");
+        ui.weak("Click a citation to preview its destination. Right-click for GitHub.");
         if let Some((text, body)) = &self.answer {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 let _ = body.show_answer(ui, None);
+                if let Some((url, _)) = crate::ui::context::take_github(ui.ctx()) {
+                    self.destination = Some(url);
+                }
                 kit::HoverActions::for_card(ui).copy(ui, text, "Copy Markdown");
             });
+            if let Some(url) = &self.destination {
+                ui.label("Reviewable destination");
+                ui.monospace(url);
+            }
         } else if self.job.is_none() {
             self.job = Worker::start("citation-story", ui.ctx().clone(), |cancel| {
                 crate::ui::context::live::links::example(cancel)

@@ -67,8 +67,10 @@ During a streaming CLI answer, chat and annotations show completed Markdown
 blocks and hold the unfinished part until it can be rendered.
 
 For GitHub PRs, answers link `PR #348`, `PR #348 files` and source references
-like `src/ui/app/mod.rs:1711` or `lib.rs:12-20` to GitHub. **Copy Markdown**
-on an answer preserves those links. File links use the captured revision.
+like `src/ui/app/mod.rs:1711` or `lib.rs:12-20`. Click to open a matching review
+in this project. File links use the captured revision and prefer the changed
+file in the diff. Right-click for **Open in browser** or **Copy link address**.
+**Copy Markdown** preserves the GitHub URLs for use outside Reviewable.
 
 The model can propose up to six inline notes in one call, or propose a single
 replacement when you explicitly choose **Revise this note**. Review the proposal

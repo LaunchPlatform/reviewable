@@ -284,7 +284,9 @@ impl Preview {
                     }
                 });
                 activity(ui, 3);
-                ui.label(EXPLANATION);
+                crate::ui::context::widgets::annotation_answer(ui, |ui| {
+                    ui.label(EXPLANATION);
+                });
                 if self.inline.dismissed && ui.link("Restore in code").clicked() {
                     self.inline.dismissed = false;
                     self.restore = Some((Motion::restore(), 0.));
@@ -464,7 +466,6 @@ impl Preview {
             }
             Collapsed(self.inline.collapsed).show_body(ui, |ui| {
                 ui.separator();
-                activity(ui, 3);
                 ui.label(EXPLANATION);
                 ui.spacing_mut().item_spacing.y = 18.;
                 ui.add_space(9.);

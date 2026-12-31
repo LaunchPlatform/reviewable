@@ -553,6 +553,20 @@ fn quoted(text: &str) -> String {
     format!("> {}", text.replace('\n', "\n> "))
 }
 
+pub(super) fn follow_github(ctx: &Context, url: &str, target: super::tabs::TabTarget) {
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique("ai-github"),
+            Some((url.to_owned(), target)),
+        )
+    });
+}
+
+pub(super) fn take_github(ctx: &Context) -> Option<(String, super::tabs::TabTarget)> {
+    ctx.data_mut(|data| data.remove_temp(egui::Id::unique("ai-github")))
+        .flatten()
+}
+
 pub(super) fn take_settings(ctx: &Context) -> Option<super::command_panel::TabPlacement> {
     ctx.data_mut(|d| d.remove_temp(egui::Id::unique("manage-ai")).flatten())
 }
@@ -649,6 +663,40 @@ impl super::ReviewApp {
     }
     pub(super) fn finish_context(&mut self, ctx: &Context) {
         live::finish_request(ctx);
+        if let Some((url, target)) = take_github(ctx) {
+            if let Some((view, end)) = self.pulls.github_citation(&url) {
+                self.context_ui.expanded = false;
+                with(ctx, |s| {
+                    s.reveal_code = None;
+                    s.source_flash = (end > 0).then(|| {
+                        let doc = Document {
+                            repo: self.pulls.repository().to_owned(),
+                            view: view.clone(),
+                            blob: None,
+                            before_path: None,
+                            original_oid: None,
+                        };
+                        let lines = Range {
+                            base: view.highlight_side == Some(0),
+                            start: view.line,
+                            end,
+                        };
+                        (
+                            doc,
+                            SourceFlash {
+                                lines,
+                                excerpt: None,
+                                until: None,
+                            },
+                        )
+                    });
+                });
+                self.navigate(&view, target);
+                ctx.request_repaint();
+            } else {
+                ctx.open_url(egui::OpenUrl::new_tab(url));
+            }
+        }
         let (open, jump) = with(ctx, |s| (std::mem::take(&mut s.open), s.jump.take()));
         if open {
             if self.context_ui.windows.contains(dock::Tool::Ai) {

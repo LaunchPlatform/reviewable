@@ -234,6 +234,25 @@ impl Transcript {
     }
 }
 
+/// The chat copy is independent of the expanded annotation in the code view.
+pub(in crate::ui) fn annotation_answer(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    let id = ui.make_persistent_id("annotation-answer");
+    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        let (icon, label) = if open {
+            ("caret-down", "Collapse")
+        } else {
+            ("caret-right", "Expand")
+        };
+        if kit::icon_button(ui, icon, label).clicked() | ui.link(label).clicked() {
+            open = !open;
+            ui.data_mut(|d| d.insert_temp(id, open));
+            ui.ctx().request_repaint();
+        }
+    });
+    crate::ui::review::thread::Collapsed(!open).show_body(ui, body);
+}
+
 pub(in crate::ui) fn thinking(
     ui: &mut Ui,
     details: &str,
