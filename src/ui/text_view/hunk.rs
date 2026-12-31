@@ -29,7 +29,7 @@ impl Preview {
             return None;
         }
         let gutter = Rect::from_x_y_ranges(row.rect.left()..=row.text_left, row.rect.y_range());
-        // Leave both gutters free. Use the code space to the left of a narrow
+        // Prefer open code space. Use the area to the left of a narrow
         // right pane, or icon buttons when neither side fits both labels.
         let right_space = row.rect.right().min(viewport.right()) - row.text_left;
         let left_space = gutter.left() - viewport.left() - gutter.width();
@@ -42,14 +42,24 @@ impl Preview {
         } else {
             vec2(34., 60.)
         };
-        let left = if place_left {
-            gutter.left() - size.x
+        let (left, top) = if space < size.x {
+            // An almost collapsed pane can be all gutter. Keep the hovered
+            // number and the neighboring pane clear, even on the last row.
+            let top = if gutter.bottom() + size.y <= viewport.bottom() {
+                gutter.bottom()
+            } else {
+                gutter.top() - size.y
+            };
+            (row.rect.right().min(viewport.right()) - size.x, top)
         } else {
-            row.text_left
+            let left = if place_left {
+                gutter.left() - size.x
+            } else {
+                row.text_left
+            };
+            (left, row.rect.center().y - size.y / 2.)
         };
-        let top = (row.rect.center().y - size.y / 2.)
-            .min(viewport.bottom() - size.y)
-            .max(viewport.top());
+        let top = top.min(viewport.bottom() - size.y).max(viewport.top());
         Some(Self {
             side: row.side,
             first,

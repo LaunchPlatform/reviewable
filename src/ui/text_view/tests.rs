@@ -5162,15 +5162,18 @@ fn hunk_hover_targets_only_changed_lines_and_yields_to_drag() {
 
 #[test]
 fn hunk_hover_leaves_deletion_chips_available() {
-    check_hunk_hover(crate::ui::DiffMode::Unified);
+    check_hunk_hover(crate::ui::DiffMode::Unified, 0.5);
 }
 
 #[test]
 fn hunk_hover_keeps_the_opposite_gutter_draggable() {
-    check_hunk_hover(crate::ui::DiffMode::Split);
+    // Match the pane widths of a narrow window in the fixed 900-point test host.
+    for ratio in [0.2, 0.09] {
+        check_hunk_hover(crate::ui::DiffMode::Split, ratio);
+    }
 }
 
-fn check_hunk_hover(mode: crate::ui::DiffMode) {
+fn check_hunk_hover(mode: crate::ui::DiffMode, ratio: f32) {
     use crate::ui::{Center, DiffMode, DiffOrigin};
     let mut app = open_file_app();
     app.session.as_mut().unwrap().center = Center::diff(
@@ -5179,7 +5182,7 @@ fn check_hunk_hover(mode: crate::ui::DiffMode) {
         DiffOrigin::Gitoxide,
     );
     app.diff_mode = mode;
-    app.split_ratio = 0.2;
+    app.split_ratio = ratio;
     let ctx = egui::Context::default();
     run_code_frame(&mut app, &ctx, 0.1, None, None);
     run_code_frame(&mut app, &ctx, 0.5, None, None);
@@ -5191,19 +5194,21 @@ fn check_hunk_hover(mode: crate::ui::DiffMode) {
             "the chip belongs to the deletion popup"
         );
     } else {
-        let point = |side| {
+        let gutter = |side| {
             let row = app
                 .code
                 .geoms
                 .iter()
                 .find(|r| r.side == side && r.line_no == Some(1))
                 .unwrap();
-            egui::pos2(row.text_left - 10., row.rect.center().y)
+            egui::Rect::from_x_y_ranges(row.rect.left()..=row.text_left, row.rect.y_range())
         };
-        let (left, right) = (point(0), point(1));
+        let left = gutter(0).center();
+        let right =
+            egui::Rect::from_x_y_ranges(gutter(1).x_range(), app.code.viewport.unwrap().y_range());
         run_code_frame(&mut app, &ctx, 0.6, Some(left), None);
         assert!(
-            !app.code.hunk_preview.unwrap().bar.contains(right),
+            !app.code.hunk_preview.unwrap().bar.intersects(right),
             "the opposite gutter must remain draggable"
         );
     }
