@@ -285,6 +285,17 @@ pub(super) enum Action {
     Direct,
 }
 
+const LAST_MODE: &str = "last-annotation-mode";
+
+pub(super) fn initial_mode(ctx: &egui::Context) -> ComposerMode {
+    if super::context::has_available_model(ctx) {
+        ctx.data(|d| d.get_temp(egui::Id::unique(LAST_MODE)))
+            .unwrap_or(ComposerMode::Ask)
+    } else {
+        ComposerMode::Review
+    }
+}
+
 pub(in crate::ui) fn draft_kind(mode: ComposerMode) -> AnnotationKind {
     match mode {
         ComposerMode::Ask => AnnotationKind::Ai,
@@ -372,7 +383,8 @@ pub(super) fn composer(
 ) -> Option<Action> {
     let reply = draft.reply_to.is_some();
     let id = egui::Id::unique(("annotation", draft.editor));
-    if std::mem::take(focus) {
+    let opening = std::mem::take(focus);
+    if opening {
         ui.memory_mut(|m| m.request_focus(id));
     }
     let focused = ui.is_enabled() && ui.memory(|m| m.has_focus(id));
@@ -400,6 +412,16 @@ pub(super) fn composer(
             (selected, discard)
         })
         .inner;
+    // A forced fallback or a thread reply isn't a choice between modes.
+    if !reply
+        && (selected
+            || draft.mode != initial_mode
+            || (opening
+                && draft.source == crate::shell::DraftSource::Zen
+                && super::context::has_available_model(ui.ctx())))
+    {
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique(LAST_MODE), draft.mode));
+    }
     let ask = draft.mode == ComposerMode::Ask;
     let submit = submit.filter(|_| draft.mode == initial_mode);
     *edit_id = Some(id);

@@ -587,6 +587,10 @@ impl Example {
                     1,
                     crate::shell::LineOrigin::Review,
                 );
+                if !crate::ui::context::has_available_model(ui.ctx()) {
+                    crate::ui::context::select_fixture_model(ui.ctx());
+                }
+                draft.mode = crate::ui::review::initial_mode(ui.ctx());
                 draft.delivery = crate::shell::Delivery::Ready;
                 self.input = Some(draft);
                 self.focus_input = true;
