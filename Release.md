@@ -16,7 +16,7 @@ Ship the **release build** to the preview channel on Thursday. Keep the previous
 | --- | --- | --- | --- |
 | Sidebar | `Ctrl+B` | Sam | Empty repository, narrow sidebar |
 | Search | `Ctrl+F` | Alex | No matches, wraparound |
-| Command panel | `Ctrl+P` | Morgan | Files, Diffs, Commands, No workspace, No matches |
+| Command panel | `Ctrl+P` | Morgan | Files, Diffs, Commands, Zen mode HUD, No workspace, No matches |
 | Tab bar | `Ctrl+W` | Taylor | Many tabs, last tab |
 | Preview | `Alt+3` | Riley | Tables, links, code blocks |
 
@@ -25,17 +25,17 @@ Ship the **release build** to the preview channel on Thursday. Keep the previous
 | Platform | Display | Theme |
 | --- | --- | --- |
 | Linux | 1920 × 1080 | Dark |
+| Steam Deck | 1280 × 800 | Dark |
 | macOS | 2560 × 1600 | Light |
 | Windows | 1366 × 768 | Dark |
-| Linux VM | 1024 × 768 | Light |
 
 ### Sign-off
 
-| Check | Owner | Result |
-| --- | --- | --- |
-| Keyboard navigation | Alex | Pass |
-| Window resizing | Taylor | Pass |
-| Markdown preview | Riley | Pass |
+| Check | Owner | Build | Result |
+| --- | --- | --- | --- |
+| Keyboard navigation | Alex | `rc.2` | Pass |
+| Window resizing | Taylor | `rc.2` | Pass |
+| Markdown preview | Riley | `rc.2` | Pass |
 
 ## Rollout
 
