@@ -5268,7 +5268,7 @@ fn hunk_toolbar_never_blocks_a_drag_from_a_collapsed_pane() {
     app.split_ratio = 0.09;
     app.session.as_mut().unwrap().center = Center::diff(
         "src/demo.rs".into(),
-        crate::diff::parse_unified("@@ -1,4 +1 @@\n-one\n-two\n-three\n-four\n+new"),
+        crate::diff::parse_unified("@@ -1,5 +1 @@\n-one\n-two\n-three\n-four\n-five\n+new"),
         DiffOrigin::Gitoxide,
     );
     let ctx = egui::Context::default();
@@ -5283,9 +5283,13 @@ fn hunk_toolbar_never_blocks_a_drag_from_a_collapsed_pane() {
             .unwrap();
         egui::pos2(row.rect.left() + 50., row.rect.center().y)
     };
-    let (start, end) = (point(3), point(4));
+    let (start, end, last) = (point(3), point(4), point(5));
     run_code_frame(&mut app, &ctx, 0.6, Some(start), None);
-    assert!(!app.code.hunk_preview.unwrap().bar.contains(start));
+    let bar = app.code.hunk_preview.unwrap().bar;
+    assert!(!bar.contains(start));
+    run_code_frame(&mut app, &ctx, 0.62, Some(last), None);
+    assert_eq!(app.code.hunk_preview.unwrap().bar, bar);
+    run_code_frame(&mut app, &ctx, 0.65, Some(start), None);
     run_code_frame(&mut app, &ctx, 0.7, Some(start), Some(true));
     run_code_frame(&mut app, &ctx, 0.8, Some(end), None);
     run_code_frame(&mut app, &ctx, 0.9, Some(end), Some(false));
