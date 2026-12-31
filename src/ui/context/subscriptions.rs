@@ -128,6 +128,16 @@ pub(super) struct Preferences {
 }
 
 impl Preferences {
+    pub(super) fn names(&self) -> impl Iterator<Item = String> {
+        self.selected.iter().map(|id| {
+            self.aliases
+                .get(id)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| short_name(id), str::to_owned)
+        })
+    }
+
     pub(super) fn edit_saved(&mut self, ui: &mut Ui) -> bool {
         let previous = self.aliases.clone();
         let action = choices::show(
@@ -732,6 +742,7 @@ impl Subscriptions {
 
     fn sync_models(&mut self, registry: &mut Registry) -> bool {
         let mut dirty = false;
+        registry.signed_in = std::array::from_fn(|i| self.signed_in(i));
         for (setup, preset) in [(&mut self.codex, CODEX), (&mut self.grok, GROK)] {
             setup.registered.retain(|id| {
                 if let Some(target) = registry.find(*id) {

@@ -104,6 +104,20 @@ fn inline_examples() -> Vec<Story> {
             folder: "Components/Review",
             tags: &["ai", "cli", "effort"],
             group: GROUP,
+            name: "Signed out models",
+            make: || {
+                Box::new(Question {
+                    models: Registry::signed_out_example(),
+                    selected: usize::MAX,
+                    draft: "Why does this return None?".into(),
+                    sent: String::new(),
+                })
+            },
+        },
+        Story {
+            folder: "Components/Review",
+            tags: &["ai", "cli", "effort"],
+            group: GROUP,
             name: "Model and effort",
             make: || {
                 let mut models = Registry::default();

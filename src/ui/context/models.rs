@@ -20,6 +20,9 @@ pub(in crate::ui) struct Registry {
     pub(super) cli: [super::subscriptions::Preferences; 2],
     #[serde(skip)]
     pub(super) connected: Vec<Target>,
+    // An authenticated account may offer none of the saved models.
+    #[serde(skip)]
+    pub(super) signed_in: [bool; 2],
     #[serde(skip)]
     ephemeral: usize,
     #[serde(skip)]
@@ -28,6 +31,13 @@ pub(in crate::ui) struct Registry {
     next: usize,
 }
 impl Registry {
+    #[cfg(any(test, feature = "storybook"))]
+    pub(in crate::ui) fn signed_out_example() -> Self {
+        let mut registry = Self::default();
+        registry.cli[0].selected = vec!["gpt-6.3-astra".into(), "gpt-6.2-sol".into()];
+        registry
+    }
+
     #[cfg(any(test, feature = "storybook"))]
     pub(in crate::ui) fn example() -> (Self, usize) {
         let mut registry = Self::default();
@@ -622,7 +632,7 @@ impl Settings {
         }
     }
     fn saved(&mut self, ui: &mut Ui, r: &mut Registry) -> bool {
-        use super::subscriptions::{CLI, short_name};
+        use super::subscriptions::CLI;
 
         if kit::primary(ui, "plus", "Add model", kit::Readiness::Ready) {
             self.view = View::Providers;
@@ -654,18 +664,7 @@ impl Settings {
             } else {
                 "Connected"
             };
-            let names = prefs
-                .selected
-                .iter()
-                .map(|id| {
-                    prefs
-                        .aliases
-                        .get(id)
-                        .map(|s| s.trim())
-                        .filter(|s| !s.is_empty())
-                        .map_or_else(|| short_name(id), str::to_owned)
-                })
-                .collect::<Vec<_>>();
+            let names = prefs.names().collect::<Vec<_>>();
             ui.add_space(6.);
             ui.separator();
             ui.horizontal_wrapped(|ui| {
@@ -678,6 +677,10 @@ impl Settings {
                     .on_hover_text(names.join("\n"));
             }
             ui.horizontal_wrapped(|ui| {
+                if !signed_in && action(ui, "plugs-connected", "Connect") {
+                    self.notice.clear();
+                    self.view = View::Guide(index);
+                }
                 if action(ui, "pencil-simple", "Edit") {
                     self.notice.clear();
                     self.view = View::CliModels(index);
@@ -871,13 +874,19 @@ mod tests {
     use super::{Registry, Target};
 
     fn settings_clicks(registry: &mut Registry) -> impl FnMut(&str, &[&str], &[&str]) {
-        use egui::{Event, Pos2, RawInput, Rect, vec2};
-        let ctx = egui::Context::default();
-        crate::ui::kit::install_fonts(&ctx);
         let mut settings = super::Settings {
             durable: true,
             ..Default::default()
         };
+        clicks(move |ui| {
+            settings.show(ui, registry, None);
+        })
+    }
+
+    fn clicks(mut paint: impl FnMut(&mut egui::Ui)) -> impl FnMut(&str, &[&str], &[&str]) {
+        use egui::{Event, Pos2, RawInput, Rect, vec2};
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
         let mut frame = move |events| {
             let mut out = ctx.run_ui(
                 RawInput {
@@ -885,9 +894,7 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| {
-                    settings.show(ui, registry, None);
-                },
+                &mut paint,
             );
             out.textures_delta.clear();
             out.shapes
@@ -921,6 +928,84 @@ mod tests {
                 }]);
             }
         }
+    }
+
+    #[test]
+    fn saved_cli_picker_shows_signed_out_choices_without_enabling_send() {
+        let mut registry = Registry::signed_out_example();
+        registry.cli[0]
+            .aliases
+            .insert("gpt-6.2-sol".into(), "Second".into());
+        registry.cli[0].catalog.push("other".into());
+        let mut selected = usize::MAX;
+        {
+            let mut click = clicks(|ui| {
+                ui.horizontal(|ui| {
+                    assert!(!super::super::surface::model_actions(
+                        ui,
+                        &mut selected,
+                        crate::ui::kit::Readiness::Ready,
+                        &registry
+                    ));
+                });
+            });
+            click("Unavailable · select model", &[], &[]);
+            click(
+                "Second",
+                &[
+                    "Manage AI models…",
+                    "Codex CLI · Sign in to use",
+                    "GPT-6.3 Astra",
+                    "Second",
+                ],
+                &["Other"],
+            );
+        }
+        assert_eq!(selected, usize::MAX);
+        assert!(registry.find(selected).is_none());
+    }
+
+    #[test]
+    fn picker_keeps_sign_in_hints_scoped_to_the_provider_and_composer() {
+        use super::super::surface::{Picker, model_picker};
+        let (mut registry, _) = Registry::example();
+        // Codex is signed in but its catalog no longer includes the saved model.
+        registry.cli[0].selected.push("missing".into());
+        registry.signed_in[0] = true;
+        registry.cli[1].selected.push("grok-fast".into());
+        for console in [false, true] {
+            let mut selected = 0;
+            let mut click = clicks(|ui| {
+                let picker = if console {
+                    Picker::HttpConsole
+                } else {
+                    Picker::Ask
+                };
+                model_picker(ui, &mut selected, &registry, picker);
+            });
+            click("Select model", &[], &[]);
+            if console {
+                click(
+                    "Local",
+                    &["Local"],
+                    &["Sign in to use", "Grok Fast", "Missing"],
+                );
+            } else {
+                click(
+                    "Local",
+                    &["Local", "Grok Build · Sign in to use", "Grok Fast"],
+                    &["Codex CLI · Sign in to use", "Missing"],
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn saved_cli_connect_opens_the_guide_directly() {
+        let mut registry = Registry::signed_out_example();
+        let mut click = settings_clicks(&mut registry);
+        click("Connect", &["Codex CLI", "Sign in to use", "Connect"], &[]);
+        click("All models", &["Find CLI"], &["Display name"]);
     }
 
     #[test]
