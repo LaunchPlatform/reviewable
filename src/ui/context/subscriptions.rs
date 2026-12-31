@@ -631,7 +631,11 @@ impl Subscriptions {
     pub(super) fn leave(&mut self) {
         for setup in [&mut self.codex, &mut self.grok] {
             setup.pending = None;
-            setup.checking = None;
+            // Discovery and login belong to the editor. A catalog refresh
+            // belongs to the connected session, like the model picker.
+            if setup.account.is_none() {
+                setup.checking = None;
+            }
         }
     }
 
@@ -792,6 +796,29 @@ impl Subscriptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaving_the_editor_keeps_refresh_but_disconnect_cancels_it() {
+        let mut settings = Subscriptions::default();
+        settings.codex.example_check(Check::Account, &CODEX);
+        let (send, receive) = std::sync::mpsc::channel();
+        settings.codex.checking = Some(Worker::fixture(std::sync::Arc::default(), receive));
+        let (login, pending) = std::sync::mpsc::channel();
+        settings.grok.checking = Some(Worker::fixture(std::sync::Arc::default(), pending));
+        settings.leave();
+        assert!(login.send(Outcome::Connected(Err("Login"))).is_err());
+        assert!(
+            send.send(Outcome::Connected(Err("Busy"))).is_ok(),
+            "refresh result lost"
+        );
+        let mut registry = Registry::default();
+        settings.poll(&mut registry);
+        assert_eq!(settings.codex.status, "Busy");
+        let (late, receive) = std::sync::mpsc::channel();
+        settings.codex.checking = Some(Worker::fixture(std::sync::Arc::default(), receive));
+        settings.disconnect(&mut registry, 0);
+        assert!(late.send(Outcome::Connected(Err("Late"))).is_err());
+    }
 
     #[test]
     fn two_models_share_one_provider_row() {
