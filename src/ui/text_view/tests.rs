@@ -5259,3 +5259,36 @@ fn hunk_toolbar_stays_above_the_first_line_and_accepts_diagonal_approach() {
     assert_eq!((draft.start_line, draft.end_line), (5, 8));
     assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
 }
+
+#[test]
+fn hunk_toolbar_never_blocks_a_drag_from_a_collapsed_pane() {
+    use crate::ui::{Center, DiffMode, DiffOrigin};
+    let mut app = open_file_app();
+    app.diff_mode = DiffMode::Split;
+    app.split_ratio = 0.09;
+    app.session.as_mut().unwrap().center = Center::diff(
+        "src/demo.rs".into(),
+        crate::diff::parse_unified("@@ -1,4 +1 @@\n-one\n-two\n-three\n-four\n+new"),
+        DiffOrigin::Gitoxide,
+    );
+    let ctx = egui::Context::default();
+    run_code_frame(&mut app, &ctx, 0.1, None, None);
+    run_code_frame(&mut app, &ctx, 0.5, None, None);
+    let point = |line| {
+        let row = app
+            .code
+            .geoms
+            .iter()
+            .find(|r| r.side == 0 && r.line_no == Some(line))
+            .unwrap();
+        egui::pos2(row.rect.left() + 50., row.rect.center().y)
+    };
+    let (start, end) = (point(3), point(4));
+    run_code_frame(&mut app, &ctx, 0.6, Some(start), None);
+    assert!(!app.code.hunk_preview.unwrap().bar.contains(start));
+    run_code_frame(&mut app, &ctx, 0.7, Some(start), Some(true));
+    run_code_frame(&mut app, &ctx, 0.8, Some(end), None);
+    run_code_frame(&mut app, &ctx, 0.9, Some(end), Some(false));
+    let draft = app.draft.unwrap();
+    assert_eq!((draft.start_line, draft.end_line), (3, 4));
+}

@@ -68,10 +68,14 @@ impl Preview {
             .iter()
             .find(|r| r.side == row.side && r.line_no == Some(first));
         let above = first_row.map_or(visible_top, |r| r.rect.top() - size.y - 2.);
-        let top = if space < size.x && above < visible_top {
-            // In a nearly collapsed pane the bar shares the gutter. Leave
-            // the first visible line available to start a drag.
-            first_row.map_or(visible_top, |r| r.rect.bottom())
+        let top = if space < size.x && gutter.top() < visible_top + size.y {
+            // With no room above or beside the hunk, keep the drag target clear.
+            // Prefer a stable position below the hunk if its end is visible.
+            code.geoms
+                .iter()
+                .find(|r| r.side == row.side && r.line_no == Some(last))
+                .filter(|r| r.rect.bottom() + size.y <= viewport.bottom())
+                .map_or(gutter.bottom(), |r| r.rect.bottom())
         } else {
             above
         };
