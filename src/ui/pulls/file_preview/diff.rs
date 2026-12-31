@@ -233,15 +233,17 @@ pub(in crate::ui) enum Layout {
 impl Preview {
     #[cfg(feature = "storybook")]
     pub(in crate::ui) fn sample_source(&self, ui: &mut Ui, mode: crate::ui::DiffMode) {
-        let Some((before, rows)) = self.ready.as_ref().and_then(|doc| doc.comparison.as_ref())
-        else {
+        let Some(doc) = &self.ready else {
+            return;
+        };
+        let Some((before, rows)) = &doc.comparison else {
             return;
         };
         egui::ScrollArea::vertical().show(ui, |ui| {
             if mode == crate::ui::DiffMode::Split {
                 ui.columns(2, |cols| {
                     cols[0].monospace(&before.source);
-                    cols[1].monospace(Self::SAMPLE_AFTER);
+                    cols[1].monospace(&doc.after.source);
                 });
             } else {
                 for row in rows {
@@ -778,6 +780,54 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn inserted_sentence_keeps_one_paragraph_and_marks_only_new_text() {
+        use crate::shell::markdown::{Link, Style};
+
+        let before = "Check **support**.\nThe adapters work offline.";
+        for url in [
+            "docs/diagnostics.md#capture-one-run-for-sharing",
+            "https://example.org/diagnostics",
+        ] {
+            let after = format!(
+                "Check **support**.\nFor missing models or protocol errors, [capture one Codex session]({url})\n\
+                 with `--codex-log FILE` and review the file before sharing.\nThe adapters work offline."
+            );
+            let rows = compare(before, &after);
+            let [row] = rows.as_slice() else {
+                panic!("expected a single paragraph");
+            };
+            let Some(edits::Revision::Prose(cell)) = row.revision.as_deref() else {
+                panic!("expected an inline revision instead of two blocks");
+            };
+            let text = |kind| {
+                cell.spans
+                    .iter()
+                    .filter(|s| s.revision == kind)
+                    .map(|s| s.text.as_str())
+                    .collect::<String>()
+            };
+            assert_eq!(text(None), "Check support. The adapters work offline.");
+            assert_eq!(text(Some(LineKind::Removed)), "");
+            assert_eq!(
+                text(Some(LineKind::Added)).trim(),
+                "For missing models or protocol errors, capture one Codex session with --codex-log FILE and review the file before sharing."
+            );
+            assert!(cell.spans.iter().any(|s| s.text == "--codex-log FILE"
+                && s.style == Style::Code
+                && s.revision == Some(LineKind::Added)));
+            if url.starts_with("https") {
+                assert!(
+                    cell.spans
+                        .iter()
+                        .any(|s| s.text == "capture one Codex session"
+                            && s.link == Some(Link::Web(url.into()))
+                            && s.revision == Some(LineKind::Added))
+                );
+            }
+        }
     }
 
     #[test]

@@ -217,7 +217,9 @@ enum Side {
 impl StoryState for Fixture {
     fn logic(&mut self, ctx: &egui::Context) {
         if self.markdown.is_some() {
-            self.preview.sample_diff(ctx);
+            use crate::ui::pulls::file_preview::Preview;
+            self.preview
+                .sample_diff(ctx, Preview::SAMPLE_BEFORE, Preview::SAMPLE_AFTER);
         }
     }
     fn ui(&mut self, ui: &mut Ui) {

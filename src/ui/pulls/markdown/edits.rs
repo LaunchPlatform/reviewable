@@ -86,17 +86,79 @@ pub(in crate::ui::pulls) fn revision(before: &Block, after: &Block) -> Option<Ce
     let (Block::Line(a), Block::Line(b)) = (before, after) else {
         return None;
     };
-    revise_cell(a, b)
+    revise_cell(a, b).or_else(|| inserted_prose(a, b))
+}
+
+// A new link, code run or soft break can split a previously unchanged span.
+// Find the insertion in visible text, then retain the reviewed spans' styles.
+fn inserted_prose(a: &Cell, b: &Cell) -> Option<Cell> {
+    fn context(cell: &Cell) -> impl Iterator<Item = (char, &Style, &Option<super::Link>)> {
+        cell.spans
+            .iter()
+            .filter(|s| s.revision.is_none())
+            .flat_map(|s| s.text.chars().map(|c| (c, &s.style, &s.link)))
+    }
+
+    if !compatible_cells(a, b)
+        || a.spans
+            .iter()
+            .chain(&b.spans)
+            .any(|s| !matches!(s.style, Style::Text { strike: false, .. } | Style::Code))
+    {
+        return None;
+    }
+    let old = visible_text(a);
+    let new = visible_text(b);
+    let pairs = crate::diff::word_pairs(&old, &new);
+    let [((_, removed), (_, added))] = pairs.as_slice() else {
+        return None;
+    };
+    if !removed.is_empty() || added.is_empty() {
+        return None;
+    }
+
+    let mut cell = Cell {
+        indent: b.indent,
+        quote: b.quote,
+        ..Cell::default()
+    };
+    let mut offset = 0;
+    for span in &b.spans {
+        let local = |pos: usize| pos.saturating_sub(offset).min(span.text.len());
+        let start = local(added.start);
+        let end = local(added.end);
+        for (text, revision) in [
+            (&span.text[..start], None),
+            (&span.text[start..end], Some(LineKind::Added)),
+            (&span.text[end..], None),
+        ] {
+            if !text.is_empty() {
+                cell.spans.push(super::Span {
+                    text: text.into(),
+                    style: span.style.clone(),
+                    link: span.link.clone(),
+                    revision,
+                    edits: None,
+                });
+            }
+        }
+        offset += span.text.len();
+    }
+
+    // A simultaneous formatting or destination change must remain visible.
+    context(a).eq(context(&cell)).then_some(cell)
+}
+
+fn compatible_cells(a: &Cell, b: &Cell) -> bool {
+    !a.code_block
+        && !b.code_block
+        && a.indent == b.indent
+        && a.quote == b.quote
+        && a.spans.len().max(b.spans.len()) <= 128
 }
 
 fn revise_cell(a: &Cell, b: &Cell) -> Option<Cell> {
-    if a.code_block
-        || b.code_block
-        || a.indent != b.indent
-        || a.quote != b.quote
-        || a.spans.len() != b.spans.len()
-        || a.spans.len() > 128
-    {
+    if !compatible_cells(a, b) || a.spans.len() != b.spans.len() {
         return None;
     }
     let mut cell = Cell {
@@ -183,14 +245,12 @@ pub(in crate::ui::pulls) fn compare(before: &mut Block, after: &mut Block) {
     }
 }
 
+fn visible_text(cell: &Cell) -> String {
+    cell.spans.iter().map(|s| s.text.as_str()).collect()
+}
+
 fn compare_cells(a: &mut Cell, b: &mut Cell) {
-    let text = |cell: &Cell| {
-        cell.spans
-            .iter()
-            .map(|s| s.text.as_str())
-            .collect::<String>()
-    };
-    let (old, new) = (text(a), text(b));
+    let (old, new) = (visible_text(a), visible_text(b));
     if old == new {
         return;
     }
@@ -309,9 +369,29 @@ mod tests {
     }
 
     #[test]
+    fn insertion_can_split_a_text_span_without_marking_adjacent_unicode() {
+        let before = Markdown::parse("Café. Résumé.");
+        let after = Markdown::parse("Café. Try `--help` now. Résumé.");
+        let merged = revision(&before.0[0], &after.0[0]).unwrap();
+        let added: String = merged
+            .spans
+            .iter()
+            .filter(|s| s.revision == Some(LineKind::Added))
+            .map(|s| s.text.as_str())
+            .collect();
+        assert_eq!(added.trim(), "Try --help now.");
+    }
+
+    #[test]
     fn revisions_preserve_structural_changes_as_separate_blocks() {
         for (a, b) in [
             ("**Old**", "New"),
+            ("**Keep** this.", "Keep `new` this."),
+            (
+                "[Keep](https://example.org/a)",
+                "[Keep](https://example.org/b) and `more`",
+            ),
+            ("Keep.", "Keep. ![diagram](diagram.png)"),
             (
                 "[Old](https://example.org/a)",
                 "[New](https://example.org/b)",

@@ -40,10 +40,33 @@ pub(super) fn stories() -> Vec<Story> {
             make: || {
                 Box::new(Fixture {
                     active: true,
-                    changes: true,
+                    before: Some(Preview::SAMPLE_BEFORE),
                     source: Preview::SAMPLE_AFTER,
                     ..Fixture::default()
                 })
+            },
+        },
+        Story {
+            folder: "Integrations/Files",
+            tags: &["markdown", "preview", "diff"],
+            group: "Markdown",
+            name: "Inserted sentence with link and code",
+            make: || {
+                let mut fixture = Fixture {
+                    active: true,
+                    path: "README.md",
+                    before: Some(
+                        r"Check the protocol requirements and billing restrictions in [subscription support](docs/subscription-agents.md).
+The adapters have only been tested offline. Try a synthetic question before sharing code.",
+                    ),
+                    source: r"Check the protocol requirements and billing restrictions in [subscription support](docs/subscription-agents.md).
+For missing models or protocol errors, [capture one Codex session](docs/diagnostics.md#capture-one-run-for-sharing)
+with `--codex-log FILE` and review the file before sharing.
+The adapters have only been tested offline. Try a synthetic question before sharing code.",
+                    ..Fixture::default()
+                };
+                fixture.preview.linked = true;
+                Box::new(fixture)
             },
         },
         Story {
@@ -134,7 +157,7 @@ struct Fixture {
     path: &'static str,
     source: &'static str,
     active: bool,
-    changes: bool,
+    before: Option<&'static str>,
     mode: DiffMode,
     preview: Preview,
 }
@@ -147,7 +170,7 @@ impl Default for Fixture {
             path: "docs/release.md",
             source: SOURCE,
             active: false,
-            changes: false,
+            before: None,
             mode: DiffMode::Unified,
             preview: Preview::default(),
         }
@@ -156,12 +179,10 @@ impl Default for Fixture {
 
 impl StoryState for Fixture {
     fn logic(&mut self, ctx: &egui::Context) {
-        if self.active || self.changes {
-            if self.changes {
-                self.preview.sample_diff(ctx);
-            } else {
-                self.preview.sample(ctx, self.path, self.source);
-            }
+        if let Some(before) = self.before {
+            self.preview.sample_diff(ctx, before, self.source);
+        } else if self.active {
+            self.preview.sample(ctx, self.path, self.source);
         }
     }
 
@@ -175,13 +196,13 @@ impl StoryState for Fixture {
                 change: None,
             },
             &mut crate::ui::tab_bar::HistoryControls::default(),
-            self.changes.then_some(&mut self.mode),
+            self.before.is_some().then_some(&mut self.mode),
             Some((&mut self.active, &mut self.preview.linked)),
         );
         ui.separator();
         if self.active {
             self.preview.show(ui, self.preview.layout(), None);
-        } else if self.changes {
+        } else if self.before.is_some() {
             self.preview.sample_source(ui, self.mode);
         } else {
             self.preview = Preview::default();
