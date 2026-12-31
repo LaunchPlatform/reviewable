@@ -480,6 +480,7 @@ impl View<'_> {
                 (2., ui.visuals().hyperlink_color),
             );
             if self.gutter >= 100.
+                && row.hunks.len() == 1
                 && let (Some(old), Some(new)) = (row.old_line, row.new_line)
             {
                 ui.painter().text(
@@ -950,7 +951,7 @@ mod tests {
             assert!(
                 !labels
                     .iter()
-                    .any(|s| s.starts_with("Change ") || s.contains('|')),
+                    .any(|s| s.starts_with("Change ") || s.contains(['|', '→'])),
                 "{labels:?}"
             );
             for name in ["Steam Deck", "Linux VM"] {

@@ -89,12 +89,19 @@ fn align_columns(old: &[Vec<Cell>], new: &[Vec<Cell>]) -> Vec<Pair> {
             }
         }
     }
+    // Never let an inferred rename jump across a shared header. Otherwise
+    // the sequence diff can prefer several guesses to an exact match.
+    let anchors: Vec<_> = left
+        .iter()
+        .filter_map(|(name, &i)| i.zip(*right.get(name)?))
+        .collect();
     for ((i, j), count) in votes {
         if count * 2 > shared
             && left.get(&before[i]) == Some(&Some(i))
             && right.get(&after[j]) == Some(&Some(j))
             && !left.contains_key(&after[j])
             && !right.contains_key(&before[i])
+            && anchors.iter().all(|&(x, y)| (x < i) == (y < j))
         {
             after[j].clone_from(&before[i]);
         }
@@ -261,6 +268,19 @@ mod tests {
             panic!("expected one merged table")
         };
         rows
+    }
+
+    #[test]
+    fn inferred_renames_cannot_displace_an_exact_header() {
+        let rows = merged(
+            "| ID | Keep | Owner | Wait |\n| --- | --- | --- | --- |\n| A | US | Sam | 5 |",
+            "| ID | Lead | Delay | Keep |\n| --- | --- | --- | --- |\n| A | Sam | 5 | US |",
+        );
+        for (row, value) in rows.iter().zip(["Keep", "US"]) {
+            let cells: Vec<_> = row.iter().filter(|cell| text(cell) == value).collect();
+            assert_eq!(cells.len(), 1, "{value}");
+            assert_eq!(cells[0].spans[0].revision, None);
+        }
     }
 
     #[test]
