@@ -600,6 +600,10 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align, clicked: &mut Clicked) {
     });
     match &spans[0].link {
         Some(Link::Web(link)) if clicked.answer && link.starts_with("https://github.com/") => {
+            let mut job = job;
+            for section in &mut job.sections {
+                section.format.color = ui.visuals().hyperlink_color;
+            }
             let response = ui.link(job).on_hover_text(link.as_ref());
             if response.clicked() || response.middle_clicked() {
                 let new_tab = response.middle_clicked() || ui.input(|i| i.modifiers.command);

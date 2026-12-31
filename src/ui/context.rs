@@ -353,6 +353,7 @@ fn render(text: &str, cancel: &AtomicBool) -> Arc<Markdown> {
 type Reply = Option<(String, Arc<Markdown>)>;
 #[derive(Clone)]
 pub(super) struct SourceFlash {
+    github: bool,
     lines: Range,
     excerpt: Option<crate::shell::Excerpt>,
     until: Option<f64>,
@@ -633,6 +634,19 @@ impl super::ReviewApp {
             })
         };
         with(ctx, |s| {
+            // PR navigation promotes a tree file to its diff once the comparison
+            // arrives. Only GitHub line links follow that change in presentation.
+            if let Some((target, flash)) = &mut s.source_flash
+                && flash.github
+                && !flash.lines.base
+                && let Some(pull) = target.view.pull.as_mut()
+                && pull.file.is_some()
+                && document
+                    .as_ref()
+                    .is_some_and(|d| d.view.pull.as_ref().is_some_and(|p| p.file.is_none()))
+            {
+                pull.file = None;
+            }
             // A cancelled or failed restore must not light up a later visit.
             if self.view_wait.is_none()
                 && let Some((target, _)) = &s.source_flash
@@ -684,6 +698,7 @@ impl super::ReviewApp {
                         (
                             doc,
                             SourceFlash {
+                                github: true,
                                 lines,
                                 excerpt: None,
                                 until: None,

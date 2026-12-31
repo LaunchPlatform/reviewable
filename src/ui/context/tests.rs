@@ -1038,6 +1038,8 @@ fn answer_links_respect_the_shared_original_lines_and_active_revision() {
         s.complete(id, Some((text.into(), body)));
         s.book.sessions.select(Tab::Chat(0));
     });
+    ctx.global_style_mut(|style| style.animation_time = 0.);
+    click(&ctx, "Expand");
     click(&ctx, "caller");
     super::with(&ctx, |s| {
         let dest = s.jump.take().unwrap().destination();
@@ -2081,6 +2083,7 @@ fn a_source_link_reveals_distant_columns_in_a_split_pane() {
                 s.source_flash = Some((
                     s.document.clone().unwrap(),
                     super::SourceFlash {
+                        github: false,
                         lines: Range {
                             base: true,
                             start: 1,
@@ -2123,6 +2126,7 @@ fn a_failed_navigation_cannot_highlight_a_later_visit() {
         s.source_flash = Some((
             document(),
             super::SourceFlash {
+                github: false,
                 lines: Range {
                     base: false,
                     start: 5,

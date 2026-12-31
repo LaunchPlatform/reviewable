@@ -429,6 +429,7 @@ impl State {
                 self.reveal_code = None;
                 self.source_flash = note.location.lines.clone().map(|lines| {
                     let flash = super::SourceFlash {
+                        github: false,
                         lines,
                         excerpt,
                         until: None,
