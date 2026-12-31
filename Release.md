@@ -40,6 +40,17 @@ Ship the **debug build** to the preview channel on Tuesday. Keep the previous pa
 
 ## Rollout
 
+### Release channels
+
+| Channel | Owner | Wait | Region | Ticket |
+| --- | --- | --- | --- | --- |
+| Canary | Sam | 5 min | US | R1 |
+| Beta | Alex | 20 min | EU | R2 |
+| Pilot | Kim | 1 hour | EU | R3 |
+| Stable | Riley | 1 day | Global | R4 |
+
+### Batch settings
+
 Start with a small group. Pause between batches and watch the error rate.
 
 ```rust
