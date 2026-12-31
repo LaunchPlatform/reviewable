@@ -14,7 +14,7 @@ fn prose(block: &Block) -> Option<&Cell> {
         && cell.spans.iter().all(|s| {
             matches!(
                 s.style,
-                Style::Text { strike: false, .. } | Style::Code | Style::Marker | Style::Task(_)
+                Style::Text { .. } | Style::Code | Style::Marker | Style::Task(_)
             )
         }))
     .then_some(cell)
@@ -258,11 +258,13 @@ fn compose(a: &Cell, b: &Cell, new: &str, edits: Vec<Edit>) -> Option<(usize, us
     let tail = letters(&new[cursor..]);
     kept += tail;
     longest = longest.max(tail);
-    if merged
-        .spans
-        .iter()
-        .any(|s| s.revision.is_some() && matches!(s.style, Style::Marker | Style::Task(_)))
-    {
+    if merged.spans.iter().any(|s| {
+        s.revision.is_some()
+            && matches!(
+                s.style,
+                Style::Marker | Style::Task(_) | Style::Text { strike: true, .. }
+            )
+    }) {
         return None;
     }
     Some((kept, longest, merged))
@@ -304,6 +306,36 @@ fn whole(cell: &Cell, kind: Option<LineKind>) -> Cell {
     result
 }
 
+// A pure paragraph split or join changes layout, not words. Compare
+// styled characters with one plain space at each paragraph boundary.
+fn reflow(old: &[&Cell], new: &[&Cell]) -> bool {
+    if old.len() == new.len()
+        || old.iter().chain(new).any(|cell| {
+            cell.quote.is_some()
+                || cell.indent != 0
+                || cell.spans.iter().any(|span| {
+                    !matches!(span.style, Style::Text { heading: None, .. } | Style::Code)
+                })
+        })
+    {
+        return false;
+    }
+    let space = Style::Text {
+        strong: false,
+        emphasis: false,
+        heading: None,
+        strike: false,
+    };
+    let boundary = (' ', &space, &None);
+    let left = old
+        .iter()
+        .flat_map(|cell| context(cell).chain(std::iter::once(boundary)));
+    let right = new
+        .iter()
+        .flat_map(|cell| context(cell).chain(std::iter::once(boundary)));
+    left.eq(right)
+}
+
 // Maximize retained text without crossing matches or pairing by position.
 // Bound the quadratic work and leave large or structural hunks in source order.
 pub(super) fn group(before: &[Block], after: &[Block], cancel: &AtomicBool) -> Option<Vec<Cell>> {
@@ -313,6 +345,9 @@ pub(super) fn group(before: &[Block], after: &[Block], cancel: &AtomicBool) -> O
     }
     let old = before.iter().map(prose).collect::<Option<Vec<_>>>()?;
     let new = after.iter().map(prose).collect::<Option<Vec<_>>>()?;
+    if reflow(&old, &new) {
+        return Some(new.iter().map(|cell| whole(cell, None)).collect());
+    }
     let mut scores = vec![vec![0; n + 1]; m + 1];
     let mut pairs: Vec<Vec<Option<Cell>>> = Vec::new();
     for (i, a) in old.iter().enumerate() {

@@ -168,34 +168,46 @@ pub(super) fn align(
             hunks: first_hunk..h,
             ..Row::default()
         };
-        if !row.hunks.is_empty() {
-            if row.before.len() > 1 || row.after.len() > 1 {
-                row.revision = edits::Revision::group(
-                    &before.document.0[row.before.clone()],
-                    &after.document.0[row.after.clone()],
-                    cancel,
-                )
-                .map(Box::new);
-            } else if row.before.len() == 1 && row.after.len() == 1 {
-                let old_block = &mut std::sync::Arc::get_mut(&mut before.document)?.0[left_start];
-                let new_block = &mut std::sync::Arc::get_mut(&mut after.document)?.0[right_start];
-                // Translate one-based source lines to zero-based table rows.
-                // The delimiter line belongs to the header.
-                let relative = |side: &[usize], start, line: Option<(u32, u32)>| {
-                    let first = side.partition_point(|&pos| pos < start);
-                    let offset = crate::idx(line?.0).checked_sub(first + 1)?;
-                    Some(offset.saturating_sub(1))
-                };
-                let targets = marks[row.hunks.clone()].iter().map(|mark| {
-                    (
-                        relative(&old, left[left_start].start, mark.removed),
-                        relative(&new, right[right_start].start, mark.added),
-                    )
-                });
-                row.revision = edits::Revision::merge(old_block, new_block, targets).map(Box::new);
-                if row.revision.is_none() {
-                    edits::compare(old_block, new_block);
+        if !row.hunks.is_empty() && (row.before.len() > 1 || row.after.len() > 1) {
+            row.revision = edits::Revision::group(
+                &before.document.0[row.before.clone()],
+                &after.document.0[row.after.clone()],
+                cancel,
+            )
+            .map(Box::new);
+        }
+        // Never zip shifted groups. Keep block comparisons for pairs and
+        // for equal-sized groups when paragraph alignment is unavailable.
+        if !row.hunks.is_empty() && row.revision.is_none() && row.before.len() == row.after.len() {
+            for (old_block, new_block) in std::sync::Arc::get_mut(&mut before.document)?.0
+                [row.before.clone()]
+            .iter_mut()
+            .zip(&mut std::sync::Arc::get_mut(&mut after.document)?.0[row.after.clone()])
+            {
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
                 }
+                if row.before.len() == 1 && row.after.len() == 1 {
+                    // Translate one-based source lines to zero-based table rows.
+                    // The delimiter line belongs to the header.
+                    let relative = |side: &[usize], start, line: Option<(u32, u32)>| {
+                        let first = side.partition_point(|&pos| pos < start);
+                        let offset = crate::idx(line?.0).checked_sub(first + 1)?;
+                        Some(offset.saturating_sub(1))
+                    };
+                    let targets = marks[row.hunks.clone()].iter().map(|mark| {
+                        (
+                            relative(&old, left[left_start].start, mark.removed),
+                            relative(&new, right[right_start].start, mark.added),
+                        )
+                    });
+                    row.revision =
+                        edits::Revision::merge(old_block, new_block, targets).map(Box::new);
+                    if row.revision.is_some() {
+                        continue;
+                    }
+                }
+                edits::compare(old_block, new_block);
             }
         }
         let mut edit = first_hunk;
@@ -806,6 +818,54 @@ mod tests {
                     .any(|s| s.text == "TRACE=1" && s.revision.is_some())
             );
         }
+    }
+
+    #[test]
+    fn splitting_and_joining_prose_does_not_rewrite_the_sentences() {
+        let joined = "First **sentence**.\nSecond `sentence`.";
+        let split = "First **sentence**.\n\nSecond `sentence`.";
+        for (a, b, count) in [(joined, split, 2), (split, joined, 1)] {
+            let rows = compare(a, b);
+            assert_eq!(rows.len(), 1);
+            let Some(edits::Revision::Prose(cells)) = rows[0].revision.as_deref() else {
+                panic!("expected a reflow")
+            };
+            assert_eq!(cells.len(), count);
+            let mut paragraphs = Vec::new();
+            for cell in cells {
+                assert!(cell.spans.iter().all(|s| s.revision.is_none()));
+                paragraphs.push(
+                    cell.spans
+                        .iter()
+                        .map(|s| s.text.as_str())
+                        .collect::<String>(),
+                );
+            }
+            assert_eq!(paragraphs.join(" "), "First sentence. Second sentence.");
+        }
+    }
+
+    #[test]
+    fn unchanged_strikethrough_does_not_hide_list_edits() {
+        let rows = compare(
+            "- Keep ~~old~~ item one\n- Keep ~~old~~ item two",
+            "- Keep ~~old~~ item A\n- Keep ~~old~~ item B",
+        );
+        let mut changes = Vec::new();
+        for row in rows.iter().filter(|r| r.changed()) {
+            let Some(edits::Revision::Prose(cells)) = row.revision.as_deref() else {
+                panic!("expected list revisions")
+            };
+            for cell in cells {
+                changes.extend(
+                    cell.spans
+                        .iter()
+                        .filter(|s| s.revision.is_some())
+                        .map(|s| s.text.as_str()),
+                );
+            }
+        }
+        assert_eq!(changes, ["one", "A", "two", "B"]);
     }
 
     #[test]
