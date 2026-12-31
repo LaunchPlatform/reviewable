@@ -72,9 +72,6 @@ struct Location {
     lines: Option<Range>,
 }
 impl Location {
-    fn label(&self) -> String {
-        self.source_label(None)
-    }
     fn source_label(&self, excerpt: Option<crate::shell::Excerpt>) -> String {
         let Some(lines) = &self.lines else {
             return format!("{} · Whole file", self.document.view.path);

@@ -372,7 +372,7 @@ pub(super) fn sent(ui: &mut Ui, message: &super::Message) -> Option<Quote> {
             }
         });
     }
-    super::widgets::bubble(ui, &message.question, None);
+    super::widgets::bubble(ui, &message.question);
     jump
 }
 

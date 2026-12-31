@@ -83,7 +83,10 @@ fn file_and_range_cards_use_distinct_rows_and_diff_sides() {
     assert_eq!(s.book.notes.len(), 1);
     assert_eq!(s.book.notes[0].input.draft, "file draft");
     assert_eq!(s.book.notes[0].location.destination().line, 0);
-    assert_eq!(s.book.notes[0].location.label(), "cache.rs · Whole file");
+    assert_eq!(
+        s.book.notes[0].location.source_label(None),
+        "cache.rs · Whole file"
+    );
     let diff = crate::diff::parse_unified("@@ -1,3 +1,3 @@\n keep\n-old\n+new\n end\n");
     let split = viewer::map_split(&diff.rows);
     let unified = viewer::map_unified(&diff.lines);
@@ -96,7 +99,7 @@ fn file_and_range_cards_use_distinct_rows_and_diff_sides() {
                 end: 2,
             }),
         };
-        assert_eq!(loc.label(), "cache.rs:1–2");
+        assert_eq!(loc.source_label(None), "cache.rs:1–2");
         let dest = loc.destination();
         assert_eq!(dest.line, 1);
         assert_eq!(dest.highlight_side, Some(side));
@@ -193,7 +196,7 @@ fn reopening_a_closed_chat_preserves_models_drafts_and_thread_identity() {
     assert_eq!(original.input.model, 1);
     assert_eq!(original.messages.len(), 1);
     assert_eq!(original.messages[0].thread, Some(restored.notes[0].key));
-    assert_eq!(restored.notes[0].location.label(), "cache.rs:3");
+    assert_eq!(restored.notes[0].location.source_label(None), "cache.rs:3");
 }
 
 #[test]
@@ -1039,7 +1042,13 @@ fn answer_links_respect_the_shared_original_lines_and_active_revision() {
         s.book.sessions.select(Tab::Chat(0));
     });
     ctx.global_style_mut(|style| style.animation_time = 0.);
-    click(&ctx, "Expand");
+    click(
+        &ctx,
+        &crate::ui::kit::phosphor_icon("caret-right")
+            .unwrap()
+            .0
+            .to_string(),
+    );
     click(&ctx, "caller");
     super::with(&ctx, |s| {
         let dest = s.jump.take().unwrap().destination();
@@ -1907,7 +1916,7 @@ fn pasted_json_lines_share_a_left_margin_in_a_right_aligned_question() {
     let mut center = 0.;
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         center = ui.max_rect().center().x;
-        super::widgets::bubble(ui, question, None);
+        super::widgets::bubble(ui, question);
     });
     output.textures_delta.clear();
     let text = output
@@ -1930,7 +1939,7 @@ fn pasted_json_lines_share_a_left_margin_in_a_right_aligned_question() {
 }
 
 #[test]
-fn hovering_an_inline_question_links_back_to_its_original_columns() {
+fn inline_question_links_back_to_its_original_columns() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
     super::with(&ctx, |s| {
@@ -1978,7 +1987,7 @@ fn hovering_an_inline_question_links_back_to_its_original_columns() {
     let idle = frame(vec![]);
     let bounds = find(&idle, "why?").unwrap();
     let link = "cache.rs:9:5–10:2";
-    assert!(find(&idle, link).is_none());
+    assert!(find(&idle, link).is_some());
     frame(vec![egui::Event::PointerMoved(bounds.center())]);
     let hover = frame(vec![]);
     assert_eq!(find(&hover, "why?"), Some(bounds));
@@ -2658,7 +2667,9 @@ fn chat_annotation_hides_answer_until_expanded() {
     crate::ui::kit::install_fonts(&ctx);
     ctx.global_style_mut(|style| style.animation_time = 0.);
     super::with(&ctx, |s| {
-        s.document = Some(document());
+        let mut doc = document();
+        doc.view.path = "path/to/cache.rs".into();
+        s.document = Some(doc);
         s.whole();
         let key = s.focus.take().unwrap();
         let id = s.book.submit(Some(key), question(0));
@@ -2690,11 +2701,27 @@ fn chat_annotation_hides_answer_until_expanded() {
     };
     let before = labels();
     assert!(
-        before.contains("Thinking") && !before.contains("Hidden answer"),
+        before.contains("Thinking")
+            && !before.contains("Hidden answer")
+            && before.contains("cache.rs · Whole file")
+            && !before.contains("path/to/")
+            && !before.contains("Expand"),
         "{before}"
     );
-    click(&ctx, "Expand");
+    click(
+        &ctx,
+        &crate::ui::kit::phosphor_icon("caret-right")
+            .unwrap()
+            .0
+            .to_string(),
+    );
     assert!(labels().contains("Hidden answer"));
-    click(&ctx, "Collapse");
+    click(
+        &ctx,
+        &crate::ui::kit::phosphor_icon("caret-down")
+            .unwrap()
+            .0
+            .to_string(),
+    );
     assert!(!labels().contains("Hidden answer"));
 }

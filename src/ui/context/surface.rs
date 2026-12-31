@@ -269,6 +269,7 @@ pub(in crate::ui) fn continue_review(ui: &mut Ui) -> bool {
 }
 fn response(
     ui: &mut Ui,
+    disclosure: Option<thread::Collapsed>,
     m: &Message,
     action: &mut Option<TurnAction>,
     layout: Option<(&mut widgets::Rows, widgets::Reflow)>,
@@ -277,11 +278,8 @@ fn response(
     if layout.is_some() || m.status == Status::Pending {
         widgets::thinking(ui, &m.thinking, calls, m.status);
     }
-    if layout.is_some()
-        && m.thread.is_some()
-        && (m.status == Status::Complete || m.streaming.is_some())
-    {
-        widgets::annotation_answer(ui, |ui| response_body(ui, m, action, layout));
+    if let Some(collapsed) = disclosure {
+        collapsed.show_body(ui, |ui| response_body(ui, m, action, layout));
     } else {
         response_body(ui, m, action, layout);
     }
@@ -512,35 +510,16 @@ impl State {
                                 && let Some(note) =
                                     self.book.notes.iter_mut().find(|n| n.key == key)
                             {
-                                let label = note.location.source_label(m.excerpt);
-                                if widgets::bubble(ui, &m.question, Some(&label)) {
-                                    action = Some(TurnAction::Source(key, m.excerpt));
-                                }
-                                AnnotationKind::Ai
-                                    .frame(ui)
-                                    .inner_margin(12)
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.spacing_mut().item_spacing.y = 8.;
-                                        ui.horizontal_wrapped(|ui| {
-                                            AnnotationKind::Ai.heading(ui, "Agent annotated");
-                                            if ui
-                                                .link(
-                                                    RichText::new(note.location.label())
-                                                        .underline()
-                                                        .color(AnnotationKind::Ai.color(ui)),
-                                                )
-                                                .clicked()
-                                            {
-                                                self.jump = Some(note.location.clone());
-                                                if !note.dismissed {
-                                                    self.reveal_code = Some(key);
-                                                    note.collapsed = false;
-                                                }
-                                            }
-                                        });
+                                let card = widgets::ChatAnnotation {
+                                    question: &m.question,
+                                    source: &note.location.source_label(m.excerpt),
+                                    collapsible: m.status == Status::Complete
+                                        || m.streaming.is_some(),
+                                };
+                                let jump = card
+                                    .show(ui, |ui, disclosure| {
                                         m.chat_label(ui, previous);
-                                        response(ui, m, &mut action, Some(layout));
+                                        response(ui, disclosure, m, &mut action, Some(layout));
                                         if restore(ui, note, self.document.as_ref()) {
                                             self.entry =
                                                 Some((key, super::motion::Entry::Restored));
@@ -550,13 +529,27 @@ impl State {
                                             self.jump = Some(note.location.clone());
                                             self.dirty = true;
                                         }
-                                    });
+                                    })
+                                    .inner;
+                                match jump {
+                                    Some(widgets::AnnotationJump::Source) => {
+                                        action = Some(TurnAction::Source(key, m.excerpt));
+                                    }
+                                    Some(widgets::AnnotationJump::Note) => {
+                                        self.jump = Some(note.location.clone());
+                                        if !note.dismissed {
+                                            self.reveal_code = Some(key);
+                                            note.collapsed = false;
+                                        }
+                                    }
+                                    None => {}
+                                }
                             } else {
                                 if let Some(quote) = super::quotes::sent(ui, m) {
                                     action = Some(TurnAction::Quote(quote));
                                 }
                                 m.chat_label(ui, previous);
-                                response(ui, m, &mut action, Some(layout));
+                                response(ui, None, m, &mut action, Some(layout));
                             }
                         })
                         .response;
@@ -780,7 +773,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                             open = Some((*i, m.id));
                         }
                     }
-                    ui.push_id(m.id, |ui| response(ui, m, &mut action, None));
+                    ui.push_id(m.id, |ui| response(ui, None, m, &mut action, None));
                 }
                 reply_motion = thread::Collapsed(!n.editing).show_body(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 16.;

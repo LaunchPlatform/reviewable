@@ -7,7 +7,7 @@ use crate::ui::{call_path::CallPathView, fixtures};
 use egui::{Align, Color32, Frame, Layout, RichText, ScrollArea, Ui, vec2};
 
 mod inspection;
-use crate::ui::context::widgets::{Chat, Sessions, Tab, Transcript, bubble};
+use crate::ui::context::widgets::{Chat, ChatAnnotation, Sessions, Tab, Transcript, bubble};
 use crate::ui::context::{
     dock::{self, Tool},
     motion::Motion,
@@ -217,13 +217,9 @@ impl Preview {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 20.;
                 match i {
-                    0 => {
-                        self.reveal_code |=
-                            bubble(ui, "Why clone the tree here?", Some("cache.rs:43"));
-                        self.event(ui);
-                    }
+                    0 => self.event(ui),
                     1 => {
-                        bubble(ui, "When does the parser run?", None);
+                        bubble(ui, "When does the parser run?");
                         ui.label("A cache miss falls through to parse(id) on line 45.");
                     }
                     _ => {}
@@ -234,22 +230,31 @@ impl Preview {
                 }
                 transcript.show(ui, i, &chat.messages, None, |ui, index, message, _| {
                     ui.push_id(index, |ui| {
-                        self.reveal_code |= bubble(
-                            ui,
-                            &message.question,
-                            message.inline.then_some("cache.rs:43"),
-                        );
-                        ui.horizontal(|ui| {
+                        let model = |ui: &mut Ui| {
                             if index == 0 || chat.messages[index - 1].model != message.model {
                                 ui.weak(message.model);
                             }
-                            if message.inline
-                                && ui.link(RichText::new("cache.rs:43").underline()).clicked()
-                            {
-                                self.reveal_code = true;
-                            }
-                        });
-                        ui.label(ANSWER);
+                        };
+                        if message.inline {
+                            let card = ChatAnnotation {
+                                question: &message.question,
+                                source: "src/cache.rs:43",
+                                collapsible: true,
+                            };
+                            self.reveal_code |= card
+                                .show(ui, |ui, disclosure| {
+                                    model(ui);
+                                    disclosure.unwrap_or(Collapsed(false)).show_body(ui, |ui| {
+                                        ui.label(ANSWER);
+                                    });
+                                })
+                                .inner
+                                .is_some();
+                        } else {
+                            bubble(ui, &message.question);
+                            model(ui);
+                            ui.label(ANSWER);
+                        }
                     })
                     .response
                 });
@@ -266,36 +271,25 @@ impl Preview {
     }
 
     fn event(&mut self, ui: &mut Ui) {
-        let frame = AnnotationKind::Ai.frame(ui).inner_margin(12);
-        let response = frame
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    AnnotationKind::Ai.heading(ui, "Agent annotated");
-                    if ui
-                        .link(
-                            RichText::new("cache.rs:43")
-                                .color(AnnotationKind::Ai.color(ui))
-                                .underline(),
-                        )
-                        .clicked()
-                    {
-                        self.reveal_code = true;
-                    }
-                });
-                activity(ui, 3);
-                crate::ui::context::widgets::annotation_answer(ui, |ui| {
-                    ui.label(EXPLANATION);
-                });
-                if self.inline.dismissed && ui.link("Restore in code").clicked() {
-                    self.inline.dismissed = false;
-                    self.restore = Some((Motion::restore(), 0.));
-                    self.reveal_code = true;
-                }
-            })
-            .response;
+        let card = ChatAnnotation {
+            question: "Why clone the tree here?",
+            source: "src/cache.rs:43",
+            collapsible: true,
+        };
+        let response = card.show(ui, |ui, disclosure| {
+            activity(ui, 3);
+            disclosure.unwrap_or(Collapsed(false)).show_body(ui, |ui| {
+                ui.label(EXPLANATION);
+            });
+            if self.inline.dismissed && ui.link("Restore in code").clicked() {
+                self.inline.dismissed = false;
+                self.restore = Some((Motion::restore(), 0.));
+                self.reveal_code = true;
+            }
+        });
+        self.reveal_code |= response.inner.is_some();
         if std::mem::take(&mut self.reveal_chat) {
-            response.scroll_to_me(Some(Align::Center));
+            response.response.scroll_to_me(Some(Align::Center));
         }
     }
 }

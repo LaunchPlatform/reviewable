@@ -6,7 +6,7 @@ use crate::ui::{
     DiffMode,
     context::panel::ContextEvent,
     kit::{self, AnnotationKind, HoverActions, accent, action_label},
-    review::thread::{ReplyButton, collapse_button, green},
+    review::thread::{Collapsed, ReplyButton, collapse_button, green},
 };
 use egui::{Align, Frame, Layout, RichText, ScrollArea, Stroke, Ui, vec2};
 #[derive(Clone, Copy, PartialEq, Debug, serde::Deserialize, serde::Serialize, Default)]
@@ -234,23 +234,85 @@ impl Transcript {
     }
 }
 
+pub(in crate::ui) enum AnnotationJump {
+    Source,
+    Note,
+}
+
+pub(in crate::ui) struct ChatAnnotation<'a> {
+    pub question: &'a str,
+    pub source: &'a str,
+    pub collapsible: bool,
+}
+
+impl ChatAnnotation<'_> {
+    pub(in crate::ui) fn show(
+        &self,
+        ui: &mut Ui,
+        content: impl FnOnce(&mut Ui, Option<Collapsed>),
+    ) -> egui::InnerResponse<Option<AnnotationJump>> {
+        let kind = AnnotationKind::Ai;
+        kind.frame(ui).inner_margin(12).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 8.;
+            let mut jump = None;
+            let mut disclosure = None;
+            // Reserve the corner first so long filenames wrap clear of the toggle.
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), ui.spacing().interact_size.y),
+                Layout::right_to_left(Align::Min),
+                |ui| {
+                    if self.collapsible {
+                        disclosure = Some(answer_toggle(ui));
+                    }
+                    ui.with_layout(
+                        Layout::left_to_right(Align::Center).with_main_wrap(true),
+                        |ui| {
+                            if ui
+                                .link(kind.marker(ui, "Asked in code"))
+                                .on_hover_text("Show annotation in code")
+                                .clicked()
+                            {
+                                jump = Some(AnnotationJump::Note);
+                            }
+                            let short = self
+                                .source
+                                .rsplit(['/', '\\'])
+                                .next()
+                                .unwrap_or(self.source);
+                            if ui
+                                .link(RichText::new(short).underline().color(kind.color(ui)))
+                                .on_hover_text(self.source)
+                                .clicked()
+                            {
+                                jump = Some(AnnotationJump::Source);
+                            }
+                        },
+                    );
+                },
+            );
+            ui.add(egui::Label::new(self.question).wrap());
+            content(ui, disclosure);
+            jump
+        })
+    }
+}
+
 /// The chat copy is independent of the expanded annotation in the code view.
-pub(in crate::ui) fn annotation_answer(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+fn answer_toggle(ui: &mut Ui) -> Collapsed {
     let id = ui.make_persistent_id("annotation-answer");
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or_default();
-    ui.horizontal(|ui| {
-        let (icon, label) = if open {
-            ("caret-down", "Collapse")
-        } else {
-            ("caret-right", "Expand")
-        };
-        if kit::icon_button(ui, icon, label).clicked() | ui.link(label).clicked() {
-            open = !open;
-            ui.data_mut(|d| d.insert_temp(id, open));
-            ui.ctx().request_repaint();
-        }
-    });
-    crate::ui::review::thread::Collapsed(!open).show_body(ui, body);
+    let (icon, label) = if open {
+        ("caret-down", "Collapse answer")
+    } else {
+        ("caret-right", "Expand answer")
+    };
+    if kit::icon_button(ui, icon, label).clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(id, open));
+        ui.ctx().request_repaint();
+    }
+    Collapsed(!open)
 }
 
 pub(in crate::ui) fn thinking(
@@ -335,49 +397,12 @@ pub(super) fn question_frame(ui: &Ui) -> Frame {
         .fill(ui.visuals().widgets.inactive.bg_fill)
 }
 
-pub(in crate::ui) fn bubble(ui: &mut Ui, question: &str, source: Option<&str>) -> bool {
-    let mut visit = false;
+pub(in crate::ui) fn bubble(ui: &mut Ui, question: &str) {
     ui.with_layout(Layout::top_down(Align::Max), |ui| {
         question_frame(ui).show(ui, |ui| {
-            let Some(source) = source else {
-                ui.add(egui::Label::new(question).halign(Align::LEFT).wrap());
-                return;
-            };
-            // Size the bubble for both rows before placing its left edge. The
-            // source occupies the same space throughout the hover animation.
-            let available = ui.available_width();
-            let layout = |text: egui::WidgetText| {
-                text.into_galley(
-                    ui,
-                    Some(egui::TextWrapMode::Wrap),
-                    available,
-                    egui::TextStyle::Body,
-                )
-            };
-            let body = layout(question.into());
-            let marker = layout(AnnotationKind::Ai.marker(ui, "Asked in code").into());
-            let link = layout(
-                RichText::new(source)
-                    .underline()
-                    .color(AnnotationKind::Ai.color(ui))
-                    .into(),
-            );
-            let header = marker.size().x + ui.spacing().item_spacing.x + link.size().x;
-            let width = body.size().x.max(header).min(available);
-            let actions = HoverActions::for_card(ui);
-            ui.allocate_ui_with_layout(vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
-                ui.spacing_mut().item_spacing.y = 5.;
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(marker);
-                    visit = actions
-                        .show(ui, |ui| HoverActions::link(ui, link))
-                        .clicked();
-                });
-                ui.label(body);
-            });
+            ui.add(egui::Label::new(question).halign(Align::LEFT).wrap());
         });
     });
-    visit
 }
 
 pub(in crate::ui) fn title_bar(
