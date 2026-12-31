@@ -100,47 +100,45 @@ impl Preview {
 
     fn paint_range(self, ui: &Ui, rows: &[RowGeom], viewport: Rect, opacity: f32) {
         let color = kit::accent(ui).gamma_multiply(opacity);
-        // Full-width hunk headers have no number and cannot define a split pane.
-        let pane_rows = rows
-            .iter()
-            .filter(|r| r.side == self.side && r.line_no.is_some());
-        let Some(row) = pane_rows.clone().next() else {
+        // Use the hovered side's numbered rows, never a full-width diff header.
+        let mut visible = rows.iter().filter(|row| {
+            row.side == self.side
+                && row
+                    .line_no
+                    .is_some_and(|n| (self.first..=self.last).contains(&n))
+        });
+        let Some(first) = visible.next() else {
             return;
         };
-        let pane = Rect::from_x_y_ranges(row.rect.x_range(), viewport.y_range());
-        let painter = ui.painter_at(viewport.intersect(pane));
-        let metrics = crate::ui::appearance::code_metrics(ui.ctx());
-        // The sign precedes a four-column number. Mirror the bracket when
-        // there are fewer than two blank columns between them.
-        let cell = ui.fonts_mut(|fonts| fonts.glyph_width(&metrics.font, '0'));
-        let (x, tip) = if self.last < 100 {
-            let sign = self.gutter.right() - metrics.gutter_w + super::GUTTER_MARK_X;
-            (sign + 1.5 * cell, sign + 2.65 * cell)
-        } else {
-            let right = self.gutter.right().min(row.rect.right());
-            (right - 3., right - cell)
-        };
+        let last = visible.next_back().unwrap_or(first);
+        let pane =
+            Rect::from_x_y_ranges(first.rect.x_range(), viewport.y_range()).intersect(viewport);
+        let painter = ui.painter_at(pane);
         let stroke = (2., color);
-        let cap = x.min(tip)..=x.max(tip);
-        let mut top = viewport.top();
-        let mut bottom = viewport.bottom();
-        // Wrapped rows still paint their number on the first visual line.
-        let inset = if self.first == self.last {
-            3.
+        let cap = 10_f32.min(pane.width() / 4.);
+        // Continue through the clip edge when an endpoint is offscreen.
+        let top = if first.line_no == Some(self.first) {
+            first.rect.top() + 1.
         } else {
-            metrics.row_h / 2.
+            pane.top()
         };
-        for row in pane_rows {
-            if row.line_no == Some(self.first) {
-                top = row.rect.top() + inset;
-                painter.hline(cap.clone(), top, stroke);
+        let bottom = if last.line_no == Some(self.last) {
+            last.rect.bottom() - 1.
+        } else {
+            pane.bottom()
+        };
+        for (x, tip) in [
+            (pane.left() + 1., pane.left() + cap),
+            (pane.right() - 1., pane.right() - cap),
+        ] {
+            painter.vline(x, top..=bottom, stroke);
+            if first.line_no == Some(self.first) {
+                painter.hline(x.min(tip)..=x.max(tip), top, stroke);
             }
-            if row.line_no == Some(self.last) {
-                bottom = row.rect.top() + metrics.row_h - inset;
-                painter.hline(cap.clone(), bottom, stroke);
+            if last.line_no == Some(self.last) {
+                painter.hline(x.min(tip)..=x.max(tip), bottom, stroke);
             }
         }
-        painter.vline(x, top..=bottom, stroke);
     }
 
     fn toolbar(
@@ -274,7 +272,7 @@ impl CodeState {
 }
 
 #[test]
-fn bracket_tracks_numbered_rows_inside_a_narrow_split() {
+fn brackets_frame_both_edges_of_wrapped_rows_inside_a_narrow_split() {
     let ctx = egui::Context::default();
     let output = ctx.run_ui(egui::RawInput::default(), |ui| {
         let gutter = Rect::from_min_size(pos2(0., 0.), vec2(super::GUTTER_W, super::ROW_H));
@@ -321,9 +319,10 @@ fn bracket_tracks_numbered_rows_inside_a_narrow_split() {
         })
         .collect();
     output.drop_without_applying_deltas();
-    assert_eq!(caps.len(), 2);
-    for (cap, top) in caps.iter().zip([72., 144.]) {
-        assert!(cap[0].y < top + super::ROW_H, "cap below number: {cap:?}");
-        assert!(cap[1].x < 48., "cap outside pane: {cap:?}");
+    assert_eq!(caps.len(), 4);
+    for y in [73., 215.] {
+        let mut ends = caps.iter().filter(|cap| (cap[0].y - y).abs() < 0.1);
+        assert!(ends.clone().any(|cap| cap[0].x < 2. && cap[1].x < 24.));
+        assert!(ends.any(|cap| cap[0].x > 24. && (46.0..48.0).contains(&cap[1].x)));
     }
 }
