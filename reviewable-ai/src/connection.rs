@@ -127,6 +127,7 @@ impl Connection {
         let capabilities = Arc::new(caps);
         let mut sync = move |client: &Client, account: &str| {
             if let (Client::Codex(c), Some(session)) = (client, login.as_mut())
+                && c.observed_account() == Some(account)
                 && session
                     .sync(c.home(), account, &AtomicBool::new(false))
                     .is_err()

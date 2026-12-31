@@ -718,6 +718,7 @@ impl<W: Wire> Session for Client<W> {
 
 impl<W: Wire> Client<W> {
     fn current(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
+        self.observed = None;
         self.used = None;
         self.init(cancel)?;
         let account = self.identity(cancel)?;
