@@ -1,5 +1,6 @@
 //! Local, best-effort diagnostics. Only fixed labels and reviewed metadata cross
 //! this boundary. No global log facade or third-party events.
+pub mod codex;
 pub(crate) mod github;
 mod storage;
 
@@ -233,17 +234,21 @@ impl Drop for Guard {
         if let Some(handle) = self.0.take()
             && let Some(tx) = CHANNEL.get()
         {
-            // The event loop has exited. Bound both queue admission and the
-            // drain itself, even when the filesystem stops responding.
-            let deadline = Instant::now() + std::time::Duration::from_millis(250);
-            let mut stopping = false;
-            while !handle.is_finished() && Instant::now() < deadline {
-                if !stopping {
-                    stopping = tx.try_send(Command::Stop).is_ok();
-                }
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
+            drain(&handle, || tx.try_send(Command::Stop).is_ok());
         }
+    }
+}
+
+fn drain(handle: &std::thread::JoinHandle<()>, stop: impl Fn() -> bool) {
+    // The event loop has exited. Bound both queue admission and the
+    // drain itself, even when the filesystem stops responding.
+    let deadline = Instant::now() + std::time::Duration::from_millis(250);
+    let mut stopping = false;
+    while !handle.is_finished() && Instant::now() < deadline {
+        if !stopping {
+            stopping = stop();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
 }
 

@@ -110,6 +110,8 @@ Use **Approve once** for temporary access. **Approve and remember**
 saves the preferred CLI across restarts. A changed executable requires fresh
 approval. Checkout-local CLIs are blocked. Check the protocol
 requirements and billing restrictions in [subscription support](docs/subscription-agents.md).
+For missing models or protocol errors, [capture one Codex session](docs/diagnostics.md#capture-one-run-for-sharing)
+with `--codex-log FILE` and review the file before sharing.
 The adapters have only been tested offline. Try a synthetic question before sharing code.
 
 Use **Ask AI** in the toolbar for a whole file. For a line or range, click or drag the line numbers and choose **Ask AI**. In Unified, open a deletion marker and right-click the deleted text to ask about the original lines. Switching between **Ask AI** and **Review comment** keeps the same draft. In **Ask AI** and the chat panel, press **Enter** to send or **Shift+Enter** to insert a line break. **Send** and **Ctrl/Cmd+Enter** also send immediately. Select a configured model before sending. Choose **Project → AI models…**, open **Manage AI models** in the picker, or search for **AI models** in the command panel. Add a preset or enter a Chat Completions API root, for example `http://127.0.0.1:11434/v1` for Ollama. Enter an installed model ID or use **Test and list models**. Hosted presets link to provider key pages. Choose session-only storage if the OS keyring is unavailable. Duplicate a saved model to reuse its connection.

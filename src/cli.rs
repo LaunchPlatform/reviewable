@@ -36,6 +36,13 @@ pub enum StartupAction {
         /// Initial repository or folder path, if provided.
         path: Option<String>,
     },
+    /// Run in the foreground with a new, sanitized Codex trace.
+    LogCodex {
+        /// Initial repository or folder.
+        path: Option<String>,
+        /// Destination for this run only.
+        file: PathBuf,
+    },
     /// Spawn a detached desktop GUI instance and exit immediately.
     LaunchDetached {
         /// Initial repository or folder path, if provided.
@@ -65,7 +72,9 @@ where
     let mut detached = false;
     let mut end_of_options = false;
 
-    for raw in args {
+    let mut log = None;
+    let mut args = args.into_iter();
+    while let Some(raw) = args.next() {
         let arg = raw.as_ref();
         // macOS LaunchServices can pass a Process Serial Number argument when opening a `.app`.
         if !end_of_options && arg.starts_with("-psn_") {
@@ -78,6 +87,19 @@ where
                 "--install-cli" => return StartupAction::InstallCli,
                 "--uninstall-cli" => return StartupAction::UninstallCli,
                 "--cli-status" => return StartupAction::CliStatus,
+                "--codex-log" => {
+                    let Some(file) = args.next() else {
+                        return StartupAction::InvalidArg("Expected --codex-log FILE.".into());
+                    };
+                    let name = file.as_ref();
+                    if log.is_some() || name.is_empty() || name.starts_with('-') {
+                        return StartupAction::InvalidArg(
+                            "Specify one new file with --codex-log FILE.".into(),
+                        );
+                    }
+                    log = Some(PathBuf::from(name));
+                    continue;
+                }
                 "--open-detached" => {
                     detached = true;
                     continue;
@@ -102,7 +124,12 @@ where
         path = Some(arg.to_owned());
     }
 
-    if detached {
+    if let Some(file) = log {
+        if detached {
+            return StartupAction::InvalidArg("Use --codex-log with the foreground app.".into());
+        }
+        StartupAction::LogCodex { path, file }
+    } else if detached {
         StartupAction::LaunchDetached { path }
     } else {
         StartupAction::LaunchGui { path }
@@ -118,6 +145,7 @@ Usage: reviewable [OPTIONS] [PATH]
 Desktop application for reading a local Git diff.
 
 Options:
+  --codex-log FILE   Write sanitized Codex diagnostics to a new file for this run
   --install-cli      Install or update the optional '{COMMAND_NAME}' shell command
   --uninstall-cli    Remove the managed '{COMMAND_NAME}' shell command
   --cli-status       Show the installation status of '{COMMAND_NAME}'
@@ -1875,6 +1903,34 @@ mod tests {
     use super::shell_single_quote;
     #[cfg(unix)]
     use super::uninstall_at_path;
+
+    #[test]
+    fn codex_log_has_a_separate_destination_and_respects_option_boundaries() {
+        assert_eq!(
+            parse_startup_args(["--codex-log", "session log.txt", "."]),
+            StartupAction::LogCodex {
+                path: Some(".".into()),
+                file: "session log.txt".into()
+            }
+        );
+        assert_eq!(
+            parse_startup_args(["--", "--codex-log"]),
+            StartupAction::LaunchGui {
+                path: Some("--codex-log".into())
+            }
+        );
+        for invalid in [
+            &["--codex-log"][..],
+            &["--codex-log", "--version"],
+            &["--codex-log", "a", "--codex-log", "b"],
+            &["--open-detached", "--codex-log", "a"],
+        ] {
+            assert!(matches!(
+                parse_startup_args(invalid),
+                StartupAction::InvalidArg(_)
+            ));
+        }
+    }
 
     #[test]
     fn startup_args_handle_gui_flags_and_macos_psn() {

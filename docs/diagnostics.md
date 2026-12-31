@@ -65,14 +65,46 @@ For local PR performance traces and benchmark methodology, see [file-switch timi
 
 ## Codex App Server dispatch
 
-For a local reproduction, launch the rebuilt application from the repository root
-in the project shell. Only share lines beginning with `codex +`.
+### Capture one run for sharing
+
+Run the foreground Reviewable executable from this checkout. Use a **new**
+filename outside the repository. The final dot opens the current checkout.
+For another repository, replace the dot with its path.
 
 ```sh
-REVIEWABLE_CODEX_TRACE=1 target/debug/reviewable 2> >(grep --line-buffered '^codex +' >&2)
+cargo run --bin reviewable -- --codex-log "$HOME/reviewable-codex.txt" .
 ```
 
-Tracing is off by default. It writes to stderr on the protocol worker. Time is
+With a built binary, use `target/debug/reviewable --codex-log "$HOME/reviewable-codex.txt" .`.
+An existing file is never overwritten. If creation fails the app prints an error
+and exits. The detached `revw` launcher does not accept this option.
+
+1. Open Ask AI and check the model list. If needed, connect Codex CLI.
+   Reproduce the failure once using a synthetic question and no sensitive code.
+2. Close the window. Inspect `reviewable-codex.txt` in your home folder.
+   Attach just that file to the troubleshooting conversation if you want to share it.
+   Reviewable never uploads it. Delete it when done. Clearing the rolling logs
+   in Settings does not remove this file.
+3. Look for `models signed_in=… saved=… active=…` when the picker changes.
+   Compare the last `reject` or `transport` line with the session decision.
+   For example, `invalid stream_thread_mismatch` means a notification carried
+   a different thread ID. `session closing turn_failed` means the worker ended
+   the session. A fresh `account/read` alone is a check, not a browser login.
+
+The file includes the Reviewable build, platform, model counts, sign-in state,
+relative timings, recognized protocol methods, match flags, numeric RPC error
+codes and fixed outcome labels. It excludes model names, prompts, responses,
+source, credentials, account identifiers, local paths and raw stderr. Unknown
+methods appear as `unknown`. This metadata can still reveal usage patterns.
+A complete capture ends with `end dropped=0`. A nonzero count, a missing footer
+or `truncated size_limit` means events may be missing. The limit is 4 MiB.
+Start a shorter run with a new file if necessary.
+
+### Inspect dispatch in the terminal
+
+For stderr only, use `REVIEWABLE_CODEX_TRACE=1 target/debug/reviewable`.
+Only share lines beginning with `codex +`. Both forms of tracing are off by default.
+Time is
 relative to the first traced client in the process. Outbound lines mark attempted sends. Inbound
 lines report the decision at dispatch. A response can pass dispatch and still
 fail later checks on the account, billing, model or sandbox. A match of

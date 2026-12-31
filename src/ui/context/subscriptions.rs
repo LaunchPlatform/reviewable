@@ -620,6 +620,7 @@ impl Setup {
 pub(in crate::ui) struct Subscriptions {
     codex: Setup,
     grok: Setup,
+    logged_models: Option<crate::diagnostics::codex::Models>,
 }
 
 impl Subscriptions {
@@ -664,7 +665,19 @@ impl Subscriptions {
                 changed = true;
             }
         }
-        changed && self.sync_models(registry)
+        let dirty = changed && self.sync_models(registry);
+        if crate::diagnostics::codex::enabled() {
+            let current = crate::diagnostics::codex::Models {
+                signed_in: self.codex.account.is_some(),
+                saved: registry.cli[0].selected.len(),
+                active: self.codex.registered.len(),
+            };
+            if self.logged_models != Some(current) {
+                self.logged_models = Some(current);
+                current.record();
+            }
+        }
+        dirty
     }
 
     pub(super) fn leave(&mut self) {

@@ -1,6 +1,37 @@
-//! Opt-in stderr diagnostics. Only literals and schema members can reach output.
+//! Opt-in dispatch diagnostics. Only literals and schema members can reach output.
 use serde_json::Value;
 use std::{io::Write, sync::OnceLock, time::Instant};
+
+static SINK: OnceLock<fn(String)> = OnceLock::new();
+static STDERR: OnceLock<bool> = OnceLock::new();
+
+/// Install the process-wide consumer of sanitized Codex events before launching clients.
+/// The callback runs on protocol workers and must return without blocking.
+/// Returns false if another consumer was already installed.
+#[must_use]
+pub fn set_trace_sink(sink: fn(String)) -> bool {
+    SINK.set(sink).is_ok()
+}
+
+fn stderr_enabled() -> bool {
+    *STDERR
+        .get_or_init(|| std::env::var_os("REVIEWABLE_CODEX_TRACE").as_deref() == Some("1".as_ref()))
+}
+
+fn emit(line: String) {
+    if stderr_enabled() {
+        let _ = writeln!(std::io::stderr(), "{line}");
+    }
+    if let Some(sink) = SINK.get() {
+        sink(line);
+    }
+}
+
+pub(crate) fn event(label: &'static str) {
+    if let Some(start) = Trace::new().0 {
+        emit(format!("codex +{}ms {label}", start.elapsed().as_millis()));
+    }
+}
 
 pub(super) struct Trace(Option<Instant>);
 
@@ -19,31 +50,26 @@ fn matches_id(actual: Option<&Value>, expected: Option<&str>) -> Option<bool> {
 pub(crate) fn deny_request(value: &Value) {
     if let Some(start) = Trace::new().0 {
         let method = known(value["method"].as_str().unwrap_or_default());
-        let _ = writeln!(
-            std::io::stderr(),
+        emit(format!(
             "codex +{}ms in request {method} reject",
             start.elapsed().as_millis()
-        );
+        ));
     }
 }
 
 pub(crate) fn send_denial() {
     if let Some(start) = Trace::new().0 {
-        let _ = writeln!(
-            std::io::stderr(),
+        emit(format!(
             "codex +{}ms out response code=-32601",
             start.elapsed().as_millis()
-        );
+        ));
     }
 }
 
 impl Trace {
     pub(super) fn new() -> Self {
         static START: OnceLock<Instant> = OnceLock::new();
-        Self(
-            (std::env::var_os("REVIEWABLE_CODEX_TRACE").as_deref() == Some("1".as_ref()))
-                .then(|| *START.get_or_init(Instant::now)),
-        )
+        Self((SINK.get().is_some() || stderr_enabled()).then(|| *START.get_or_init(Instant::now)))
     }
 
     pub(super) fn send(&self, method: &'static str) {
@@ -53,11 +79,10 @@ impl Trace {
             } else {
                 "request"
             };
-            let _ = writeln!(
-                std::io::stderr(),
+            emit(format!(
                 "codex +{}ms out {kind} {method}",
                 start.elapsed().as_millis()
-            );
+            ));
         }
     }
 
@@ -110,7 +135,7 @@ impl Dispatch {
 impl Drop for Dispatch {
     fn drop(&mut self) {
         if let Some(line) = &self.line {
-            let _ = writeln!(std::io::stderr(), "{line} {}", self.decision);
+            emit(format!("{line} {}", self.decision));
         }
     }
 }
