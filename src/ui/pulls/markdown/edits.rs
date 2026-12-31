@@ -86,19 +86,7 @@ impl Revision {
                     Some(cache),
                     &mut super::Clicked::default(),
                 );
-                let index = *changes.get(focus?)?;
-                // The table has zero inter-row spacing and no image cells.
-                let mut top = origin;
-                for (i, size) in cache.rows.iter().enumerate() {
-                    let super::layout::Measurement::Fixed(extent) = size else {
-                        return None;
-                    };
-                    if i == index {
-                        return Some(egui::Rect::from_min_size(top, *extent));
-                    }
-                    top.y += extent.y;
-                }
-                None
+                layout.table_target(index, origin, *changes.get(focus?)?)
             }
         }
     }

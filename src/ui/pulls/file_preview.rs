@@ -625,6 +625,8 @@ impl Preview {
         if doc.comparison.is_some()
             && let Some(version) = self.version.picker(ui)
         {
+            // "Allow once" only covers the hosts listed for the visible revision.
+            self.images.end_visit();
             self.version = version;
             // The same row can contain two blocks, one block or no blocks.
             self.comparison_layout = diff::Measurements::default();
@@ -790,37 +792,11 @@ fn warning(
 mod tests {
     use super::*;
 
-    #[test]
-    fn switching_versions_preserves_original_table_cells_and_linked_source() {
-        let old = "Intro\n\n| Color |\n| --- |\n| Red |\n\n```\nlet value = 1;\n```";
-        let new = old.replace("Red", "Blue").replace("1;", "2;");
-        let patch = crate::git::full_file_diff(Some(old), Some(&new)).unwrap();
-        let mut parsed = crate::diff::parse_unified(&patch);
-        let blob = |text: &str| {
-            Some(crate::highlight::Blob::new(
-                "guide.md",
-                text.into(),
-                crate::git::review::Retention::Session,
-            ))
-        };
-        parsed.sources = Some(crate::diff::RevisionText {
-            old: blob(old),
-            new: blob(&new),
-        });
-        let center = Center::diff("guide.md".into(), parsed, super::super::DiffOrigin::GitHub);
-        let mut preview = Preview {
-            ready: parse(
-                &center,
-                Project::GitHub("org/project".into()),
-                "a".into(),
-                "b".into(),
-                None,
-                &AtomicBool::new(false),
-            ),
-            ..Preview::default()
-        };
+    fn preview_controls(
+        mut preview: Preview,
+    ) -> impl FnMut(Layout, &str) -> Vec<(String, egui::Pos2)> {
         let ctx = egui::Context::default();
-        let mut paint = |layout, events| {
+        let mut paint = move |layout, events| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -845,32 +821,89 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        for layout in [Layout::Unified, Layout::Linked] {
+        move |layout, choice| {
             let mut labels = paint(layout, vec![]);
+            let pos = labels
+                .iter()
+                .find(|(text, _)| text == choice)
+                .expect("version choice")
+                .1;
+            for pressed in [true, false] {
+                labels = paint(
+                    layout,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            labels
+        }
+    }
+
+    #[test]
+    fn temporary_consent_does_not_allow_unlisted_hosts_on_the_other_side() {
+        let mut doc = Prepared::from(Markdown::parse("![new](https://new.example.org/new.png)"));
+        let old = Markdown::parse("![old](https://old.example.org/old.png)");
+        doc.sources.extend(old.sources.iter().cloned());
+        doc.comparison = Some((old, vec![]));
+        let mut click = preview_controls(Preview {
+            ready: Some(doc),
+            ..Preview::default()
+        });
+        let after = click(Layout::Unified, "After");
+        assert!(after.iter().any(|(s, _)| s.contains("new.example.org")));
+        assert!(!after.iter().any(|(s, _)| s.contains("old.example.org")));
+        click(Layout::Unified, "Allow once");
+        let before = click(Layout::Unified, "Before");
+        assert!(
+            before.iter().any(|(s, _)| s.contains("old.example.org")),
+            "missing warning for old host"
+        );
+    }
+
+    #[test]
+    fn switching_versions_preserves_original_table_cells_and_linked_source() {
+        let old = "Intro\n\n| Color |\n| --- |\n| Red |\n\n```\nlet value = 1;\n```";
+        let new = old.replace("Red", "Blue").replace("1;", "2;");
+        let patch = crate::git::full_file_diff(Some(old), Some(&new)).unwrap();
+        let mut parsed = crate::diff::parse_unified(&patch);
+        let blob = |text: &str| {
+            Some(crate::highlight::Blob::new(
+                "guide.md",
+                text.into(),
+                crate::git::review::Retention::Session,
+            ))
+        };
+        parsed.sources = Some(crate::diff::RevisionText {
+            old: blob(old),
+            new: blob(&new),
+        });
+        let center = Center::diff("guide.md".into(), parsed, super::super::DiffOrigin::GitHub);
+        let preview = Preview {
+            ready: parse(
+                &center,
+                Project::GitHub("org/project".into()),
+                "a".into(),
+                "b".into(),
+                None,
+                &AtomicBool::new(false),
+            ),
+            ..Preview::default()
+        };
+        let mut click = preview_controls(preview);
+        for layout in [Layout::Unified, Layout::Linked] {
             for (choice, visible, hidden) in [
                 ("Before", "Red", "Blue"),
                 ("After", "Blue", "Red"),
                 ("Diff", "Red Blue", ""),
             ] {
-                let pos = labels
-                    .iter()
-                    .find(|(text, _)| text == choice)
-                    .expect("version choice")
-                    .1;
-                for pressed in [true, false] {
-                    labels = paint(
-                        layout,
-                        vec![
-                            egui::Event::PointerMoved(pos),
-                            egui::Event::PointerButton {
-                                pos,
-                                button: egui::PointerButton::Primary,
-                                pressed,
-                                modifiers: egui::Modifiers::NONE,
-                            },
-                        ],
-                    );
-                }
+                let labels = click(layout, choice);
                 let rendered: Vec<_> = labels
                     .iter()
                     .filter(|(_, pos)| layout == Layout::Unified || pos.x > 700.)

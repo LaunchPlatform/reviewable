@@ -16,6 +16,7 @@ use std::{
 #[derive(Default)]
 pub(super) struct Row {
     revision: Option<Box<edits::Revision>>,
+    table_rows: Vec<(Option<usize>, Option<usize>)>,
     before: Range<usize>,
     after: Range<usize>,
     hunks: Range<usize>,
@@ -202,7 +203,10 @@ pub(super) fn align(
                         )
                     });
                     row.revision =
-                        edits::Revision::merge(old_block, new_block, targets).map(Box::new);
+                        edits::Revision::merge(old_block, new_block, targets.clone()).map(Box::new);
+                    if matches!(row.revision.as_deref(), Some(edits::Revision::Table(..))) {
+                        row.table_rows = targets.collect();
+                    }
                     if row.revision.is_some() {
                         continue;
                     }
@@ -512,10 +516,19 @@ impl View<'_> {
                 ),
                 _ => (self.after, row.after.clone(), &mut self.measurements.after),
             };
-            if !blocks.is_empty() {
-                doc.show_blocks(ui, self.images, self.selection, cache, blocks);
+            if blocks.is_empty() {
+                return None;
             }
-            return None;
+            let origin = ui.next_widget_position();
+            let index = blocks.start;
+            doc.show_blocks(ui, self.images, self.selection, cache, blocks);
+            let &(old, new) = row.table_rows.get(active? - row.hunks.start)?;
+            let target = if self.version == Version::Before {
+                old
+            } else {
+                new
+            };
+            return cache.table_target(index, origin, target?);
         }
         if let Some(revision) = &row.revision {
             let mut target = None;
@@ -1230,6 +1243,12 @@ mod tests {
 
     #[test]
     fn linked_table_keeps_the_edit_beside_its_source() {
+        for version in [Version::Diff, Version::Before, Version::After] {
+            check_linked_table(version);
+        }
+    }
+
+    fn check_linked_table(version: Version) {
         let old = format!(
             "| Name | Count |\n| --- | --- |\n{}| Last | 100 |",
             "| Same | 1 |\n".repeat(90)
@@ -1239,6 +1258,7 @@ mod tests {
         doc.comparison = Some((Markdown::parse(&old), compare(&old, &new)));
         let mut preview = Preview {
             ready: Some(doc),
+            version,
             ..Preview::default()
         };
         let ctx = egui::Context::default();
