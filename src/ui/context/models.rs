@@ -1,4 +1,5 @@
 //! Saved model IDs never depend on picker order. A credential belongs to one API root.
+pub(super) mod vendors;
 use super::{Context, MODELS, Worker};
 use crate::ui::kit;
 use egui::Ui;
@@ -15,8 +16,14 @@ use reviewable_ai::{
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(in crate::ui) struct Registry {
     pub(super) items: Vec<Target>,
+    #[serde(default)]
+    pub(super) cli: [super::subscriptions::Preferences; 2],
     #[serde(skip)]
     pub(super) connected: Vec<Target>,
+    #[serde(skip)]
+    ephemeral: usize,
+    #[serde(skip)]
+    pub(in crate::ui) efforts: HashMap<usize, Vec<String>>,
     pub(super) default: usize,
     next: usize,
 }
@@ -63,28 +70,34 @@ impl Registry {
         self.connected.iter().any(|target| target.id == id)
     }
 
-    pub(super) fn connect(&mut self, name: &str, model: &str) -> usize {
-        self.next = self.next.max(MODELS.len()) + 1;
+    pub(in crate::ui) fn connect(&mut self, provider: &str, model: &str) -> usize {
+        // Window-local CLI registrations must not advance the saved API allocator.
+        let id = usize::MAX - self.ephemeral;
+        self.ephemeral += 1;
+        self.register(id, provider, model);
+        id
+    }
+    pub(super) fn register(&mut self, id: usize, provider: &str, model: &str) {
         self.connected.push(Target {
-            id: self.next,
-            name: format!("{name} · {model}"),
+            id,
+            name: super::subscriptions::short_name(model),
             model: model.into(),
-            root: "CLI subscription".into(),
+            root: provider.into(),
             stream: true,
             context_tokens: Some(32768),
             ..Target::default()
         });
-        self.next
     }
     pub(super) fn picker_label(&self, target: &Target) -> String {
         if !self
             .items
             .iter()
+            .chain(&self.connected)
             .any(|other| other.id != target.id && other.available() && other.name == target.name)
         {
             return target.name.clone();
         }
-        if self.items.iter().any(|other| {
+        if self.items.iter().chain(&self.connected).any(|other| {
             other.id != target.id
                 && other.available()
                 && other.name == target.name
@@ -168,8 +181,41 @@ struct Editor {
     temporary: bool,
     authorized: bool,
 }
+#[derive(Default, Clone, Copy, Debug, Hash)]
+enum View {
+    #[default]
+    Saved,
+    Providers,
+    CliModels(usize),
+    Guide(usize),
+}
+
+fn row(
+    ui: &mut Ui,
+    provider: &'static str,
+    name: &str,
+    detail: &str,
+    extra: impl FnOnce(&mut Ui),
+) -> (bool, bool) {
+    ui.add_space(6.);
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        vendors::mark(ui, provider);
+        ui.strong(name);
+        ui.weak(detail);
+    });
+    ui.horizontal_wrapped(|ui| {
+        let edit = action(ui, "pencil-simple", "Edit");
+        let remove = action(ui, "trash", "Remove");
+        extra(ui);
+        (edit, remove)
+    })
+    .inner
+}
+
 #[derive(Default)]
 pub(in crate::ui) struct Settings {
+    view: View,
     pub(super) subscriptions: super::subscriptions::Subscriptions,
     preview: bool,
     editor: Option<Editor>,
@@ -192,6 +238,7 @@ impl Settings {
     }
     pub(super) fn leave(&mut self) {
         self.subscriptions.leave();
+        self.view = View::Saved;
         self.sign_in = None;
         self.discovery = None;
         if self.job.is_none() {
@@ -199,7 +246,7 @@ impl Settings {
         }
     }
     pub(super) fn poll(&mut self, registry: &mut Registry) -> bool {
-        self.subscriptions.poll();
+        let updated = self.subscriptions.poll(registry);
         if let Some(result) = Worker::poll(&mut self.sign_in)
             && let Some(editor) = &mut self.editor
             && editor.draft.root == openrouter::ROOT
@@ -225,7 +272,7 @@ impl Settings {
             }
         }
         let Some(outcome) = Worker::poll(&mut self.job) else {
-            return false;
+            return updated;
         };
         match outcome.unwrap_or(Err("Target worker stopped.")) {
             Ok(model) => {
@@ -239,18 +286,20 @@ impl Settings {
                     registry.insert(model, editor.original);
                     self.prune(registry);
                 }
+                self.view = View::Saved;
                 self.notice = "Model saved. Select it in Ask AI.".into();
                 true
             }
             Err(reason) => {
                 self.notice = reason.into();
-                false
+                updated
             }
         }
     }
     fn discover(&mut self, ctx: &Context) {
         let Some(editor) = &self.editor else { return };
         if self.preview {
+            self.choices = vec!["example-fast".into(), "example-large".into()];
             return;
         }
         let target = editor.draft.clone();
@@ -310,9 +359,36 @@ impl Settings {
     }
 }
 
+pub(super) fn action(ui: &mut Ui, icon: &str, label: &str) -> bool {
+    let text = kit::action_label(ui, icon, label, egui::Color32::PLACEHOLDER);
+    ui.add(kit::button(text)).accessible_name(label).clicked()
+}
+
+pub(in crate::ui) fn permissions(ui: &mut Ui, access: &mut provider::Access) -> bool {
+    use provider::Permission;
+    let old = *access;
+    ui.collapsing("Tool permissions", |ui| {
+        for (label, icon, setting) in [
+            ("Review files and diff", "files", &mut access.files),
+            ("Public web", "globe", &mut access.web),
+        ] {
+            ui.push_id(label, |ui| ui.horizontal_wrapped(|ui| {
+                kit::icon(ui, icon, 16.);
+                ui.label(label);
+                for (value, title) in [(Permission::Off, "Off"), (Permission::Ask, "Ask each time"), (Permission::Allow, "Allow")] {
+                    ui.selectable_value(setting, value, title);
+                }
+            }));
+        }
+        ui.weak("Tools share results with the model. Web requests send the URL to the site. Allow skips approval, including for URLs that contain private data.");
+    });
+    old != *access
+}
+
 fn http_fields(ui: &mut Ui, e: &mut Editor) {
-    ui.label("Chat Completions API root");
+    ui.label("API endpoint · Chat Completions");
     if ui.text_edit_singleline(&mut e.draft.root).changed() {
+        e.draft.access = provider::Access::default();
         e.draft.credential = None;
         e.key.clear();
     }
@@ -342,32 +418,13 @@ fn request_settings(ui: &mut Ui, e: &mut Editor) {
         "Stream raw requests and ? explanations",
     );
 }
-fn form(ui: &mut Ui, e: &mut Editor) -> bool {
-    ui.heading(if e.original.is_some() {
-        "Edit model"
-    } else {
-        "Add model"
-    });
+fn form(ui: &mut Ui, e: &mut Editor) {
     ui.horizontal_wrapped(|ui| {
-        for Preset(name, root, model, _) in presets() {
-            if ui.add(kit::button(*name)).clicked() {
-                e.draft = Target {
-                    name: (*name).into(),
-                    root: (*root).into(),
-                    profile: "default".into(),
-                    region: "us-east-1".into(),
-                    protocol: if *name == "Bedrock" {
-                        Protocol::Bedrock
-                    } else {
-                        Protocol::Compatible
-                    },
-                    model: (*model).into(),
-                    ..Target::default()
-                };
-                e.key.clear();
-            }
-        }
+        let provider = vendors::provider(&e.draft);
+        vendors::mark(ui, provider);
+        ui.heading(provider);
     });
+    ui.add_space(6.);
     ui.label("Display name");
     ui.text_edit_singleline(&mut e.draft.name);
     if e.draft.protocol == Protocol::Bedrock {
@@ -386,10 +443,10 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
     } else {
         http_fields(ui, e);
     }
-    request_settings(ui, e);
-    ui.label("Provider model ID");
-    ui.text_edit_singleline(&mut e.draft.model);
+}
+fn options(ui: &mut Ui, e: &mut Editor) {
     ui.collapsing("Generation options", |ui| {
+        request_settings(ui, e);
         if ui.checkbox(&mut e.draft.context_tokens.is_some(),"Set context window in tokens")
             .on_hover_text("Use the server's active context size, including output. Automatic uses local Ollama's loaded window or an 8,192-token estimate.")
             .changed(){
@@ -425,7 +482,6 @@ fn form(ui: &mut Ui, e: &mut Editor) -> bool {
             ui.add(egui::Slider::new(value, 0.0..=1.0));
         }
     });
-    ui.add(kit::button("Save model")).clicked()
 }
 
 impl Settings {
@@ -450,17 +506,36 @@ impl Settings {
     pub(in crate::ui) fn example(ui: &mut Ui, registry: &mut Registry, settings: &mut Self) {
         if !settings.preview {
             *registry = Registry::example().0;
+            if matches!(settings.view, View::CliModels(_)) {
+                registry.cli[0].catalog = vec!["example-fast".into(), "example-large".into()];
+                registry.cli[0].selected.push("example-large".into());
+            }
             settings.subscriptions.use_fixtures();
             settings.preview = true;
         }
         settings.show(ui, registry, None);
     }
-    fn edit(&mut self, ui: &mut Ui) {
+    #[cfg(feature = "storybook")]
+    pub(in crate::ui) fn saved_cli_example() -> Self {
+        Self {
+            view: View::CliModels(0),
+            ..Default::default()
+        }
+    }
+    #[cfg(feature = "storybook")]
+    pub(in crate::ui) fn chooser_example() -> Self {
+        Self {
+            view: View::Providers,
+            ..Self::default()
+        }
+    }
+
+    fn edit(&mut self, ui: &mut Ui, r: &mut Registry) {
         if let Some(editor) = &mut self.editor {
-            ui.set_max_width(ui.available_width().min(580.));
-            ui.spacing_mut().text_edit_width = ui.available_width().min(480.);
+            ui.set_max_width(ui.available_width().min(680.));
+            ui.spacing_mut().text_edit_width = ui.available_width().min(560.);
             let old = editor.draft.root.clone();
-            let save = form(ui, editor);
+            form(ui, editor);
             if old != editor.draft.root {
                 if editor.authorized {
                     self.notice = "Unsaved key discarded. Revoke it at OpenRouter.".into();
@@ -469,27 +544,48 @@ impl Settings {
                 }
                 self.choices.clear();
             }
-            if !self.choices.is_empty() {
-                egui::ComboBox::from_id_salt("discovered")
-                    .selected_text("Available models")
-                    .show_ui(ui, |ui| {
-                        for id in &self.choices {
-                            ui.selectable_value(&mut editor.draft.model, id.clone(), id);
-                        }
-                    });
-            }
             let can_connect = editor.draft.root == openrouter::ROOT
                 && editor.draft.protocol == Protocol::Compatible
                 && !editor.authorized
                 && !self.preview;
-            if can_connect
-                && ui
-                    .add(kit::button("Connect with OpenRouter ↗"))
-                    .on_hover_text(
-                        "Authorize a new API key. Usage is billed to your OpenRouter credits.",
+            let connect = can_connect && action(ui, "arrow-square-out", "Connect with OpenRouter");
+            ui.add_space(8.);
+            ui.horizontal_wrapped(|ui| {
+                kit::icon(ui, "cube", 16.);
+                ui.strong("Model");
+            });
+            ui.add(
+                egui::TextEdit::singleline(&mut editor.draft.model).hint_text("Provider model ID"),
+            );
+            let discover = ui
+                .horizontal_wrapped(|ui| {
+                    let lookup = editor.draft.protocol != Protocol::Bedrock
+                        && action(ui, "plugs-connected", "Test and list models");
+                    if !self.choices.is_empty() {
+                        egui::ComboBox::from_id_salt("discovered")
+                            .selected_text("Choose model")
+                            .show_ui(ui, |ui| {
+                                for id in &self.choices {
+                                    ui.selectable_value(&mut editor.draft.model, id.clone(), id);
+                                }
+                            });
+                    }
+                    lookup
+                })
+                .inner;
+            permissions(ui, &mut editor.draft.access);
+            options(ui, editor);
+            ui.add_space(6.);
+            ui.separator();
+            let (save, cancel) = ui
+                .horizontal_wrapped(|ui| {
+                    (
+                        kit::primary(ui, "check", "Save model", kit::Readiness::Ready),
+                        ui.add(kit::button("Cancel")).clicked(),
                     )
-                    .clicked()
-            {
+                })
+                .inner;
+            if connect {
                 self.notice.clear();
                 match Worker::start("openrouter-login", ui.ctx().clone(), openrouter::connect) {
                     Ok(job) => self.sign_in = Some(job),
@@ -499,17 +595,14 @@ impl Settings {
                 if !self.durable {
                     editor.temporary = true;
                 }
+                if self.preview {
+                    r.insert(editor.draft.clone(), editor.original);
+                    self.view = View::Saved;
+                }
                 self.save(ui.ctx());
-            } else if editor.draft.protocol != Protocol::Bedrock
-                && ui
-                    .add(kit::button("Test connection and list models"))
-                    .on_hover_text(
-                        "Send only credentials to GET /models. Inference permissions may differ.",
-                    )
-                    .clicked()
-            {
+            } else if discover {
                 self.discover(ui.ctx());
-            } else if ui.add(kit::button("Cancel")).clicked() {
+            } else if cancel {
                 self.abandon();
             }
         }
@@ -528,75 +621,109 @@ impl Settings {
             ui.label(&self.notice);
         }
     }
-    fn show(
-        &mut self,
-        ui: &mut Ui,
-        r: &mut Registry,
-        repository: Option<&std::path::Path>,
-    ) -> bool {
+    fn saved(&mut self, ui: &mut Ui, r: &mut Registry) -> bool {
+        use super::subscriptions::{CLI, short_name};
+
+        if kit::primary(ui, "plus", "Add model", kit::Readiness::Ready) {
+            self.view = View::Providers;
+            self.notice.clear();
+        }
+        ui.weak("Models are shared across all your projects.");
+        ui.add_space(6.);
         let mut dirty = false;
-        crate::ui::kit::internal_page(ui, crate::shell::InternalPage::Ai, |ui| {
-            ui.label("Send shares your question and attached code with the selected model. Prior chat stays local. A loopback server can forward requests to other providers. Hosted APIs may charge for usage.");
-            ui.add_space(12.);
-            self.notices(ui);
-            if self.job.is_some() {
-                ui.label("Saving…");
-                return;
-            }
-            if !self.durable && !self.preview {
-                ui.label("History unavailable. Changes and credentials are session only.");
-            }
-            if self.sign_in.is_some() {
-                ui.label("Finish signing in with OpenRouter in your browser.");
-                if ui.add(kit::button("Cancel sign-in")).clicked() {
-                    self.sign_in = None;
-                }
-                return;
-            }
-            if self.discovery.is_some() {
-                if ui.add(kit::button("Cancel model lookup")).clicked() {
-                    self.discovery = None;
-                }
-                return;
-            }
-            if self.editor.is_some() {
-                self.edit(ui);
-                return;
-            }
-            self.choices.clear();
-            dirty |= self.subscriptions.show(ui, repository, r);
-            if ui.add(kit::button("Add model")).clicked() {
-                self.editor = Some(Editor::default());
-                self.notice.clear();
-            }
+        if !r.items.is_empty() {
             dirty |= ui
-                .radio_value(&mut r.default, 0, "Default to offline simulation")
+                .radio_value(&mut r.default, 0, "Choose a model in each new chat")
                 .changed();
-            for i in 0..r.items.len() {
-                let m = r.items[i].clone();
-                ui.separator();
-                ui.strong(&m.name);
-                ui.label(m.description());
-                ui.horizontal_wrapped(|ui| {
-                    if m.available() {
-                        dirty |= ui.radio_value(&mut r.default, m.id, "Default").changed();
+        }
+        for (index, provider) in CLI.into_iter().enumerate() {
+            let prefs = &r.cli[index];
+            let signed_in = self.subscriptions.signed_in(index);
+            if prefs.selected.is_empty() && prefs.catalog.is_empty() && !signed_in {
+                continue;
+            }
+            let active = r.connected.iter().filter(|m| m.root == provider).count();
+            let status = if !signed_in {
+                "Sign in to use"
+            } else if prefs.selected.is_empty() {
+                "Connected · No models selected"
+            } else if active == 0 {
+                "Unavailable for this account"
+            } else if active < prefs.selected.len() {
+                "Connected · Some models unavailable"
+            } else {
+                "Connected"
+            };
+            let names = prefs
+                .selected
+                .iter()
+                .map(|id| {
+                    prefs
+                        .aliases
+                        .get(id)
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .map_or_else(|| short_name(id), str::to_owned)
+                })
+                .collect::<Vec<_>>();
+            ui.add_space(6.);
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                vendors::mark(ui, provider);
+                ui.strong(provider);
+                ui.weak(status);
+            });
+            if !names.is_empty() {
+                ui.add(egui::Label::new(names.join(" · ")).truncate())
+                    .on_hover_text(names.join("\n"));
+            }
+            ui.horizontal_wrapped(|ui| {
+                if action(ui, "pencil-simple", "Edit") {
+                    self.notice.clear();
+                    self.view = View::CliModels(index);
+                }
+                if signed_in {
+                    if action(ui, "sign-out", "Disconnect") {
+                        self.subscriptions.disconnect(r, index);
+                        dirty = true;
                     }
-                    if ui.add(kit::button("Edit")).clicked() {
+                } else if action(ui, "trash", "Remove") {
+                    r.cli[index] = super::subscriptions::Preferences::default();
+                    self.notice.clear();
+                    dirty = true;
+                }
+            });
+        }
+        for i in 0..r.items.len() {
+            let m = r.items[i].clone();
+            let detail = if m.protocol == Protocol::Bedrock {
+                m.description()
+            } else {
+                format!("{} · {}", m.model, m.root)
+            };
+            let (edit, remove) = row(ui, vendors::provider(&m), &m.name, &detail, |ui| {
+                if m.available() {
+                    dirty |= ui.radio_value(&mut r.default, m.id, "Default").changed();
+                } else {
+                    ui.weak(if m.disabled {
+                        "Disabled"
+                    } else {
+                        "Unavailable"
+                    });
+                }
+                ui.menu_button("More", |ui| {
+                    if action(ui, "copy", "Duplicate") {
                         self.editor = Some(Editor {
                             draft: m.clone(),
-                            original: Some(m.id),
                             ..Editor::default()
                         });
+                        self.notice.clear();
+                        ui.close();
                     }
-                    if ui.add(kit::button("Duplicate")).clicked() {
-                        self.editor = Some(Editor {
-                            draft: m.clone(),
-                            ..Editor::default()
-                        });
-                    }
-                    if i > 0 && ui.add(kit::button("Move up")).clicked() {
+                    if i > 0 && action(ui, "arrow-up", "Move up") {
                         r.items.swap(i - 1, i);
                         dirty = true;
+                        ui.close();
                     }
                     if ui
                         .add(kit::button(if m.disabled { "Enable" } else { "Disable" }))
@@ -607,30 +734,133 @@ impl Settings {
                             r.default = 0;
                         }
                         dirty = true;
-                    }
-                    if ui.add(kit::button("Remove")).clicked() {
-                        r.items.remove(i);
-                        if r.default == m.id {
-                            r.default = 0;
-                        }
-                        self.prune(r);
-                        self.notice = "Removed locally. Revoke unused keys at the provider.".into();
-                        dirty = true;
+                        ui.close();
                     }
                 });
-                if dirty {
-                    break;
-                }
+            });
+            if edit {
+                self.notice.clear();
+                self.editor = Some(Editor {
+                    draft: m.clone(),
+                    original: Some(m.id),
+                    ..Editor::default()
+                });
             }
+            if remove {
+                r.items.remove(i);
+                if r.default == m.id {
+                    r.default = 0;
+                }
+                self.prune(r);
+                self.notice = "Removed locally. Revoke unused keys at the provider.".into();
+                return true;
+            }
+        }
+        dirty
+    }
+
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        r: &mut Registry,
+        repository: Option<&std::path::Path>,
+    ) -> bool {
+        let mut dirty = false;
+        // Each step owns its scroll offset and keyboard focus.
+        ui.push_id((self.view, self.editor.is_some()), |ui| {
+            kit::internal_page(ui, crate::shell::InternalPage::Ai, |ui| {
+                self.content(ui, r, repository, &mut dirty);
+            });
         });
         dirty
+    }
+
+    fn content(
+        &mut self,
+        ui: &mut Ui,
+        r: &mut Registry,
+        repository: Option<&std::path::Path>,
+        dirty: &mut bool,
+    ) {
+        ui.spacing_mut().item_spacing = egui::vec2(6., 5.);
+        ui.spacing_mut().interact_size.y = 25.;
+        ui.spacing_mut().button_padding = egui::vec2(8., 4.);
+        if self.editor.is_some() || matches!(self.view, View::Guide(_)) {
+            ui.weak("Send shares your question and attached code. Prior chat stays local. Provider charges may apply.");
+            ui.add_space(6.);
+        }
+        self.notices(ui);
+        if self.job.is_some() {
+            ui.label("Saving…");
+            return;
+        }
+        if !self.durable && !self.preview {
+            ui.label("User settings unavailable. Changes and credentials are session only.");
+        }
+        if self.sign_in.is_some() {
+            ui.label("Finish signing in with OpenRouter in your browser.");
+            if ui.add(kit::button("Cancel sign-in")).clicked() {
+                self.sign_in = None;
+            }
+            return;
+        }
+        if self.discovery.is_some() {
+            if ui.add(kit::button("Cancel model lookup")).clicked() {
+                self.discovery = None;
+            }
+            return;
+        }
+        ui.set_max_width(ui.available_width().min(760.));
+        if self.editor.is_some() {
+            self.edit(ui, r);
+            return;
+        }
+        self.choices.clear();
+        match self.view {
+            View::Saved => *dirty = self.saved(ui, r),
+            View::Providers => {
+                if action(ui, "arrow-left", "All models") {
+                    self.view = View::Saved;
+                    return;
+                }
+                ui.add_space(8.);
+                match vendors::choose(ui) {
+                    Some(vendors::Vendor::Api(p)) => self.editor = Some(Editor::from_preset(p)),
+                    Some(vendors::Vendor::Guided(index)) => self.view = View::Guide(index),
+                    None => {}
+                }
+            }
+            View::CliModels(index) | View::Guide(index) => {
+                if action(ui, "arrow-left", "All models") {
+                    self.subscriptions.leave();
+                    self.view = View::Saved;
+                    return;
+                }
+                ui.add_space(8.);
+                if matches!(self.view, View::CliModels(_)) && !self.subscriptions.signed_in(index) {
+                    let provider = super::subscriptions::CLI[index];
+                    ui.horizontal(|ui| {
+                        vendors::mark(ui, provider);
+                        ui.strong(provider);
+                    });
+                    ui.weak("Changes save automatically. Connect to refresh the list or use these models.");
+                    *dirty = r.cli[index].edit_saved(ui);
+                    if action(ui, "plugs-connected", "Connect") {
+                        self.view = View::Guide(index);
+                    }
+                    return;
+                }
+                ui.weak("Sign-in lasts for this window. Model choices are saved automatically.");
+                *dirty = self.subscriptions.show(ui, repository, r, index);
+            }
+        }
     }
 }
 pub(in crate::ui) fn page(ui: &mut Ui, repository: Option<&std::path::Path>) {
     super::with(&ui.ctx().clone(), |s| {
         s.settings.durable = s.store.is_some();
         if s.store.as_ref().is_some_and(super::history::Store::failed) {
-            ui.label("History write failed. Changes have not been saved.");
+            ui.label("Changes could not be saved. If another window edited model settings, reopen this window.");
         }
         s.dirty |= s.settings.show(ui, &mut s.book.models, repository);
     });
@@ -639,6 +869,139 @@ pub(in crate::ui) fn page(ui: &mut Ui, repository: Option<&std::path::Path>) {
 #[cfg(test)]
 mod tests {
     use super::{Registry, Target};
+
+    fn settings_clicks(registry: &mut Registry) -> impl FnMut(&str, &[&str], &[&str]) {
+        use egui::{Event, Pos2, RawInput, Rect, vec2};
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut settings = super::Settings {
+            durable: true,
+            ..Default::default()
+        };
+        let mut frame = move |events| {
+            let mut out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(750., 900.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    settings.show(ui, registry, None);
+                },
+            );
+            out.textures_delta.clear();
+            out.shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => {
+                        Some((t.galley.text().to_owned(), t.pos + t.galley.size() / 2.))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        move |button: &str, expected: &[&str], hidden: &[&str]| {
+            frame(vec![]);
+            let labels = frame(vec![]);
+            let shown = |name: &str| labels.iter().any(|(t, _)| t.ends_with(name));
+            for label in expected {
+                assert!(shown(label), "missing {label} in {labels:?}");
+            }
+            for label in hidden {
+                assert!(!shown(label), "unexpected {label} in {labels:?}");
+            }
+            let pos = labels.iter().find(|(s, _)| s.ends_with(button)).unwrap().1;
+            frame(vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(vec![Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+        }
+    }
+
+    #[test]
+    fn editing_saved_cli_models_skips_setup_after_restart() {
+        let mut registry = Registry::default();
+        registry.cli[0].selected.push("gpt-6.3-astra".into());
+        let mut click = settings_clicks(&mut registry);
+        click("Edit", &["Codex CLI"], &[]);
+        click(
+            "All models",
+            &["In Ask AI", "Display name", "gpt-6.3-astra"],
+            &["Find CLI"],
+        );
+    }
+
+    #[test]
+    fn signed_out_transfers_survive_reopening_without_enabling_sends() {
+        let mut registry = Registry::default();
+        registry.cli[1].selected.push("grok-fast".into());
+        let arrow = |name| crate::ui::kit::phosphor_icon(name).unwrap().0.to_string();
+        {
+            let mut click = settings_clicks(&mut registry);
+            click("Edit", &["Grok Build"], &[]);
+            click(&arrow("arrow-left"), &["grok-fast"], &[]);
+            click("All models", &["grok-fast"], &["Display name"]);
+        }
+        assert_eq!(registry.cli[1].selected, Vec::<String>::new());
+        let mut saved: Registry =
+            serde_json::from_slice(&serde_json::to_vec(&registry).unwrap()).unwrap();
+        {
+            let mut click = settings_clicks(&mut saved);
+            click("Edit", &["Grok Build"], &[]);
+            click(&arrow("arrow-right"), &["grok-fast"], &["Find CLI"]);
+            click("Connect", &["Display name"], &[]);
+            click("All models", &["Find CLI"], &["Display name"]);
+        }
+        assert_eq!(saved.cli[1].selected, ["grok-fast"]);
+        assert!(saved.connected.is_empty());
+    }
+
+    #[test]
+    fn model_setup_only_shows_the_selected_provider() {
+        let mut registry = Registry::example().0;
+        {
+            let mut click = settings_clicks(&mut registry);
+            click(
+                "Add model",
+                &["Local", "Edit", "Remove"],
+                &[
+                    "CLI providers",
+                    "API providers",
+                    "Find codex",
+                    "Display name",
+                ],
+            );
+            click(
+                "OpenAI",
+                &["Choose a provider", "Grok Build", "Ollama"],
+                &["Find codex", "Display name", "Remove"],
+            );
+            click(
+                "Cancel",
+                &["Display name", "gpt-4.1-mini", "Save model"],
+                &["Find codex", "Grok Build", "Ollama"],
+            );
+            click("Codex CLI", &["Choose a provider"], &["Display name"]);
+            click(
+                "All models",
+                &["Codex CLI", "Find CLI"],
+                &["Grok Build", "Display name"],
+            );
+            click("Edit", &["Local", "Remove"], &["Find CLI"]);
+            click(
+                "Cancel",
+                &["Display name", "example"],
+                &["Choose a provider"],
+            );
+            click("Remove", &["Local"], &["Display name"]);
+        }
+        assert!(registry.items.is_empty());
+    }
 
     #[test]
     fn bedrock_preset_follows_the_linked_provider_capability() {

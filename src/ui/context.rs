@@ -16,11 +16,11 @@ use super::worker::Worker;
 use crate::shell::{ViewKind, ViewSnapshot, markdown::Markdown};
 use egui::Context;
 pub use history::History;
-use reviewable_ai::{Backend, Simulation};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 use widgets::{Sessions, Tab};
 
+// Reserved IDs for reading historical simulated turns. Never offer them for new requests.
 pub(super) const MODELS: [&str; 3] = ["Claude Sonnet 4", "GPT-5", "Gemini 2.5 Pro"];
 pub(super) const FIRST: u64 = 1 << 62;
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -37,6 +37,8 @@ struct Document {
     view: ViewSnapshot,
     blob: Option<String>,
     before_path: Option<String>,
+    #[serde(default)]
+    original_oid: Option<String>,
 }
 impl Document {
     fn matches(&self, other: &Self) -> bool {
@@ -155,7 +157,12 @@ pub(in crate::ui) enum Status {
     Cancelled,
     Failed,
 }
+pub(in crate::ui) struct Approval {
+    pub detail: String,
+    pub decision: std::sync::OnceLock<bool>,
+}
 pub(in crate::ui) struct ToolCall {
+    pub approval: std::sync::OnceLock<Approval>,
     pub name: &'static str,
     pub status: std::sync::OnceLock<&'static str>,
 }
@@ -166,6 +173,7 @@ struct HoverContext {
     definition: Option<(u32, u32)>,
 }
 
+#[derive(Clone, Copy)]
 enum Intent {
     Question,
     Revise(usize),
@@ -208,7 +216,7 @@ struct Message {
     #[serde(skip)]
     activity: Option<actions::Activity>,
     #[serde(skip)]
-    streaming: String,
+    streaming: Option<Arc<Markdown>>,
     answer: String,
     #[serde(skip)]
     rendered: Option<Arc<Markdown>>,
@@ -314,7 +322,7 @@ impl Book {
             status: Status::Pending,
             thinking: String::new(),
             activity: None,
-            streaming: String::new(),
+            streaming: None,
             answer: String::new(),
             rendered: None,
         });
@@ -345,6 +353,7 @@ fn render(text: &str, cancel: &AtomicBool) -> Arc<Markdown> {
 type Reply = Option<(String, Arc<Markdown>)>;
 #[derive(Clone)]
 pub(super) struct SourceFlash {
+    github: bool,
     lines: Range,
     excerpt: Option<crate::shell::Excerpt>,
     until: Option<f64>,
@@ -390,7 +399,6 @@ struct State {
     live: live::Live,
     console: console::Console,
     document: Option<Document>,
-    jobs: Vec<(u64, Option<Worker<Reply>>)>,
     reveal_chat: Option<u64>,
     reveal_code: Option<u64>,
     entry: Option<(u64, motion::Entry)>,
@@ -461,45 +469,13 @@ impl State {
         self.open = true;
         self.dirty = true;
         self.reveal_chat = Some(id);
-        if model >= MODELS.len() {
-            self.prepare_live(ctx, id, model, thread, q);
-            return;
-        }
-        let selection = excerpt.and_then(|cols| {
-            let note = self.book.notes.iter().find(|n| Some(n.key) == thread)?;
-            Some((
-                self.live.source.clone()?,
-                note.location.lines.clone()?,
-                cols,
-            ))
-        });
-        let job = Worker::start("simulated-answer", ctx.clone(), move |cancel| {
-            if matches!(intent, Intent::Explain(_)) {
-                let text = "**Offline demo** · No code was sent. Select a configured model in the chat picker, then choose **Explain with AI** again. Add a model under **Project → AI models**.".to_owned();
-                let body = render(&text, cancel);
-                return Some((text, body));
-            }
-            let request = if let Some((source, range, cols)) = selection {
-                format!("{q}\n\n{}", source.excerpt(&range, cols, cancel).ok()?)
-            } else {
-                q
-            };
-            let text = Simulation.answer(&request, cancel, |_| {}).ok()?;
-            let body = render(&text, cancel);
-            Some((text, body))
-        });
-        if let Ok(worker) = job {
-            self.jobs.push((id, Some(worker)));
-        } else {
-            self.complete(id, None);
-        }
-        ctx.request_repaint();
+        self.prepare_live(ctx, id, model, thread, q);
     }
     fn complete(&mut self, id: u64, result: Reply) {
         if let Some(m) = self.book.message(id)
             && m.status == Status::Pending
         {
-            m.streaming.clear();
+            m.streaming = None;
             if let Some((text, body)) = result {
                 m.answer = text;
                 m.rendered = Some(body);
@@ -513,11 +489,10 @@ impl State {
     fn cancel(&mut self, id: u64) {
         self.console.finish(id, Status::Cancelled, "");
         self.live.cancel(id);
-        self.jobs.retain(|(key, _)| *key != id);
         if let Some(m) = self.book.message(id)
             && m.status == Status::Pending
         {
-            m.streaming.clear();
+            m.streaming = None;
             m.status = Status::Cancelled;
             self.dirty = true;
         }
@@ -534,6 +509,13 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut State) -> R) -> R {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     f(&mut state)
+}
+#[cfg(test)]
+pub(super) fn select_fixture_model(ctx: &Context) {
+    with(ctx, |s| {
+        let id = s.book.models.connect("Test CLI", "fixture");
+        s.book.models.default = id;
+    });
 }
 pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
     with(ctx, |s| {
@@ -557,18 +539,6 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
             .subscriptions
             .retire(&mut s.book.models, |id| s.live.active_model(id));
         s.console.poll_export(ctx);
-        let mut done = vec![];
-        s.jobs.retain_mut(|(id, job)| {
-            if let Some(reply) = Worker::poll(job) {
-                done.push((*id, reply.ok().flatten()));
-                false
-            } else {
-                true
-            }
-        });
-        for (id, reply) in done {
-            s.complete(id, reply);
-        }
         if s.dirty
             && let Some(store) = &s.store
         {
@@ -582,6 +552,20 @@ pub(super) use surface::{actions, continue_review, model_actions};
 pub(super) use surface::{ask, blocks, header, inline, whole};
 fn quoted(text: &str) -> String {
     format!("> {}", text.replace('\n', "\n> "))
+}
+
+pub(super) fn follow_github(ctx: &Context, url: &str, target: super::tabs::TabTarget) {
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique("ai-github"),
+            Some((url.to_owned(), target)),
+        )
+    });
+}
+
+pub(super) fn take_github(ctx: &Context) -> Option<(String, super::tabs::TabTarget)> {
+    ctx.data_mut(|data| data.remove_temp(egui::Id::unique("ai-github")))
+        .flatten()
 }
 
 pub(super) fn take_settings(ctx: &Context) -> Option<super::command_panel::TabPlacement> {
@@ -611,6 +595,7 @@ impl super::ReviewApp {
                     .unwrap_or_default(),
                 view,
                 blob: None,
+                original_oid: self.pulls.original_oid().map(str::to_owned),
                 before_path: self.pulls.original_path().map(str::to_owned),
             });
         let document = if self.internal_page().is_some() {
@@ -638,6 +623,7 @@ impl super::ReviewApp {
                     view: self.capture(),
                     // The editor normally supplies this while painting. Expanded
                     // Context hides that column but must keep the same citation scope.
+                    original_oid: None,
                     before_path: if self.context_ui.expanded {
                         super::text_view::before_path(session).map(str::to_owned)
                     } else {
@@ -648,6 +634,19 @@ impl super::ReviewApp {
             })
         };
         with(ctx, |s| {
+            // PR navigation promotes a tree file to its diff once the comparison
+            // arrives. Only GitHub line links follow that change in presentation.
+            if let Some((target, flash)) = &mut s.source_flash
+                && flash.github
+                && !flash.lines.base
+                && let Some(pull) = target.view.pull.as_mut()
+                && pull.file.is_some()
+                && document
+                    .as_ref()
+                    .is_some_and(|d| d.view.pull.as_ref().is_some_and(|p| p.file.is_none()))
+            {
+                pull.file = None;
+            }
             // A cancelled or failed restore must not light up a later visit.
             if self.view_wait.is_none()
                 && let Some((target, _)) = &s.source_flash
@@ -664,6 +663,13 @@ impl super::ReviewApp {
                 };
                 live::Source::capture(center, &doc.view.path)
             });
+            s.live.tree = document
+                .as_ref()
+                .filter(|d| {
+                    matches!(d.view.kind, ViewKind::PullDiff(_))
+                        && self.pulls.reviewed_oid() == Some(d.view.review.as_str())
+                })
+                .and_then(|_| self.pulls.reviewed_tree().cloned());
             s.page = page.filter(|p| !matches!(p.view.kind, ViewKind::PullDiff(_)));
             s.preview_y = None;
             s.document = document;
@@ -671,6 +677,41 @@ impl super::ReviewApp {
     }
     pub(super) fn finish_context(&mut self, ctx: &Context) {
         live::finish_request(ctx);
+        if let Some((url, target)) = take_github(ctx) {
+            if let Some((view, end)) = self.pulls.github_citation(&url) {
+                self.context_ui.expanded = false;
+                with(ctx, |s| {
+                    s.reveal_code = None;
+                    s.source_flash = (end > 0).then(|| {
+                        let doc = Document {
+                            repo: self.pulls.repository().to_owned(),
+                            view: view.clone(),
+                            blob: None,
+                            before_path: None,
+                            original_oid: None,
+                        };
+                        let lines = Range {
+                            base: view.highlight_side == Some(0),
+                            start: view.line,
+                            end,
+                        };
+                        (
+                            doc,
+                            SourceFlash {
+                                github: true,
+                                lines,
+                                excerpt: None,
+                                until: None,
+                            },
+                        )
+                    });
+                });
+                self.navigate(&view, target);
+                ctx.request_repaint();
+            } else {
+                ctx.open_url(egui::OpenUrl::new_tab(url));
+            }
+        }
         let (open, jump) = with(ctx, |s| (std::mem::take(&mut s.open), s.jump.take()));
         if open {
             if self.context_ui.windows.contains(dock::Tool::Ai) {

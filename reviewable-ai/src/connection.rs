@@ -14,7 +14,33 @@ enum Client {
     Codex(Codex),
     Grok(grok::Signed),
 }
+type Efforts = std::collections::HashMap<String, Vec<String>>;
+type Catalog = (Capabilities, Efforts);
+enum Command {
+    Turn(Request),
+    Refresh(mpsc::Sender<Result<Catalog>>),
+}
+
+impl Client {
+    fn refresh(&mut self, signed_in: &Capabilities) -> Result<Catalog> {
+        let cancel = AtomicBool::new(false);
+        let (caps, efforts) = match self {
+            Self::Codex(c) => (c.refresh(&cancel)?, c.efforts().clone()),
+            Self::Grok(g) => (g.refresh(&cancel)?, Efforts::new()),
+        };
+        if caps.agent != signed_in.agent
+            || caps.account != signed_in.account
+            || caps.billing != Billing::Subscription
+            || caps.models.is_empty()
+        {
+            return Err(CLOSED);
+        }
+        Ok((caps, efforts))
+    }
+}
+
 struct Request {
+    effort: Option<String>,
     model: String,
     prompt: String,
     cancel: Arc<AtomicBool>,
@@ -28,8 +54,9 @@ enum Event {
 /// Authenticated session handle. Never included in history or the HTTP registry.
 #[derive(Clone)]
 pub struct Connection {
+    efforts: Arc<Efforts>,
     capabilities: Arc<Capabilities>,
-    sender: mpsc::SyncSender<Request>,
+    sender: mpsc::SyncSender<Command>,
     owner: Arc<std::thread::JoinHandle<()>>,
 }
 impl std::fmt::Debug for Connection {
@@ -63,13 +90,29 @@ impl Connection {
         {
             return Err("No verified subscription models available.");
         }
+        let efforts = match &client {
+            Client::Codex(c) => c.efforts().clone(),
+            Client::Grok(_) => std::collections::HashMap::new(),
+        };
         let capabilities = Arc::new(caps);
         let account = Arc::clone(&capabilities);
-        let (sender, rx) = mpsc::sync_channel::<Request>(1);
+        let (sender, rx) = mpsc::sync_channel::<Command>(1);
         let owner = std::thread::Builder::new()
             .name("subscription-session".into())
             .spawn(move || {
-                while let Ok(request) = rx.recv() {
+                while let Ok(command) = rx.recv() {
+                    let request = match command {
+                        Command::Turn(request) => request,
+                        Command::Refresh(reply) => {
+                            let result = client.refresh(&account);
+                            let failed = result.is_err();
+                            let _ = reply.send(result);
+                            if failed {
+                                break;
+                            }
+                            continue;
+                        }
+                    };
                     if request.cancel.load(Ordering::Relaxed) {
                         continue;
                     }
@@ -84,9 +127,13 @@ impl Connection {
                         }
                     };
                     let result = match &mut client {
-                        Client::Codex(c) => {
-                            c.answer(&choice, &request.prompt, &request.cancel, stream)
-                        }
+                        Client::Codex(c) => c.answer(
+                            &choice,
+                            request.effort,
+                            &request.prompt,
+                            &request.cancel,
+                            stream,
+                        ),
                         Client::Grok(g) => {
                             g.answer(&choice, &request.prompt, &request.cancel, stream)
                         }
@@ -117,9 +164,41 @@ impl Connection {
             .map_err(|_| CLOSED)?;
         Ok(Self {
             capabilities,
+            efforts: Arc::new(efforts),
             sender,
             owner: Arc::new(owner),
         })
+    }
+
+    /// Recheck the signed-in account and catalog on the same protocol worker.
+    /// No prompt, code or new login is involved. Dropping the receiver leaves
+    /// the worker free to finish the exchange without interrupting a turn.
+    ///
+    /// # Errors
+    /// Returns an error on cancellation, a busy CLI or a failed account check.
+    pub fn refresh(&self, cancel: &AtomicBool) -> Result<Self> {
+        let (tx, rx) = mpsc::channel();
+        self.sender
+            .try_send(Command::Refresh(tx))
+            .map_err(|e| match e {
+                mpsc::TrySendError::Full(_) => "CLI is busy. Try again.",
+                mpsc::TrySendError::Disconnected(_) => CLOSED,
+            })?;
+        while !cancel.load(Ordering::Relaxed) {
+            match rx.recv_timeout(Duration::from_millis(40)) {
+                Ok(result) => {
+                    let (caps, efforts) = result?;
+                    return Ok(Self {
+                        capabilities: Arc::new(caps),
+                        efforts: Arc::new(efforts),
+                        ..self.clone()
+                    });
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => (),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(CLOSED),
+            }
+        }
+        Err("Cancelled")
     }
 
     /// Whether the protocol worker ended after a failed or interrupted turn.
@@ -143,20 +222,45 @@ impl Connection {
         model: &str,
         prompt: &str,
         cancel: &AtomicBool,
+        update: impl FnMut(&str),
+    ) -> std::result::Result<String, String> {
+        self.answer_with_effort(model, None, prompt, cancel, update)
+    }
+
+    /// Reasoning levels offered for this model at sign-in.
+    #[must_use]
+    pub fn efforts(&self, model: &str) -> &[String] {
+        self.efforts.get(model).map_or(&[], Vec::as_slice)
+    }
+
+    /// Send an approved request using a provider-advertised effort.
+    ///
+    /// # Errors
+    /// Rejects unsupported efforts and expired sessions without fallback.
+    pub fn answer_with_effort(
+        &self,
+        model: &str,
+        effort: Option<&str>,
+        prompt: &str,
+        cancel: &AtomicBool,
         mut update: impl FnMut(&str),
     ) -> std::result::Result<String, String> {
+        if effort.is_some_and(|level| !self.efforts(model).iter().any(|v| v == level)) {
+            return Err("Unsupported reasoning effort.".into());
+        }
         if !self.capabilities.models.iter().any(|m| m == model) || cancel.load(Ordering::Relaxed) {
             return Err(CLOSED.into());
         }
         let (output, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         self.sender
-            .try_send(Request {
+            .try_send(Command::Turn(Request {
+                effort: effort.map(str::to_owned),
                 model: model.into(),
                 prompt: prompt.into(),
                 output,
                 cancel: Arc::clone(&stop),
-            })
+            }))
             .map_err(|e| match e {
                 mpsc::TrySendError::Full(_) => "CLI is busy. Try again.",
                 mpsc::TrySendError::Disconnected(_) => CLOSED,

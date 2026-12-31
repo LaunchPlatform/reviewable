@@ -333,11 +333,16 @@ pub(in crate::ui) enum InputMode<'a> {
     #[cfg(feature = "storybook")]
     New(&'a str),
     Agent(&'a str),
-    Annotation(&'a str),
     Edit {
         id: egui::Id,
         original: &'a str,
     },
+}
+
+pub(in crate::ui) fn ask_shortcut(ui: &Ui, edit: &egui::Response) -> bool {
+    edit.has_focus()
+        && ui.is_enabled()
+        && super::take_submission(ui, crate::shell::ComposerMode::Ask).is_some()
 }
 
 pub(in crate::ui) fn annotation_question(
@@ -346,10 +351,8 @@ pub(in crate::ui) fn annotation_question(
     hint: &str,
     actions: impl FnOnce(&mut Ui, Readiness) -> bool,
 ) -> (egui::Response, bool) {
-    let (edit, clicked) = composer(ui, draft, InputMode::Annotation(hint), actions);
-    let shortcut = edit.has_focus()
-        && ui.is_enabled()
-        && super::take_submission(ui, crate::shell::ComposerMode::Ask).is_some();
+    let (edit, clicked) = composer(ui, draft, InputMode::Agent(hint), actions);
+    let shortcut = ask_shortcut(ui, &edit);
     (edit, clicked || (shortcut && !draft.trim().is_empty()))
 }
 
@@ -382,15 +385,11 @@ pub(in crate::ui) fn composer_with_header<R>(
                 .desired_width(f32::INFINITY)
                 .desired_rows(2);
             let edit = match mode {
-                InputMode::Agent(hint) | InputMode::Annotation(hint) => {
-                    let input = if matches!(mode, InputMode::Annotation(_)) {
-                        input.return_key(egui::KeyboardShortcut::new(
-                            egui::Modifiers::SHIFT,
-                            egui::Key::Enter,
-                        ))
-                    } else {
-                        input
-                    };
+                InputMode::Agent(hint) => {
+                    let input = input.return_key(egui::KeyboardShortcut::new(
+                        egui::Modifiers::SHIFT,
+                        egui::Key::Enter,
+                    ));
                     egui::ScrollArea::vertical()
                         .id_salt("agent-input")
                         .max_height(120.)

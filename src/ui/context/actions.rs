@@ -1,4 +1,4 @@
-//! The worker gets only the selected text. It has no repository or path resolver.
+//! Selection tools and permission-gated lookups shared by API and CLI providers.
 use super::{Range, annotations};
 use crate::shell::markdown::{Block, Markdown};
 use reviewable_ai::provider::{
@@ -25,6 +25,10 @@ pub(super) type Activity = Arc<[OnceLock<super::ToolCall>; ROUNDS * super::live:
 
 #[derive(Default)]
 pub(super) struct Actions {
+    pub destination: String,
+    pub explain: bool,
+    pub access: Option<reviewable_ai::provider::Access>,
+    pub files: Option<super::live::explore::ReviewFiles>,
     pub selected: Option<String>,
     pub current: Option<String>,
     pub log: Log,
@@ -42,7 +46,132 @@ fn definition(name: &str, description: &str, properties: &Value) -> Value {
     json!({"type":"function","function":{"name":name,"description":description,
         "parameters":{"type":"object","additionalProperties":false,"properties":properties,"required":required}}})
 }
+fn page_text(raw: &str) -> String {
+    use html5gum::{Token, Tokenizer};
+    let mut out = String::new();
+    let mut hidden = false;
+    for token in Tokenizer::new(raw).flatten() {
+        match token {
+            Token::StartTag(tag) if matches!(tag.name.as_slice(), b"script" | b"style") => {
+                hidden = true;
+            }
+            Token::EndTag(tag) if matches!(tag.name.as_slice(), b"script" | b"style") => {
+                hidden = false;
+            }
+            Token::String(text) if !hidden => {
+                out.push_str(&String::from_utf8_lossy(&text));
+                out.push(' ');
+            }
+            _ => (),
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 impl Actions {
+    fn additional(
+        &self,
+        name: &str,
+        args: &Value,
+        call: &super::ToolCall,
+        cancel: &AtomicBool,
+    ) -> Result<Outcome> {
+        use reviewable_ai::provider::{Permission, web};
+        let access = self.access.ok_or(DENIED)?;
+        let (permission, detail) = match name {
+            "fetch_url" => (
+                access.web,
+                format!(
+                    "Visit this URL and share the response with the model?\n{}",
+                    web::destination(field(args, "url")?)?
+                ),
+            ),
+            "read_file" | "search_review" => {
+                let files = self.files.as_ref().ok_or(DENIED)?;
+                let scope = if name == "search_review" {
+                    "Search this file and available sources at this revision"
+                } else if args["path"] == "@diff" {
+                    "Share lines from both sides of the patch"
+                } else {
+                    "Share lines from this revision"
+                };
+                (
+                    access.files,
+                    format!("{scope}?\n{} · {}\n{name} {args}", files.scope, files.path),
+                )
+            }
+            _ => return Err(DENIED),
+        };
+        if permission == Permission::Off {
+            return Err(DENIED);
+        }
+        if permission == Permission::Ask {
+            let approval = call.approval.get_or_init(|| super::Approval {
+                detail: format!("{}\n{detail}", self.destination),
+                decision: OnceLock::new(),
+            });
+            if let Some(ctx) = &self.wake {
+                ctx.request_repaint();
+            }
+            let start = std::time::Instant::now();
+            loop {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("Cancelled");
+                }
+                if let Some(&allowed) = approval.decision.get() {
+                    if !allowed {
+                        return Ok(Outcome::Evidence(
+                            "User declined. Answer without this result.".into(),
+                        ));
+                    }
+                    break;
+                }
+                if start.elapsed().as_secs() >= 120 {
+                    return Err("Approval timed out.");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+        }
+        let mut text = match name {
+            "fetch_url" => page_text(&web::fetch(field(args, "url")?, cancel)?),
+            "read_file" => self.files.as_ref().ok_or(DENIED)?.read(
+                field(args, "path")?,
+                args["start"].as_u64().filter(|n| *n > 0).ok_or(INVALID)?,
+                cancel,
+            )?,
+            "search_review" => self
+                .files
+                .as_ref()
+                .ok_or(DENIED)?
+                .search(field(args, "query")?, cancel)?,
+            _ => return Err(DENIED),
+        };
+        if text.is_empty() {
+            text.push_str("No matches.");
+        }
+        text.truncate(text.floor_char_boundary(8192));
+        Ok(Outcome::Evidence(text))
+    }
+
+    pub(super) fn lookup_tools(&self) -> Vec<Value> {
+        use reviewable_ai::provider::Permission;
+        let mut tools = vec![];
+        let Some(access) = self.access else {
+            return tools;
+        };
+        let string = json!({"type":"string"});
+        if access.web != Permission::Off {
+            tools.push(definition("fetch_url","Read a public HTTPS page. Never send private source, keys or conversation text in URLs.",&json!({"url":string})));
+        }
+        if access.files != Permission::Off
+            && let Some(files) = &self.files
+        {
+            tools.push(definition("read_file",&format!("Read up to 120 lines starting at start. Use @file for the displayed side around line {}, @diff for the patch, or a path from search_review.",files.line),&json!({"path":string,"start":{"type":"integer","minimum":1}})));
+            tools.push(definition("search_review","Search literal text in the active file and available reviewed sources. Returns paths and line numbers.",&json!({"query":string})));
+        }
+        tools
+    }
+
     fn perform(&self, name: &str, args: &Value, cancel: &AtomicBool) -> Result<Outcome> {
         if name == "render_diagram" && self.current.is_none() {
             let source = field(args, "source")?;
@@ -138,7 +267,10 @@ fn evidence<'a>(lines: impl Iterator<Item = (&'a str, u64)>) -> Outcome {
 }
 impl Host for Actions {
     fn definitions(&self) -> Vec<Value> {
-        let mut tools = Vec::new();
+        let mut tools = self.lookup_tools();
+        if self.explain {
+            return tools;
+        }
         let string = json!({"type":"string"});
         let line = json!({"type":"integer","minimum":1});
         if self.selected.is_some() {
@@ -185,6 +317,9 @@ impl Host for Actions {
     fn invoke(&mut self, name: &str, args: &Value, cancel: &AtomicBool) -> Result<Outcome> {
         let arguments = args.to_string();
         let known = [
+            "read_file",
+            "search_review",
+            "fetch_url",
             "read_source",
             "search_code",
             "annotate",
@@ -200,6 +335,7 @@ impl Host for Actions {
             .find(|v| v.get().is_none())
             .map(|slot| {
                 let call = slot.get_or_init(|| super::ToolCall {
+                    approval: OnceLock::new(),
                     name,
                     status: OnceLock::new(),
                 });
@@ -208,11 +344,19 @@ impl Host for Actions {
                 }
                 call
             });
-        let count = if name == "read_source" { 2 } else { 1 };
-        let outcome = if known.is_none() {
+        let count = if matches!(name, "read_source" | "read_file") {
+            2
+        } else {
+            1
+        };
+        let outcome = if known.is_none()
+            || (self.explain && !matches!(name, "fetch_url" | "read_file" | "search_review"))
+        {
             Err(DENIED)
         } else if arguments.len() > 16384 || args.as_object().is_none_or(|v| v.len() != count) {
             Err(INVALID)
+        } else if matches!(name, "read_file" | "search_review" | "fetch_url") {
+            self.additional(name, args, call.ok_or(DENIED)?, cancel)
         } else {
             self.perform(name, args, cancel)
         };

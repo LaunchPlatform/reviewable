@@ -102,6 +102,26 @@ fn inline_examples() -> Vec<Story> {
         },
         Story {
             folder: "Components/Review",
+            tags: &["ai", "cli", "effort"],
+            group: GROUP,
+            name: "Model and effort",
+            make: || {
+                let mut models = Registry::default();
+                let selected = models.connect("Codex CLI", "gpt-6.3-astra");
+                models.connect("Codex CLI", "example-fast");
+                models
+                    .efforts
+                    .insert(selected, vec!["low".into(), "medium".into(), "high".into()]);
+                Box::new(Question {
+                    models,
+                    selected,
+                    draft: "Why does this return None?".into(),
+                    sent: String::new(),
+                })
+            },
+        },
+        Story {
+            folder: "Components/Review",
             tags: &["ai", "comments", "revision"],
             group: GROUP,
             name: "Ask AI question",
@@ -802,10 +822,14 @@ impl Conversation {
     }
 
     fn show(&mut self, ui: &mut Ui, target: Target, previous: Mode) {
+        let mut prior_model = MODELS[0];
         for turn in &self.turns {
             ui.separator();
             ui.colored_label(accent(ui), format!("You    {}", turn.question));
-            ui.colored_label(green(ui), turn.model);
+            if turn.model != prior_model {
+                ui.colored_label(green(ui), turn.model);
+            }
+            prior_model = turn.model;
             ui.label(turn.answer);
         }
         Collapsed(self.mode != Mode::Editing).show_body(ui, |ui| {

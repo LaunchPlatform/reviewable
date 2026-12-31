@@ -635,3 +635,26 @@ fn mcp_progress_requires_scope_and_never_authorizes_tools() {
         }
     }
 }
+
+#[test]
+fn effort_must_still_be_offered_by_the_selected_model() {
+    for effort in [Some("high"), Some("low"), None] {
+        let mut f = transcript();
+        f.replies[4]["result"]["data"][0]["supportedReasoningEfforts"] =
+            json!([{"reasoningEffort":"high"}]);
+        let mut client = Client::new(&mut f);
+        client.effort = effort.map(str::to_owned);
+        let result =
+            subscription(&choice(), client).answer("private", &AtomicBool::new(false), |_| {});
+        if effort == Some("low") {
+            assert!(result.is_err());
+            assert!(!f.sent.iter().any(|v| v["method"] == "thread/start"));
+        } else {
+            assert_eq!(result.unwrap(), "λ");
+            assert_eq!(
+                f.sent.last().unwrap()["params"].get("effort"),
+                effort.map(|_| json!("high")).as_ref()
+            );
+        }
+    }
+}

@@ -42,8 +42,42 @@ impl StoryState for Continuation {
         }
     }
 }
+impl StoryState for reviewable_ai::provider::Access {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        crate::ui::context::models::permissions(ui, self);
+    }
+}
+
 pub(super) fn stories() -> Vec<Story> {
     vec![
+        Story {
+            folder: "Components/Review",
+            tags: &["ai", "markdown"],
+            group: "Code annotations",
+            name: "GitHub citations",
+            make: || Box::new(Citations::default()),
+        },
+        Story {
+            folder: "Components/Review",
+            tags: &["ai", "markdown"],
+            group: "Code annotations",
+            name: "Streaming table",
+            make: || Box::new(Streaming::default()),
+        },
+        Story {
+            folder: "Components/Review",
+            tags: &["ai", "permissions"],
+            group: "Code annotations",
+            name: "Web approval",
+            make: || Box::new(Lookup::default()),
+        },
+        Story {
+            folder: "Components/Preferences",
+            tags: &["ai", "access"],
+            group: "Settings",
+            name: "Tool permissions",
+            make: || Box::new(reviewable_ai::provider::Access::default()),
+        },
         Story {
             folder: "Components/Review",
             tags: &["ai", "diff"],
@@ -81,7 +115,7 @@ pub(super) fn stories() -> Vec<Story> {
                 "configuration",
                 "ai",
                 "tools",
-                "subscriptions",
+                "providers",
                 "sign-in",
                 "path",
                 "cli approval",
@@ -90,6 +124,13 @@ pub(super) fn stories() -> Vec<Story> {
             group: "Settings",
             name: "AI models",
             make: || Box::new(Example::default()),
+        },
+        Story {
+            folder: "Components/Preferences",
+            tags: &["configuration", "ai", "providers"],
+            group: "Settings",
+            name: "Add model",
+            make: || Box::new(Example(Settings::chooser_example(), Registry::default())),
         },
         #[cfg(feature = "bedrock")]
         Story {
@@ -103,7 +144,14 @@ pub(super) fn stories() -> Vec<Story> {
             folder: "Components/Preferences",
             tags: &["configuration", "ai"],
             group: "Settings",
-            name: "Coding subscriptions",
+            name: "Saved CLI models",
+            make: || Box::new(Example(Settings::saved_cli_example(), Registry::default())),
+        },
+        Story {
+            folder: "Components/Preferences",
+            tags: &["configuration", "ai"],
+            group: "Settings",
+            name: "CLI models",
             make: || Box::new(Subscriptions::default()),
         },
     ]
@@ -133,5 +181,113 @@ impl StoryState for QuoteExample {
                 ui.weak("Offline preview");
             },
         );
+    }
+}
+
+#[derive(Default)]
+struct Lookup {
+    call: std::sync::OnceLock<crate::ui::context::ToolCall>,
+}
+
+impl StoryState for Lookup {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        use crate::ui::context::{Approval, Status, ToolCall, widgets};
+        use std::sync::OnceLock;
+        ui.set_max_width(360.);
+        ui.weak("Offline example · No network request");
+        let call = self.call.get_or_init(|| ToolCall {
+            name: "fetch_url",
+            status: OnceLock::new(),
+            approval: OnceLock::from(Approval {
+                detail:
+                    "Visit this URL and share the response with the model?\nhttps://docs.rs/egui/"
+                        .into(),
+                decision: OnceLock::new(),
+            }),
+        });
+        if let Some(allowed) = call.approval.get().and_then(|a| a.decision.get()) {
+            ui.label(if *allowed { "Allowed once" } else { "Denied" });
+            if ui.button("Try again").clicked() {
+                self.call.take();
+            }
+        } else {
+            widgets::thinking(ui, "", std::slice::from_ref(&self.call), Status::Pending);
+        }
+    }
+}
+
+type Blocks = Vec<std::sync::Arc<crate::shell::markdown::Markdown>>;
+#[derive(Default)]
+struct Streaming {
+    job: Option<crate::ui::worker::Worker<Blocks>>,
+    blocks: Blocks,
+    step: usize,
+}
+impl StoryState for Streaming {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        use crate::ui::worker::Worker;
+        if let Some(Ok(result)) = Worker::poll(&mut self.job) {
+            self.blocks = result;
+        }
+        if self.job.is_none() && self.blocks.is_empty() {
+            self.job = Worker::start("markdown-story", ui.ctx().clone(), |cancel| {
+                let mut preview = crate::ui::context::live::stream::Preview::default();
+                let chunks = [
+                    "**Background work**\n\n| Task | State |\n|---|---|\n| Fetch |",
+                    " Ready |\n| Index | Running |\n\nMore",
+                ];
+                chunks
+                    .into_iter()
+                    .filter_map(|chunk| preview.push(chunk, cancel))
+                    .collect()
+            })
+            .ok();
+        }
+        ui.set_max_width(480.);
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.step, 0, "Receiving table");
+            ui.selectable_value(&mut self.step, 1, "Table complete");
+        });
+        ui.separator();
+        if let Some(blocks) = self.blocks.get(self.step) {
+            let _ = blocks.show_answer(ui, None);
+        }
+        crate::ui::context::widgets::pending_reply(ui);
+    }
+}
+
+type ExampleReply = (String, std::sync::Arc<crate::shell::markdown::Markdown>);
+#[derive(Default)]
+struct Citations {
+    destination: Option<String>,
+    job: Option<crate::ui::worker::Worker<ExampleReply>>,
+    answer: Option<ExampleReply>,
+}
+impl StoryState for Citations {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        use crate::ui::{kit, worker::Worker};
+        if let Some(Ok(reply)) = Worker::poll(&mut self.job) {
+            self.answer = Some(reply);
+        }
+        ui.set_max_width(480.);
+        ui.weak("Click a citation to preview its destination. Right-click for GitHub.");
+        if let Some((text, body)) = &self.answer {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                let _ = body.show_answer(ui, None);
+                if let Some((url, _)) = crate::ui::context::take_github(ui.ctx()) {
+                    self.destination = Some(url);
+                }
+                kit::HoverActions::for_card(ui).copy(ui, text, "Copy Markdown");
+            });
+            if let Some(url) = &self.destination {
+                ui.label("Reviewable destination");
+                ui.monospace(url);
+            }
+        } else if self.job.is_none() {
+            self.job = Worker::start("citation-story", ui.ctx().clone(), |cancel| {
+                crate::ui::context::live::links::example(cancel)
+            })
+            .ok();
+        }
     }
 }

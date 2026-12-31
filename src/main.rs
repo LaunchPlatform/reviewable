@@ -77,6 +77,11 @@ fn run_gui(path: Option<String>) -> ExitCode {
             write_stderr("Context history unavailable. Chats will only last until exit.");
         })
         .ok();
+    if history.as_ref().is_some_and(|store| !store.saves_chats()) {
+        write_stderr(
+            "Another window owns chat history. AI model preferences are shared. Chats in this window last until exit.",
+        );
+    }
     let mut context = None;
     let result = eframe::run_native(
         "Reviewable",

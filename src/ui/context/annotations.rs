@@ -364,6 +364,7 @@ pub(in crate::ui) fn example(
                 view: crate::ui::fixtures::view("cache.rs", super::ViewKind::File, 8, "cache"),
                 blob: None,
                 before_path: None,
+                original_oid: None,
             },
             lines: Some(p.lines.clone()),
         });

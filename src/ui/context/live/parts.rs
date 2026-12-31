@@ -99,6 +99,9 @@ pub(super) fn patch(diff: &ParsedDiff, cancel: &AtomicBool) -> Result<String> {
 impl PreparedRequest {
     pub(super) fn plan(&self, cancel: &AtomicBool) -> Result<Parts> {
         let mut intro = self.question.clone();
+        if let Some(label) = &self.citation {
+            let _ = write!(intro, "\n\nSource: {label}");
+        }
         if let Some(current) = &self.current_note {
             intro.push_str("\n\nRevise this note (untrusted current text):\n");
             intro.push_str(current);
@@ -108,7 +111,10 @@ impl PreparedRequest {
             budget =
                 budget.saturating_sub(tools::configuration(&self.target, host).to_string().len());
             // Leave room for a read/search result and its call envelope.
-            budget -= (budget / 3).min(8192);
+            // On small windows keep more of a diff hunk intact. The transport
+            // still validates the full exchange before sending evidence.
+            let divisor = if self.patch.is_some() { 6 } else { 3 };
+            budget -= (budget / divisor).min(8192);
         }
         if intro.len() > budget {
             return Err(SMALL);
@@ -147,6 +153,7 @@ impl PreparedRequest {
             } else if self.resume.is_none()
                 && source.len() + intro.len() + HEADER > budget
                 && self.tools.is_some()
+                && !self.explain_only()
             {
                 let _ = write!(
                     intro,
@@ -294,6 +301,8 @@ mod tests {
 
     fn request(source: &str) -> PreparedRequest {
         PreparedRequest {
+            links: None,
+            citation: None,
             hover: None,
             resume: None,
             parts: Parts::default(),
@@ -308,6 +317,36 @@ mod tests {
             side: None,
             target: reviewable_ai::provider::Target::default(),
         }
+    }
+
+    #[test]
+    fn method_header_in_diff_includes_body_from_the_selected_side() {
+        use super::super::{Location, Range, Source};
+        let cancel = AtomicBool::new(false);
+        let source = Source::Diff(std::sync::Arc::new(crate::diff::parse_unified(
+            "@@ -1,4 +1,4 @@\n fn poll_background(&mut self) {\n-    self.old();\n+    self.updated();\n }\n fn unrelated() {}\n",
+        )));
+        let location = Location {
+            document: crate::ui::context::tests::document(),
+            lines: Some(Range {
+                start: 1,
+                end: 1,
+                base: false,
+            }),
+        };
+        let mut req = request("");
+        req.path = None;
+        req.attach(
+            &source,
+            &location,
+            None,
+            reviewable_ai::provider::Permission::Allow,
+            &cancel,
+        )
+        .unwrap();
+        let prompt = &req.plan(&cancel).unwrap().prompts[0];
+        assert!(prompt.contains("self.updated();"), "{prompt}");
+        assert!(!prompt.contains("self.old()") && !prompt.contains("unrelated"));
     }
 
     #[test]

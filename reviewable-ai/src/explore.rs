@@ -111,7 +111,9 @@ impl fmt::Debug for Snapshot {
     }
 }
 
-fn eligible(path: &str) -> bool {
+/// Whether a repository path can participate in cross-file source lookups.
+#[must_use]
+pub fn eligible(path: &str) -> bool {
     // Deliberately restrict the first version to source files. No configuration,
     // instructions, key files, hidden paths, aliases or platform-specific roots.
     let name = path.to_ascii_lowercase();

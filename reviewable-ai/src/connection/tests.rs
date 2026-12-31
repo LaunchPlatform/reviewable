@@ -306,3 +306,35 @@ fn a_new_turn_tolerates_previous_mcp_progress_but_rejects_previous_text() {
         }
     }
 }
+
+#[test]
+fn refresh_recovers_newly_advertised_models_and_rejects_an_account_switch() {
+    let cancel = AtomicBool::new(false);
+    let script = CODEX.replace(
+        "  reply model/list",
+        r#"  if [ "$n" = 1 ]; then
+    reply model/list '{"data":[{"model":"gpt-6.3-astra","hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]}'
+    continue
+  fi
+  reply model/list"#,
+    );
+    let connection = fixture(Agent::Codex, &script);
+    assert_eq!(connection.capabilities().models, ["example"]);
+    let fresh = connection.refresh(&cancel).unwrap();
+    assert_eq!(fresh.capabilities().models, ["gpt-6.3-astra"]);
+    assert_eq!(fresh.efforts("gpt-6.3-astra"), ["high"]);
+
+    let other = script
+        .replace(
+            "  reply account/read",
+            r#"  if [ "$n" = 1 ]; then
+    reply account/read '{"account":{"type":"chatgpt","planType":"pro"},"userId":"changed"}'
+  else
+    reply account/read"#,
+        )
+        .replace(
+            "  reply account/rateLimits/read",
+            "  fi\n  reply account/rateLimits/read",
+        );
+    assert!(fixture(Agent::Codex, &other).refresh(&cancel).is_err());
+}

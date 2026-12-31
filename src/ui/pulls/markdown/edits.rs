@@ -40,7 +40,13 @@ impl Revision {
         match self {
             Self::Prose(cell) => {
                 layout.static_row(ui, count, index, |ui| {
-                    super::line(ui, cell, None, Some(selection), &mut None);
+                    super::line(
+                        ui,
+                        cell,
+                        None,
+                        Some(selection),
+                        &mut super::Clicked::default(),
+                    );
                 });
                 None
             }
@@ -48,7 +54,14 @@ impl Revision {
                 layout.prepare(ui, count);
                 let cache = layout.tables.entry(index).or_default();
                 let origin = ui.next_widget_position();
-                super::table::show(ui, columns, rows, None, Some(cache), &mut None);
+                super::table::show(
+                    ui,
+                    columns,
+                    rows,
+                    None,
+                    Some(cache),
+                    &mut super::Clicked::default(),
+                );
                 let index = *changes.get(focus?)?;
                 // The table has zero inter-row spacing and no image cells.
                 let mut top = origin;

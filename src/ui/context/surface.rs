@@ -33,20 +33,37 @@ impl Message {
         (name, scope)
     }
 
-    fn chat_label(&self) -> String {
+    fn attribution(&self, previous: Option<&Self>) -> &str {
         let (name, scope) = self.name_and_scope();
-        format!("{name}{scope}")
+        if previous.is_some_and(|m| m.model == self.model && m.name_and_scope().0 == name) {
+            return scope.trim_start_matches(" · ");
+        }
+        name
+    }
+
+    fn chat_label(&self, ui: &mut Ui, previous: Option<&Self>) {
+        let label = self.attribution(previous);
+        if !label.is_empty() {
+            let (name, scope) = self.name_and_scope();
+            if label == name {
+                ui.weak(format!("{name}{scope}"));
+            } else {
+                ui.weak(label);
+            }
+        }
     }
 }
 
 pub(in crate::ui) fn actions(ui: &mut Ui, selected: &mut usize, ready: kit::Readiness) -> bool {
-    let models = ui
-        .ctx()
+    model_actions(ui, selected, ready, &registry(ui))
+}
+
+fn registry(ui: &Ui) -> std::sync::Arc<super::models::Registry> {
+    ui.ctx()
         .data(|d| {
             d.get_temp::<std::sync::Arc<super::models::Registry>>(egui::Id::unique("ai-registry"))
         })
-        .unwrap_or_default();
-    model_actions(ui, selected, ready, &models)
+        .unwrap_or_default()
 }
 
 pub(in crate::ui) fn model_actions(
@@ -55,20 +72,64 @@ pub(in crate::ui) fn model_actions(
     ready: kit::Readiness,
     models: &super::models::Registry,
 ) -> bool {
-    if ui.available_width() < 238. {
+    let effort = models.efforts.contains_key(selected);
+    let width = ui.available_width();
+    if width < if effort { 374. } else { 238. } {
         return ui
             .vertical(|ui| {
                 model_picker(ui, selected, models, &models.connected);
-                ui.horizontal_wrapped(|ui| send_actions(ui, models.find(*selected), ready))
-                    .inner
+                ui.horizontal_wrapped(|ui| {
+                    effort_picker(ui, *selected, models);
+                    send_actions(ui, models.find(*selected), ready)
+                })
+                .inner
             })
             .inner;
     }
     model_picker(ui, selected, models, &models.connected);
+    if effort {
+        effort_picker(ui, *selected, models);
+    }
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         send_actions(ui, models.find(*selected), ready)
     })
     .inner
+}
+
+pub(super) fn effort(ctx: &Context, id: usize, models: &super::models::Registry) -> Option<String> {
+    let levels = models.efforts.get(&id)?;
+    ctx.data(|d| d.get_temp(egui::Id::unique(("ai-effort", id))))
+        .filter(|level| levels.contains(level))
+}
+
+fn effort_picker(ui: &mut Ui, model: usize, models: &super::models::Registry) {
+    let Some(levels) = models.efforts.get(&model) else {
+        return;
+    };
+    let mut selected = effort(ui.ctx(), model, models);
+    let previous = selected.clone();
+    egui::ComboBox::from_id_salt("effort")
+        .selected_text(selected.as_deref().unwrap_or("Effort"))
+        .width(86.)
+        .show_ui(ui, |ui| {
+            ui.weak("Reasoning effort");
+            ui.selectable_value(&mut selected, None, "Model default");
+            for level in levels {
+                ui.selectable_value(&mut selected, Some(level.clone()), level);
+            }
+        })
+        .response
+        .on_hover_text("Reasoning effort for this model in this window");
+    if previous != selected {
+        let id = egui::Id::unique(("ai-effort", model));
+        ui.ctx().data_mut(|d| {
+            if let Some(level) = selected {
+                d.insert_temp(id, level);
+            } else {
+                d.remove::<String>(id);
+            }
+        });
+    }
 }
 
 fn send_actions(
@@ -76,8 +137,16 @@ fn send_actions(
     target: Option<&super::models::Target>,
     ready: kit::Readiness,
 ) -> bool {
-    let label = if target.is_some() { "Send" } else { "Submit" };
-    kit::primary(ui, "paper-plane-tilt", label, ready)
+    kit::primary(
+        ui,
+        "paper-plane-tilt",
+        "Send",
+        if target.is_some() {
+            ready
+        } else {
+            kit::Readiness::Empty
+        },
+    )
 }
 
 pub(super) fn model_picker(
@@ -86,48 +155,49 @@ pub(super) fn model_picker(
     models: &super::models::Registry,
     agents: &[super::models::Target],
 ) {
-    egui::ComboBox::from_id_salt("reply-model")
-        .selected_text(if *selected < MODELS.len() {
-            format!("Demo · {}", models.label(*selected))
-        } else {
-            models.label(*selected).to_owned()
-        })
-        .width(ui.available_width().min(136.))
-        .truncate()
-        .show_ui(ui, |ui| {
-            if !agents.is_empty() {
-                ui.weak("Coding subscriptions");
-                for m in agents {
-                    ui.selectable_value(selected, m.id, &m.name);
-                }
-                ui.separator();
-            }
-            for m in models.items.iter().filter(|m| m.available()) {
-                ui.selectable_value(selected, m.id, models.picker_label(m))
-                    .on_hover_text(m.description());
-            }
-            let manage = ui.add(kit::button("Manage AI models…"));
-            if manage.clicked() || manage.middle_clicked() {
-                let target = if manage.middle_clicked() {
-                    crate::ui::command_panel::TabPlacement::NewTab
+    let width = ui.available_width().min(if ui.available_width() < 284. {
+        136.
+    } else {
+        168.
+    });
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 26.),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            egui::ComboBox::from_id_salt("reply-model")
+                .selected_text(if *selected < MODELS.len() {
+                    "Select model"
                 } else {
-                    crate::ui::command_panel::pointer_placement(ui)
-                };
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::unique("manage-ai"), Some(target)));
-                ui.close();
-            }
-            ui.separator();
-            ui.weak("Offline simulation");
-            for (i, name) in MODELS.iter().enumerate() {
-                ui.selectable_value(selected, i, *name);
-            }
-        })
-        .response
-        .on_hover_text(models.find(*selected).map_or_else(
-            || "Agent model".to_owned(),
-            super::models::Target::description,
-        ));
+                    models.label(*selected)
+                })
+                .width(width)
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for m in agents.iter().chain(&models.items).filter(|m| m.available()) {
+                        ui.selectable_value(selected, m.id, models.picker_label(m))
+                            .on_hover_text(m.description());
+                    }
+                    ui.separator();
+                    let manage = ui.add(kit::button("Manage AI models…"));
+                    if manage.clicked() || manage.middle_clicked() {
+                        let target = if manage.middle_clicked() {
+                            crate::ui::command_panel::TabPlacement::NewTab
+                        } else {
+                            crate::ui::command_panel::pointer_placement(ui)
+                        };
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(egui::Id::unique("manage-ai"), Some(target))
+                        });
+                        ui.close();
+                    }
+                })
+                .response
+                .on_hover_text(models.find(*selected).map_or_else(
+                    || "Agent model".to_owned(),
+                    super::models::Target::description,
+                ));
+        },
+    );
 }
 #[derive(Clone, Copy)]
 enum Focus {
@@ -177,10 +247,9 @@ fn input(
     let focused = ui.is_enabled() && ui.memory(|m| m.had_focus_last_frame(edit.id));
     let escape = focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
     let shortcut = matches!(destination, Destination::Chat)
-        && focused
-        && !value.draft.trim().is_empty()
-        && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-    let submit = clicked || shortcut;
+        && thread::ask_shortcut(ui, &edit)
+        && !value.draft.trim().is_empty();
+    let submit = (clicked || shortcut) && registry(ui).find(value.model).is_some();
     (
         submit,
         escape,
@@ -205,11 +274,29 @@ fn response(
     layout: Option<(&mut widgets::Rows, widgets::Reflow)>,
 ) {
     let calls = m.activity.as_ref().map_or(&[][..], |a| a.as_slice());
-    widgets::thinking(ui, &m.thinking, calls, m.status);
+    if layout.is_some() || m.status == Status::Pending {
+        widgets::thinking(ui, &m.thinking, calls, m.status);
+    }
+    if layout.is_some()
+        && m.thread.is_some()
+        && (m.status == Status::Complete || m.streaming.is_some())
+    {
+        widgets::annotation_answer(ui, |ui| response_body(ui, m, action, layout));
+    } else {
+        response_body(ui, m, action, layout);
+    }
+}
+
+fn response_body(
+    ui: &mut Ui,
+    m: &Message,
+    action: &mut Option<TurnAction>,
+    layout: Option<(&mut widgets::Rows, widgets::Reflow)>,
+) {
     match m.status {
         Status::Pending => {
-            if !m.streaming.is_empty() {
-                ui.label(&m.streaming);
+            if let Some(body) = &m.streaming {
+                let _ = body.show_answer(ui, layout);
             }
         }
         Status::Cancelled => {
@@ -219,7 +306,7 @@ fn response(
             ui.colored_label(
                 ui.visuals().error_fg_color,
                 if m.error.is_empty() {
-                    "Simulated request failed. Try another question."
+                    "Request failed. Try another question."
                 } else {
                     m.error.as_str()
                 },
@@ -233,6 +320,9 @@ fn response(
                 && let Some(link) = md.show_answer(ui, layout)
             {
                 *action = Some(TurnAction::Cite(m.id, link));
+            }
+            if !m.answer.is_empty() {
+                kit::HoverActions::for_card(ui).copy(ui, &m.answer, "Copy Markdown");
             }
             for (index, p) in m.proposals.iter().enumerate() {
                 if ui.push_id(index, |ui| p.card(ui)).inner {
@@ -339,6 +429,7 @@ impl State {
                 self.reveal_code = None;
                 self.source_flash = note.location.lines.clone().map(|lines| {
                     let flash = super::SourceFlash {
+                        github: false,
                         lines,
                         excerpt,
                         until: None,
@@ -413,7 +504,8 @@ impl State {
                 i,
                 &chat.messages,
                 self.reveal_chat,
-                |ui, _, m, layout| {
+                |ui, index, m, layout| {
+                    let previous = index.checked_sub(1).and_then(|i| chat.messages.get(i));
                     let r = ui
                         .push_id(m.id, |ui| {
                             if let Some(key) = m.thread
@@ -447,7 +539,7 @@ impl State {
                                                 }
                                             }
                                         });
-                                        ui.weak(m.chat_label());
+                                        m.chat_label(ui, previous);
                                         response(ui, m, &mut action, Some(layout));
                                         if restore(ui, note, self.document.as_ref()) {
                                             self.entry =
@@ -463,7 +555,7 @@ impl State {
                                 if let Some(quote) = super::quotes::sent(ui, m) {
                                     action = Some(TurnAction::Quote(quote));
                                 }
-                                ui.strong(m.chat_label());
+                                m.chat_label(ui, previous);
                                 response(ui, m, &mut action, Some(layout));
                             }
                         })
@@ -600,6 +692,7 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
         ui.data_mut(|d| d.insert_temp(id, selected));
         if ready
             && (send || shortcut.is_some())
+            && s.book.models.find(selected).is_some()
             && let Some(document) = s.document.clone().filter(|d| d.view.path == draft.path)
         {
             let lines = (draft.end_line != 0).then_some(Range {
@@ -680,12 +773,12 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                     if n.annotation.is_some() || idx > 0 || m.status == Status::Pending {
                         ui.colored_label(kit::accent(ui), format!("You   {}", m.question));
                     }
-                    if (n.annotation.is_some() || idx > 0)
-                        && ui
-                            .link(RichText::new(m.name_and_scope().0).underline())
-                            .clicked()
-                    {
-                        open = Some((*i, m.id));
+                    if n.annotation.is_some() || idx > 0 {
+                        let previous = idx.checked_sub(1).map(|p| turns[p].1);
+                        let label = m.attribution(previous);
+                        if !label.is_empty() && ui.link(label).clicked() {
+                            open = Some((*i, m.id));
+                        }
                     }
                     ui.push_id(m.id, |ui| response(ui, m, &mut action, None));
                 }
@@ -824,4 +917,68 @@ fn note_header(
             });
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_ai_composers_send_on_enter_and_insert_newlines_with_shift() {
+        for (destination, configured) in [
+            (Destination::Chat, false),
+            (Destination::Annotation, false),
+            (Destination::Chat, true),
+            (Destination::Annotation, true),
+        ] {
+            for modifiers in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::COMMAND] {
+                let ctx = Context::default();
+                kit::install_fonts(&ctx);
+                let (registry, model) = super::super::models::Registry::example();
+                ctx.data_mut(|d| {
+                    d.insert_temp(
+                        egui::Id::unique("ai-registry"),
+                        std::sync::Arc::new(registry),
+                    )
+                });
+                let mut value = Input {
+                    model: if configured { model } else { 0 },
+                    draft: "question".into(),
+                    quotes: vec![],
+                };
+                let mut sent = false;
+                for first in [true, false] {
+                    let mut raw = egui::RawInput::default();
+                    if !first {
+                        raw.events.push(egui::Event::Key {
+                            key: Key::Enter,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                        });
+                    }
+                    ctx.run_ui(raw, |ui| {
+                        sent |= input(
+                            ui,
+                            &mut value,
+                            destination,
+                            first.then_some(Focus::AfterQuote),
+                        )
+                        .0;
+                    })
+                    .drop_without_applying_deltas();
+                }
+                assert_eq!(sent, configured && !modifiers.shift, "{modifiers:?}");
+                assert_eq!(
+                    value.draft,
+                    if modifiers.shift {
+                        "question\n"
+                    } else {
+                        "question"
+                    }
+                );
+            }
+        }
+    }
 }

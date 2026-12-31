@@ -65,26 +65,54 @@ Select text in code, a pull request, or a Markdown preview and right-click. Choo
 
 If the model includes a separate thinking block in its answer, expand **Thinking** to read it.
 
-**Coding subscriptions (experimental, Unix)**. Open a checkout and choose
-**Project → AI models… → Coding subscriptions**. Choose **Check installation**
-and confirm the path points to the official Codex or Grok Build CLI. Choose
-**Test protocol**, then **Sign in with browser**. Pick a model in settings
-and select it in the Ask AI picker. **Send** and **Retry** share your question
+**AI models** are shared across projects for your user account. Reviewable
+stores provider settings, display names, CLI model choices and permissions in
+`ai-models.json` in its local user data directory. Existing API models migrate
+automatically. Each window loads these settings at startup. Only one window
+saves chat history at a time. CLI sign-in lasts for the current window.
+
+Click a PR or reviewed file reference to jump there in Reviewable. Right-click
+and choose **Open in browser** to visit GitHub. **Copy Markdown** keeps the GitHub URLs.
+In chat, choose **Expand** to read an annotation alongside its tool history.
+The annotation in the code view shows progress only while the request is running.
+
+Use **Add model** to choose a provider. For an API, check the endpoint,
+enter your key if required, choose a model and select **Save model**. Codex
+and Grok guide you through sign-in. Each CLI provider has one **Edit** action for all of its models.
+Use **Edit** or **Remove** on individual API models. The **More**
+menu on API models includes duplication, reordering and disabling.
+
+**Tool permissions** are under each connected CLI provider and in each API
+model editor. Set **Review files and diff** and **Public web** separately.
+Both default to **Ask each time**. Approve or deny a lookup in the answer.
+**Off** keeps that lookup unavailable. **Allow** runs it automatically.
+These settings apply to additional [lookups](docs/ask-ai.md#review-tools).
+Submitting still shares the question and its attachments.
+
+**CLI providers (experimental, Unix)**. Open a checkout and choose
+**Project → AI models… → Add model** and select **Codex CLI** or **Grok Build**. Choose **Find codex** or **Find grok**
+and confirm the path points to the official Codex or Grok Build CLI. Reviewable checks the protocol after approval. Choose **Sign in with browser**.
+Move models from **Available** to **In Ask AI** using the arrow on each row.
+Edit the display name on the right or leave it blank for the suggested name.
+Move a model back to hide it without signing out. Use **Refresh models** to
+check the signed-in account again if a model is missing. In chat and annotations, choose a model
+and, where available, its reasoning effort. Effort applies to this model across
+the window. Leave it at **Model default** to use the provider’s preference. **Send** and **Retry** share your question
 and attached code immediately, without a second confirmation.
 The CLI sends it to its cloud service and uses your account's quota.
 **Disconnect** or close the app window to end the login. Each question starts
 a fresh conversation. The app leaves your terminal login alone.
 
-**Check installation** looks for a saved CLI, then searches `PATH` and
+Each **Find** button looks for a saved CLI, then searches `PATH` and
 desktop fallback locations (including NixOS profiles). To pick another file,
 choose **Custom path…** and **Check path**. Verify the resolved executable.
-Use **Approve for this window** for temporary access. **Approve and remember**
+Use **Approve once** for temporary access. **Approve and remember**
 saves the preferred CLI across restarts. A changed executable requires fresh
 approval. Checkout-local CLIs are blocked. Check the protocol
 requirements and billing restrictions in [subscription support](docs/subscription-agents.md).
 The adapters have only been tested offline. Try a synthetic question before sharing code.
 
-Use **Ask AI** in the toolbar for a whole file. For a line or range, click or drag the line numbers and choose **Ask AI**. In Unified, open a deletion marker and right-click the deleted text to ask about the original lines. Switching between **Ask AI** and **Review comment** keeps the same draft. In **Ask AI**, press **Enter** to send or **Shift+Enter** to insert a line break. **Send** and **Ctrl/Cmd+Enter** also send immediately. The default is offline simulation. Choose **Project → AI models…**, open **Manage AI models** in the picker, or search for **AI models** in the command panel. Add a preset or enter a Chat Completions API root, for example `http://127.0.0.1:11434/v1` for Ollama. Enter an installed model ID or use **Test connection and list models**. Hosted presets link to provider key pages. Choose session-only storage if the OS keyring is unavailable. Duplicate a saved model to reuse its connection.
+Use **Ask AI** in the toolbar for a whole file. For a line or range, click or drag the line numbers and choose **Ask AI**. In Unified, open a deletion marker and right-click the deleted text to ask about the original lines. Switching between **Ask AI** and **Review comment** keeps the same draft. In **Ask AI** and the chat panel, press **Enter** to send or **Shift+Enter** to insert a line break. **Send** and **Ctrl/Cmd+Enter** also send immediately. Select a configured model before sending. Choose **Project → AI models…**, open **Manage AI models** in the picker, or search for **AI models** in the command panel. Add a preset or enter a Chat Completions API root, for example `http://127.0.0.1:11434/v1` for Ollama. Enter an installed model ID or use **Test and list models**. Hosted presets link to provider key pages. Choose session-only storage if the OS keyring is unavailable. Duplicate a saved model to reuse its connection.
 
 Direct reviews require [native tool calling](docs/ask-ai.md#review-tools). Choose a model that supports Chat Completions function calling or Amazon Bedrock Converse tools. Each review part can make up to four non-streaming tool requests. Tools can read and search the attached selection, propose notes or revisions, and render diagrams. Expand a **Tool** row in **Agent console** for arguments and results. Copied logs and session exports include tool names and statuses. Arguments and results stay in the recent view, though the dialogue itself can contain the same code.
 
@@ -98,13 +126,13 @@ Click **Agent console** in the status bar or choose it from Ctrl/Cmd+Shift+P. Dr
 
 Use **Copy logs** on a request to paste a troubleshooting prompt into an agent. Choose **This request** or, for Ask AI, copy the recent requests from the same chat in chronological order. These reports include protocol, local model number, streaming mode, byte counts, timings, status and errors. They omit dialogue, configured names, provider model IDs, endpoints and request bodies. Protocols and errors can still identify the provider. **This request with dialogue** adds the full system message, user message and available answer, including partial output. Check for private code and prior chat before sharing. Copying only writes to the clipboard.
 
-Choose **Export session** to include every direct request made in this window, across all Ask AI chats and raw requests, in start order. The list shows up to 16 recent requests. Older requests and their dialogue stay in memory for export until **Clear finished** or window close. Clearing keeps pending requests. Saved chats from earlier windows and offline simulations are outside the console session.
+Choose **Export session** to include every direct request made in this window, across all Ask AI chats and raw requests, in start order. The list shows up to 16 recent requests. Older requests and their dialogue stay in memory for export until **Clear finished** or window close. Clearing keeps pending requests. Saved chats from earlier windows are outside the console session.
 
 **Copy entire session** puts a troubleshooting prompt and JSON on the clipboard. Wait for **Session copied** before switching apps or starting another action, which cancels a pending copy. **Save session as JSON** writes a new file in Downloads (or your home folder if unavailable) and shows its path. Choose **Diagnostics only** to omit message content. **Include full dialogue** adds system instructions, submitted prompts and available model output, including partial replies. Review for private code before sharing.
 
 In **Raw request**, choose a saved provider and enter the exact user message. Leave System empty to omit it or choose **Load review prompt** and edit it. **Send raw request** sends immediately with the saved model options. No source or history is attached, no actions run, and the exchange stays out of saved chats. Use **Reset draft** to clear the inputs.
 
-Direct chat sends just the question. Inline questions include the displayed lines. For a whole diff, Ask AI sends the path, added and removed lines, and nearby context. Tools and annotations use the reviewed file, or the original for a deleted file. This can share removed text with the provider. To ask about specific removed lines, select them on the original side. If the source is missing or no longer matches, Ask AI sends just the question and labels it **Question only**. The model can ask you for more context. Prior chat turns stay local. Ask AI splits larger reviews into [context-sized parts](docs/ask-ai.md#large-reviews). Each send covers up to eight parts. Choose **Continue review** for the next group. The 64 KiB limit still applies to raw input and individual questions. Gateways and loopback servers can forward code, and requests can incur charges even when cancelled. History stores questions and answers locally in plaintext. Removing a model does not revoke its key at the provider. For failed or cancelled requests, **Retry** resends the question to the original model using the current matching source. Revising a note requires its original selection to still match.
+Direct chat starts with the question. A model can request more context according to its tool permissions. Inline questions include the displayed lines. For a whole diff, Ask AI sends the path, added and removed lines, and nearby context. Tools and annotations use the reviewed file, or the original for a deleted file. This can share removed text with the provider. To ask about specific removed lines, select them on the original side. If the source is missing or no longer matches, Ask AI sends just the question and labels it **Question only**. The model can ask you for more context. Prior chat turns stay local. Ask AI splits larger reviews into [context-sized parts](docs/ask-ai.md#large-reviews). Each send covers up to eight parts. Choose **Continue review** for the next group. The 64 KiB limit still applies to raw input and individual questions. Gateways and loopback servers can forward code, and requests can incur charges even when cancelled. History stores questions and answers locally in plaintext. Removing a model does not revoke its key at the provider. For failed or cancelled requests, **Retry** resends the question to the original model using the current matching source. Revising a note requires its original selection to still match.
 For OpenRouter, select its preset and choose **Connect with OpenRouter**. Authorize in the system browser, return and save the model. This creates a user-owned key billed to your OpenRouter credits. If a local callback is unavailable, enter a key manually. Revoke unused keys in your OpenRouter account.
 Build with `cargo run --features bedrock -- /path/to/repo` to enable **Bedrock**. Choose a direct AWS profile, region and Converse-compatible model ID or inference profile ARN. For IAM Identity Center, run `aws sso login --profile NAME` first. Grant `bedrock:InvokeModel` or, for streaming, `bedrock:InvokeModelWithResponseStream`. Reviewable does not import AWS secrets.
 

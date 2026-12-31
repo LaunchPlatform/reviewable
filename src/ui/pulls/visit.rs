@@ -158,6 +158,82 @@ impl State {
         self.jump_view(ContextPane::Current, file)
     }
 
+    /// Follow portable AI citations using the same destinations as code navigation.
+    /// A blob can identify either side of a diff. Never substitute a different head.
+    pub(in crate::ui) fn github_citation(&self, url: &str) -> Option<(ViewSnapshot, u32)> {
+        let path = url.strip_prefix("https://github.com/")?;
+        let (repo, rest) = path.split_at_checked(self.repo.len())?;
+        if self.repo.is_empty() || !repo.eq_ignore_ascii_case(&self.repo) {
+            return None;
+        }
+        if let Some(pull) = rest.strip_prefix("/pull/") {
+            let number = pull.strip_suffix("/files").unwrap_or(pull);
+            let n = number.parse::<std::num::NonZeroU64>().ok()?.get();
+            if number != pull
+                && self.number() == Some(n)
+                && self.commit.is_none()
+                && let Some(view) = self.snapshot_at(Some(0), None)
+            {
+                return Some((view, 0));
+            }
+            let mut view = self.overview_snapshot(n, format!("PR #{n}"));
+            if number != pull {
+                view.kind = ViewKind::PullDiff(n);
+                view.address.push_str("/files");
+            }
+            return Some((view, 0));
+        }
+        let (oid, file) = rest.strip_prefix("/blob/")?.split_once('/')?;
+        if !reviewable_model::address::is_oid(oid) || file.contains('?') {
+            return None;
+        }
+        let (path, line, end) = if let Some((path, fragment)) = file.split_once("#L") {
+            let (first, last) = fragment.split_once("-L").unwrap_or((fragment, fragment));
+            let start = first.parse::<std::num::NonZeroU32>().ok()?.get();
+            let end = last.parse::<u32>().ok()?;
+            if end < start {
+                return None;
+            }
+            (path, start, end)
+        } else {
+            (file, 1, 1)
+        };
+        let path = percent_encoding::percent_decode_str(path)
+            .decode_utf8()
+            .ok()?;
+        if path.contains('\\')
+            || path.chars().any(char::is_control)
+            || path.split('/').any(|s| matches!(s, "" | "." | ".."))
+        {
+            return None;
+        }
+        let file = crate::shell::PullFile {
+            path: path.into_owned(),
+            line,
+            span: None,
+        };
+        if self.snapshot().is_some_and(|v| v.review == oid) && self.visit.pending.is_none() {
+            return Some((self.jump_view(ContextPane::Current, file)?, end));
+        }
+        if let Some(changes) = self.changes()
+            && changes.revisions.base == oid
+            && let Some(i) = changes
+                .files
+                .iter()
+                .position(|f| f.old_path.as_ref().unwrap_or(&f.path) == &file.path)
+        {
+            return Some((self.diff_at(i, ContextPane::Before, line, None)?, end));
+        }
+        // The user may have switched tabs since the answer arrived.
+        let pull = self.list.iter().find(|p| p.head == oid)?;
+        let mut view = self.overview_snapshot(pull.number, pull.title.clone());
+        view.base.clone_from(&pull.base_oid);
+        view.review.clone_from(&pull.head);
+        view.pull.as_mut()?.file = Some(file);
+        self.set_browser_location(pull.number, &mut view);
+        Some((view, end))
+    }
+
     fn diff_at(
         &self,
         index: usize,
@@ -280,7 +356,9 @@ impl State {
         viewer.ratio = Some(view.split_ratio);
         if let Some(file) = view.pull.as_ref().and_then(|v| v.file.clone()) {
             self.browse(file);
-        } else if !view.path.is_empty() {
+        } else if !view.path.is_empty()
+            || (view.kind == ViewKind::PullDiff(n) && view.compare != CompareKind::Commits)
+        {
             self.visit.pending = Some(view.clone());
             self.restore_file();
         }
@@ -310,7 +388,13 @@ impl State {
             return;
         }
         let (i, view) = if let Some(view) = self.visit.pending.take() {
-            let Some(i) = self.change_index(&view.path) else {
+            // A PR files link may precede author approval or comparison loading.
+            let index = if view.path.is_empty() {
+                self.changes().filter(|c| !c.files.is_empty()).map(|_| 0)
+            } else {
+                self.change_index(&view.path)
+            };
+            let Some(i) = index else {
                 self.file = None;
                 self.hunk = None;
                 self.visit.changed = true;
@@ -576,4 +660,163 @@ fn prefer_diff_for_files_and_late_comparison() {
     assert_eq!(s.file, Some(0));
     assert!(s.browser.target.is_none());
     assert!(s.snapshot().unwrap().address.ends_with("/files/src/nav.rs"));
+}
+
+#[test]
+fn ai_github_link_opens_the_reviewed_diff_instead_of_the_browser() {
+    use crate::ui::{Cmd, ReviewApp, fixtures};
+    use egui::{Event as Input, PointerButton, RawInput};
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let mut app = ReviewApp::new(None);
+    let _ = app.repaint_ctx.set(ctx.clone());
+    app.session = Some(fixtures::file_session(
+        ".".into(),
+        crate::symbols::SymbolIndex::default(),
+        "local.rs",
+        "local",
+    ));
+    app.pulls = State::sample();
+    let head = "a".repeat(40);
+    app.pulls.list[0].head.clone_from(&head);
+    app.apply(Cmd::PullRequest(Event::Open(0)));
+    app.pulls.worker = None;
+    app.apply(Cmd::PullRequest(Event::File(0)));
+    let doc = super::markdown::Markdown::parse(&format!(
+        "[target](https://github.com/acme/reviewable/blob/{head}/src/diff.rs#L2-L3)"
+    ));
+    app.prepare_context(&ctx);
+    let frame = |events| {
+        let mut output = ctx.run_ui(
+            RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let _ = doc.document.show_answer(ui, None);
+            },
+        );
+        output.textures_delta.clear();
+        output
+    };
+    let pos = frame(vec![])
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == "target" => {
+                Some(t.pos + t.galley.size() / 2.)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let button = |pressed| Input::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let result = frame(vec![Input::PointerMoved(pos), button(true), button(false)]);
+    app.finish_context(&ctx);
+    assert!(
+        !result
+            .platform_output
+            .commands
+            .iter()
+            .any(|c| matches!(c, egui::OutputCommand::OpenUrl(_))),
+        "opened the browser"
+    );
+    let target = &app.tabs.active().view;
+    assert_eq!(target.path, "src/diff.rs");
+    assert_eq!(target.line, 2);
+    assert_eq!(target.highlight_side, Some(1));
+    assert_eq!(target.kind, ViewKind::PullDiff(248));
+}
+
+#[test]
+fn github_citations_respect_repository_revision_and_rename_side() {
+    let mut state = State::sample();
+    state.select_file(1);
+    let head = "a".repeat(40);
+    let base = "b".repeat(40);
+    state.list[0].head.clone_from(&head);
+    let changes = std::sync::Arc::make_mut(&mut state.details.as_mut().unwrap().changes);
+    changes.revisions.base.clone_from(&base);
+    changes.files[0].old_path = Some("old name.rs".into());
+    let root = "https://github.com/Acme/Reviewable";
+    let resolve = |path: &str| state.github_citation(&format!("{root}/{path}"));
+    let (old, end) = resolve(&format!("blob/{base}/old%20name.rs#L80-L84")).unwrap();
+    assert_eq!((old.line, end, old.highlight_side), (80, 84, Some(0)));
+    assert_eq!(old.path, "src/nav.rs");
+    assert!(old.split);
+    let (tree, _) = resolve(&format!("blob/{head}/src/other.rs#L17")).unwrap();
+    assert_eq!(tree.pull.unwrap().file.unwrap().path, "src/other.rs");
+    assert_eq!(tree.line, 17);
+    assert_eq!(
+        resolve("pull/248/files").unwrap().0.kind,
+        ViewKind::PullDiff(248)
+    );
+    assert_eq!(
+        resolve("pull/123").unwrap().0.kind,
+        ViewKind::Internal(InternalPage::PullRequest(123))
+    );
+    assert!(
+        state
+            .github_citation("https://github.com/acme/reviewable-other/pull/123")
+            .is_none()
+    );
+    assert!(resolve(&format!("blob/{}/src/nav.rs#L3", "c".repeat(40))).is_none());
+    assert!(resolve(&format!("blob/{head}/%2e%2e/other.rs#L3")).is_none());
+    assert!(resolve(&format!("blob/{head}/file.rs#L3-L2")).is_none());
+}
+
+#[test]
+fn files_citation_waits_for_the_target_pr_comparison() {
+    let mut other = State::sample();
+    other.list[0].number = 123;
+    let (view, _) = other
+        .github_citation("https://github.com/acme/reviewable/pull/248/files")
+        .unwrap();
+    let ctx = egui::Context::default();
+    let root = std::path::Path::new(".");
+    let mut pending = State::pending_sample();
+    pending.restore(8, 248, &view, &ctx, root);
+    pending.handle(Event::ReviewOnce, &ctx, root);
+    pending.worker = None;
+    pending.details = State::sample().details;
+    pending.restore_file();
+    assert_eq!(pending.snapshot().unwrap().path, "src/nav.rs");
+}
+
+#[test]
+fn github_highlight_follows_a_tree_visit_promoted_to_a_diff() {
+    use crate::ui::{ReviewApp, context, fixtures};
+    let ctx = egui::Context::default();
+    let mut app = ReviewApp::new(None);
+    let _ = app.repaint_ctx.set(ctx.clone());
+    app.session = Some(fixtures::file_session(
+        ".".into(),
+        crate::symbols::SymbolIndex::default(),
+        "local.rs",
+        "local",
+    ));
+    let head = "b".repeat(40);
+    let mut loaded = State::sample();
+    loaded.list[0].head.clone_from(&head);
+    loaded.select_file(0);
+    app.pulls = State::sample();
+    app.pulls.selected = None;
+    app.pulls.list[0].head.clone_from(&head);
+    context::follow_github(
+        &ctx,
+        &format!("https://github.com/acme/reviewable/blob/{head}/src/nav.rs#L1-L3"),
+        crate::ui::tabs::TabTarget::Current,
+    );
+    app.finish_context(&ctx);
+    app.pulls = loaded;
+    app.prepare_context(&ctx);
+    let mut code = crate::ui::CodeState::default();
+    context::blocks(&ctx, "src/nav.rs", &mut code);
+    let flash = code.source_flash.expect("promoted diff lost its highlight");
+    assert_eq!(flash.columns(3, 1, 6), Some(0..6));
+    assert_eq!(flash.columns(4, 1, 6), None);
 }

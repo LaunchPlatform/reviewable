@@ -21,9 +21,34 @@ impl Protocol {
     }
 }
 
+/// How to handle a model request for additional information.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum Permission {
+    /// Do not expose or accept the tool.
+    Off,
+    /// Request approval for each operation.
+    #[default]
+    Ask,
+    /// Run automatically within the tool's documented scope.
+    Allow,
+}
+
+/// Additional access beyond the question and its attachments.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Access {
+    /// Read and search the active review snapshot.
+    pub files: Permission,
+    /// Fetch public HTTPS resources.
+    pub web: Permission,
+}
+
 /// Serializable destination for direct inference. Credentials stay outside this record.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Target {
+    /// Access policy for this model.
+    #[serde(default)]
+    pub access: Access,
     #[serde(default)]
     /// AWS service region.
     pub region: String,

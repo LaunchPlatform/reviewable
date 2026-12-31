@@ -5,7 +5,7 @@ use crate::ui::{
 };
 use std::sync::atomic::AtomicBool;
 
-fn document() -> Document {
+pub(super) fn document() -> Document {
     let mut view = fixtures::view("cache.rs", ViewKind::Diff, 17, "previous");
     view.endpoints = Some(crate::shell::DiffEndpoints {
         before: "a".repeat(40),
@@ -16,6 +16,7 @@ fn document() -> Document {
         view,
         blob: None,
         before_path: None,
+        original_oid: None,
     }
 }
 fn question(model: usize) -> Input {
@@ -337,7 +338,12 @@ fn annotation_enter_sends_the_shared_multiline_draft_on_original_lines() {
     use egui::{Event, Key, Modifiers};
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
-    super::with(&ctx, |s| s.document = Some(document()));
+    super::with(&ctx, |s| {
+        s.document = Some(document());
+        let (models, id) = super::models::Registry::example();
+        s.book.models = models;
+        s.book.models.default = id;
+    });
     let selection = || {
         let mut draft = ReviewDraft::from_lines("cache.rs", 164, 175, 0, LineOrigin::Base);
         draft.delivery = Delivery::Ready;
@@ -760,6 +766,12 @@ fn receive_question(ctx: &egui::Context, listener: &std::net::TcpListener) -> St
 }
 
 fn receive_messages(ctx: &egui::Context, listener: &std::net::TcpListener) -> serde_json::Value {
+    let json = receive_request(ctx, listener);
+    let messages = json["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    json["messages"].clone()
+}
+fn receive_request(ctx: &egui::Context, listener: &std::net::TcpListener) -> serde_json::Value {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let socket = loop {
         super::with(ctx, State::poll_live);
@@ -777,10 +789,7 @@ fn receive_messages(ctx: &egui::Context, listener: &std::net::TcpListener) -> se
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     };
-    let json = read_chat_request(&socket);
-    let messages = json["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 2);
-    json["messages"].clone()
+    read_chat_request(&socket)
 }
 
 #[test]
@@ -1029,6 +1038,8 @@ fn answer_links_respect_the_shared_original_lines_and_active_revision() {
         s.complete(id, Some((text.into(), body)));
         s.book.sessions.select(Tab::Chat(0));
     });
+    ctx.global_style_mut(|style| style.animation_time = 0.);
+    click(&ctx, "Expand");
     click(&ctx, "caller");
     super::with(&ctx, |s| {
         let dest = s.jump.take().unwrap().destination();
@@ -1187,9 +1198,10 @@ fn annotation_choice(
         let json = read_chat_request(&socket);
         let system = json["messages"][0]["content"].as_str().unwrap();
         assert!(!system.contains("items.pop()") && !system.contains("shorter list"));
-        assert_eq!(json.get("tools").is_some(), expected != "?");
+        assert!(json.get("tools").is_some());
         if expected == "?" {
             assert!(system.contains("plain language"));
+            assert!(!json["tools"].to_string().contains("annotate"));
             assert!(!system.contains("reviewable") && !system.contains("JSON"));
         }
         assert!(
@@ -2071,6 +2083,7 @@ fn a_source_link_reveals_distant_columns_in_a_split_pane() {
                 s.source_flash = Some((
                     s.document.clone().unwrap(),
                     super::SourceFlash {
+                        github: false,
                         lines: Range {
                             base: true,
                             start: 1,
@@ -2113,6 +2126,7 @@ fn a_failed_navigation_cannot_highlight_a_later_visit() {
         s.source_flash = Some((
             document(),
             super::SourceFlash {
+                github: false,
                 lines: Range {
                     base: false,
                     start: 5,
@@ -2221,7 +2235,10 @@ fn inline_links_show_each_turns_display_name_only() {
         let model = s.book.models.items[0].id;
         s.book.submit(Some(key), question(model));
         let id = s.book.submit(Some(key), question(model));
-        s.book.message(id).unwrap().label =
+        let message = s.book.message(id).unwrap();
+        message.status = Status::Complete;
+        message.thinking = "Finished reading".into();
+        message.label =
             "Local · Work · qwen2.5:0.5b · http://127.0.0.1:11434/v1 · Original file".into();
         key
     });
@@ -2251,11 +2268,10 @@ fn inline_links_show_each_turns_display_name_only() {
         labels.contains(&"Ollama") && labels.contains(&"Local · Work"),
         "{labels:?}"
     );
-    assert!(
-        !labels
-            .iter()
-            .any(|s| s.contains("11434") || s.contains("qwen") || s.contains("Open chat"))
-    );
+    assert!(!labels.iter().any(|s| s.contains("11434")
+        || s.contains("qwen")
+        || s.contains("Open chat")
+        || *s == "Thinking"));
 }
 
 #[test]
@@ -2588,7 +2604,97 @@ fn subscription_send_dispatches_without_a_second_click() {
         assert!(!s.live.has_prepared_request(id));
         assert_eq!(
             s.book.message(id).unwrap().error,
-            "Reconnect the subscription in AI models."
+            "Reconnect the CLI provider in AI models."
         );
     });
+}
+
+#[test]
+fn api_shortcut_inspects_method_body_and_offers_read_only_tools() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let ctx = egui::Context::default();
+    super::with(&ctx, |s| {
+        s.document = Some(document());
+        s.live.source = Some(super::live::Source::File(
+            [
+                "fn start() {".to_owned(),
+                "    poll();".to_owned(),
+                "}".to_owned(),
+            ]
+            .into(),
+        ));
+        let mut target = super::models::Target {
+            name: "Local".into(),
+            model: "fixture".into(),
+            root: format!("http://{}/v1", listener.local_addr().unwrap()),
+            ..Default::default()
+        };
+        target.access.files = reviewable_ai::provider::Permission::Allow;
+        s.book.models.insert(target, None);
+        s.compose(Some(Range {
+            start: 1,
+            end: 1,
+            base: false,
+        }));
+        let mut input = question(s.book.models.items[0].id);
+        input.draft = "?".into();
+        s.send(&ctx, s.focus, input);
+    });
+    let json = receive_request(&ctx, &listener);
+    assert!(
+        json["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("poll();")
+    );
+    let tools = json["tools"].to_string();
+    assert!(tools.contains("read_file") && !tools.contains("annotate"));
+}
+
+#[test]
+fn chat_annotation_hides_answer_until_expanded() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    ctx.global_style_mut(|style| style.animation_time = 0.);
+    super::with(&ctx, |s| {
+        s.document = Some(document());
+        s.whole();
+        let key = s.focus.take().unwrap();
+        let id = s.book.submit(Some(key), question(0));
+        let m = s.book.message(id).unwrap();
+        m.thinking = "Looked up the source".into();
+        m.status = Status::Complete;
+        m.answer = "Hidden answer".into();
+        m.rendered = Some(render(&m.answer, &AtomicBool::new(false)));
+    });
+    let labels = || {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            super::header(
+                ui,
+                super::panel::ContextUiState::default(),
+                None,
+                &mut vec![],
+            );
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let before = labels();
+    assert!(
+        before.contains("Thinking") && !before.contains("Hidden answer"),
+        "{before}"
+    );
+    click(&ctx, "Expand");
+    assert!(labels().contains("Hidden answer"));
+    click(&ctx, "Collapse");
+    assert!(!labels().contains("Hidden answer"));
 }

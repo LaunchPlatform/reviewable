@@ -1,4 +1,5 @@
 //! Load before the first frame and drain the writer after the event loop exits.
+mod preferences;
 use super::{AtomicBool, Book, Context, Status, render, with};
 use std::sync::{Arc, atomic::Ordering};
 use std::{io, path::PathBuf, sync::mpsc, thread};
@@ -8,13 +9,31 @@ pub struct History {
     writer: Option<thread::JoinHandle<()>>,
     store: Option<Store>,
 }
-pub(super) struct Store(mpsc::Sender<Option<Book>>, Arc<AtomicBool>);
+pub(super) struct Store(mpsc::Sender<Option<Book>>, Arc<AtomicBool>, bool);
 impl Store {
     pub(super) fn failed(&self) -> bool {
         self.1.load(Ordering::Relaxed)
     }
     pub(super) fn save(&self, book: &Book) {
         let _ = self.0.send(Some(book.clone()));
+    }
+}
+// A transient CLI or failed concurrent edit may reuse a numeric ID in a
+// later window. Keep the historical label, but never route a retry by that ID.
+fn clear_unavailable(book: &mut Book, saved: &super::models::Registry) {
+    let clear = |id: &mut usize| {
+        if *id >= super::MODELS.len() && !saved.items.iter().any(|m| m.id == *id) {
+            *id = super::MODELS.len();
+        }
+    };
+    for note in &mut book.notes {
+        clear(&mut note.input.model);
+    }
+    for chat in &mut book.sessions.chats {
+        clear(&mut chat.input.model);
+        for message in &mut chat.messages {
+            clear(&mut message.model);
+        }
     }
 }
 fn load(path: &std::path::Path) -> io::Result<Book> {
@@ -93,14 +112,23 @@ impl History {
     fn at(path: PathBuf) -> io::Result<Self> {
         // Atomic replacement changes the JSON inode, so lock a stable sibling.
         std::fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        // Serialize the original model import as well as file creation. A second
+        // window must not seed empty preferences while the first reads v2.
+        let model_path = path.with_file_name("ai-models.json");
+        let startup = preferences::lock(&model_path)?;
         let lock = std::fs::File::options()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .open(path.with_extension("lock"))?;
-        lock.try_lock()?;
-        if path.file_name() == Some(std::ffi::OsStr::new("context-v2.json"))
+        let lock = match lock.try_lock() {
+            Ok(()) => Some(lock),
+            Err(std::fs::TryLockError::WouldBlock) if path.ends_with("context-v2.json") => None,
+            Err(e) => return Err(e.into()),
+        };
+        if lock.is_some()
+            && path.file_name() == Some(std::ffi::OsStr::new("context-v2.json"))
             && !path.try_exists()?
         {
             let previous = path.with_file_name("context-v1.json");
@@ -113,27 +141,20 @@ impl History {
             guard.try_lock()?;
             let mut legacy = load(&previous)?;
             legacy.models = super::models::Registry::default();
-            let migrate = |id: &mut usize| {
-                if *id >= super::MODELS.len() {
-                    *id = super::MODELS.len();
-                }
-            };
-            for note in &mut legacy.notes {
-                migrate(&mut note.input.model);
-            }
-            for chat in &mut legacy.sessions.chats {
-                migrate(&mut chat.input.model);
-                for message in &mut chat.messages {
-                    migrate(&mut message.model);
-                }
-            }
+            clear_unavailable(&mut legacy, &super::models::Registry::default());
             write(&path, &legacy)?;
         }
-        let book = load(&path)?;
-        let mut committed = book.models.clone();
+        let mut book = if lock.is_some() {
+            load(&path)?
+        } else {
+            Book::default()
+        };
+        let mut preferences = preferences::Preferences::open(model_path, &mut book.models)?;
+        drop(startup);
+        let save_chats = lock.is_some();
         let failed = Arc::new(AtomicBool::new(false));
         let error = Arc::clone(&failed);
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel::<Option<Book>>();
         let writer = thread::Builder::new()
             .name("chat-history".into())
             .spawn(move || {
@@ -148,7 +169,14 @@ impl History {
                             break;
                         }
                     }
-                    let lost = write(&path, &snapshot).is_err();
+                    let settings_failed = preferences
+                        .save(std::mem::take(&mut snapshot.models))
+                        .is_err();
+                    if save_chats {
+                        clear_unavailable(&mut snapshot, preferences.saved());
+                    }
+                    let chats_failed = save_chats && write(&path, &snapshot).is_err();
+                    let lost = settings_failed || chats_failed;
                     error.store(lost, Ordering::Relaxed);
                     if lost {
                         crate::diagnostics::event(
@@ -156,21 +184,6 @@ impl History {
                             "context",
                             "save_failed",
                         );
-                    }
-                    if !lost {
-                        // Never delete the last usable key until the replacement is durable.
-                        for prior in &committed.items {
-                            if let Some(id) = &prior.credential
-                                && !snapshot
-                                    .models
-                                    .items
-                                    .iter()
-                                    .any(|m| m.credential.as_ref() == Some(id))
-                            {
-                                let _ = prior.delete_key();
-                            }
-                        }
-                        committed = snapshot.models;
                     }
                     if finish {
                         break;
@@ -180,8 +193,13 @@ impl History {
         Ok(Self {
             book,
             writer: Some(writer),
-            store: Some(Store(tx, failed)),
+            store: Some(Store(tx, failed, save_chats)),
         })
+    }
+    /// Whether this window owns the persistent chat log.
+    #[must_use]
+    pub fn saves_chats(&self) -> bool {
+        self.store.as_ref().is_some_and(|s| s.2)
     }
     /// Attach the loaded state to this window.
     pub fn install(&mut self, ctx: &Context) {
@@ -207,6 +225,57 @@ impl History {
 mod tests {
     use super::{Book, Context, History, load, with, write};
     use crate::ui::context::{Input, Status};
+    #[test]
+    fn model_preferences_survive_a_second_project_window_without_sharing_chat_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("context-v2.json");
+        let (mut models, id) = crate::ui::context::models::Registry::example();
+        models.default = id;
+        write(
+            &path,
+            &Book {
+                models,
+                ..Book::default()
+            },
+        )
+        .unwrap();
+        let ctx = Context::default();
+        let mut primary = History::at(path.clone()).unwrap();
+        let mut secondary =
+            History::at(path.clone()).expect("model preferences must remain available");
+        let other = Context::default();
+        secondary.install(&other);
+        with(&other, |s| {
+            assert_eq!(s.book.models.label(s.book.models.default), "Local");
+            s.book.models.items[0].name = "Shared name".into();
+            s.book.sessions.create();
+        });
+        secondary.finish(&other);
+        primary.install(&ctx);
+        with(&ctx, |s| {
+            // A connection and a conflicting edit must not prevent a chat save.
+            let id = s.book.models.connect("Codex", "fast");
+            s.book.models.items[0].name = "Stale edit".into();
+            s.book.submit(
+                None,
+                Input {
+                    model: id,
+                    draft: "Keep my question".into(),
+                    quotes: vec![],
+                },
+            );
+        });
+        primary.finish(&ctx);
+        let restored = History::at(path).unwrap();
+        assert_eq!(
+            restored.book.models.label(restored.book.models.default),
+            "Shared name"
+        );
+        assert_eq!(restored.book.sessions.chats.len(), 1);
+        let m = &restored.book.sessions.chats[0].messages[0];
+        assert_eq!(m.question, "Keep my question");
+        assert!(restored.book.models.find(m.model).is_none());
+    }
     #[test]
     fn legacy_thinking_stays_separate_after_saving_again() {
         let dir = tempfile::tempdir().unwrap();
@@ -290,18 +359,19 @@ mod migration {
             },
         );
         write(&original, &book).unwrap();
-        let mut prior = History::at(original.clone()).unwrap();
+        // Simulate the v1 process holding its lock without writing v2 data.
+        let prior = super::preferences::lock(&original).unwrap();
         assert!(
             History::at(path.clone()).is_err(),
             "v1 must be locked during import"
         );
         let ctx = egui::Context::default();
-        prior.install(&ctx);
-        prior.finish(&ctx);
-        let imported = History::at(path.clone()).unwrap();
+        drop(prior);
+        let mut imported = History::at(path.clone()).unwrap();
         assert_eq!(imported.book.sessions.chats[0].input.model, 3);
         assert_eq!(load(&original).unwrap().sessions.chats[0].input.model, 4);
-        drop(imported);
+        imported.install(&ctx);
+        imported.finish(&ctx);
         std::fs::write(&path, b"broken").unwrap();
         assert!(
             History::at(path).is_err(),
