@@ -139,7 +139,7 @@ impl Default for Preferences {
         Self {
             catalog: Vec::new(),
             selected: Vec::new(),
-            aliases: Default::default(),
+            aliases: std::collections::BTreeMap::new(),
             access: super::models::new_access(),
         }
     }
