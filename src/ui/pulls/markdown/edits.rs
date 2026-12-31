@@ -15,10 +15,14 @@ pub(in crate::ui::pulls) enum Revision {
 }
 
 impl Revision {
-    pub(in crate::ui::pulls) fn merge(before: &mut Block, after: &mut Block) -> Option<Self> {
+    pub(in crate::ui::pulls) fn merge(
+        before: &mut Block,
+        after: &mut Block,
+        targets: impl Iterator<Item = (Option<usize>, Option<usize>)>,
+    ) -> Option<Self> {
         match (before, after) {
             (Block::Table(left, old), Block::Table(right, new)) => {
-                table::merge(left, old, right, new)
+                table::merge(left, old, right, new, targets)
             }
             (a, b) => revision(a, b).map(Self::Prose),
         }

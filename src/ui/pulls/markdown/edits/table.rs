@@ -80,6 +80,7 @@ pub(super) fn merge(
     old: &mut [Vec<Cell>],
     right: &[Alignment],
     new: &mut [Vec<Cell>],
+    targets: impl Iterator<Item = Pair>,
 ) -> Option<Revision> {
     // Images refer to separate per-document source lists. Keep both originals
     // for those and for changes to alignment that inline marks cannot express.
@@ -113,24 +114,34 @@ pub(super) fn merge(
         })
         .collect();
     let mut result = Vec::new();
-    let mut changes = Vec::new();
-    let mut previous_changed = false;
-    for (i, j) in rows {
-        let mut changed = false;
+    let mut old_positions = vec![0; old.len()];
+    let mut new_positions = vec![0; new.len()];
+    for (index, (i, j)) in rows.into_iter().enumerate() {
+        if let Some(r) = i {
+            old_positions[r] = index;
+        }
+        if let Some(r) = j {
+            new_positions[r] = index;
+        }
         let mut row = Vec::new();
         for &(x, y) in &columns {
             let before = i.zip(x).map(|(r, c)| take(&mut old[r][c]));
             let after = j.zip(y).map(|(r, c)| take(&mut new[r][c]));
-            changed |= before != after;
             row.push(merge_cell(before, after));
         }
-        if changed && !previous_changed {
-            changes.push(result.len());
-        }
-        previous_changed = changed;
         result.push(row);
     }
-    Some(Revision::Table(alignments, result, changes))
+    let positions = targets
+        .map(|(i, j)| {
+            i.and_then(|r| old_positions.get(r))
+                .into_iter()
+                .chain(j.and_then(|r| new_positions.get(r)))
+                .copied()
+                .min()
+                .unwrap_or(0)
+        })
+        .collect();
+    Some(Revision::Table(alignments, result, positions))
 }
 
 fn merge_cell(before: Option<Cell>, after: Option<Cell>) -> Cell {
@@ -180,7 +191,9 @@ mod tests {
     fn merged(old: &str, new: &str) -> Vec<Vec<Cell>> {
         let mut a = Markdown::parse(old);
         let mut b = Markdown::parse(new);
-        let Some(Revision::Table(_, rows, _)) = Revision::merge(&mut a.0[0], &mut b.0[0]) else {
+        let Some(Revision::Table(_, rows, _)) =
+            Revision::merge(&mut a.0[0], &mut b.0[0], std::iter::empty())
+        else {
             panic!("expected one merged table")
         };
         rows

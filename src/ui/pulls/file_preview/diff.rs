@@ -178,7 +178,21 @@ pub(super) fn align(
                     return None;
                 }
                 if row.before.len() == 1 && row.after.len() == 1 {
-                    row.revision = edits::Revision::merge(old_block, new_block).map(Box::new);
+                    // Translate one-based source lines to zero-based table rows.
+                    // The delimiter line belongs to the header.
+                    let relative = |side: &[usize], start, line: Option<(u32, u32)>| {
+                        let first = side.partition_point(|&pos| pos < start);
+                        let offset = crate::idx(line?.0).checked_sub(first + 1)?;
+                        Some(offset.saturating_sub(1))
+                    };
+                    let targets = marks[row.hunks.clone()].iter().map(|mark| {
+                        (
+                            relative(&old, left[left_start].start, mark.removed),
+                            relative(&new, right[right_start].start, mark.added),
+                        )
+                    });
+                    row.revision =
+                        edits::Revision::merge(old_block, new_block, targets).map(Box::new);
                     if row.revision.is_some() {
                         continue;
                     }
@@ -895,6 +909,24 @@ mod tests {
                 assert!(rect.top() > 1000. && rect.height() < 100.);
             })
             .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn table_header_and_first_row_have_distinct_jump_targets() {
+        let old = format!(
+            "| Name | Count |\n| --- | --- |\n| First | 1 |\n{}| Last | 100 |",
+            "| Same | 5 |\n".repeat(90)
+        );
+        let new = old
+            .replace("Count", "Total")
+            .replace("First | 1", "First | 2")
+            .replace("100", "200");
+        let rows = compare(&old, &new);
+        assert_eq!(rows[0].hunks, 0..3);
+        let Some(edits::Revision::Table(_, _, targets)) = rows[0].revision.as_deref() else {
+            panic!("expected one table");
+        };
+        assert_eq!(targets, &[0, 1, 92]);
     }
 
     #[test]
