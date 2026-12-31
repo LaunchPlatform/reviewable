@@ -27,7 +27,9 @@
    to load the full list and use the provider in this window.
    Use **Refresh models** to recheck the catalog without signing in again.
    Saved models missing from the catalog stay visible in settings until
-   you remove them. Only currently available models appear in Ask AI. Enter a custom display name or clear it to restore the short name. Reviewable remembers these choices and permissions for this user across projects. Pick a model and an optional reasoning effort in the composer. Check your selection before
+   you remove them. When signed out, Ask AI lists your saved selections under **Sign in to use**.
+   Choose **Manage AI models… → Connect** beside your provider. Only models
+   verified for the signed-in account can receive questions. Enter a custom display name or clear it to restore the short name. Reviewable remembers these choices and permissions for this user across projects. Pick a model and an optional reasoning effort in the composer. Check your selection before
    clicking **Send** or **Retry**. Both immediately share your question
    and attached code, including all parts, with the provider.
    Each question uses a fresh thread or ACP session in the same signed-in
@@ -38,7 +40,9 @@
    **Retry**. Each attempt rechecks the account, quota and model. The
    console reports numeric RPC codes and known notification names without
    copying CLI messages. Cancellation or an ambiguous failure can terminate
-   the process. Disconnect and sign in again to recover. An unavailable
+   the process. If the session ends, choose **Connect** in AI models and sign in again.
+   **Retry** stays tied to the original session. Use **Copy question**,
+   select the model again and send a new request with the intended code. An unavailable
    subscription never redirects to another provider or uses a saved API key.
 
 ## Compatibility and limits

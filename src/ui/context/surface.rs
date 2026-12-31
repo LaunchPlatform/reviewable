@@ -77,7 +77,7 @@ pub(in crate::ui) fn model_actions(
     if width < if effort { 374. } else { 238. } {
         return ui
             .vertical(|ui| {
-                model_picker(ui, selected, models, &models.connected);
+                model_picker(ui, selected, models, Picker::Ask);
                 ui.horizontal_wrapped(|ui| {
                     effort_picker(ui, *selected, models);
                     send_actions(ui, models.find(*selected), ready)
@@ -86,7 +86,7 @@ pub(in crate::ui) fn model_actions(
             })
             .inner;
     }
-    model_picker(ui, selected, models, &models.connected);
+    model_picker(ui, selected, models, Picker::Ask);
     if effort {
         effort_picker(ui, *selected, models);
     }
@@ -149,11 +149,16 @@ fn send_actions(
     )
 }
 
+pub(super) enum Picker {
+    Ask,
+    HttpConsole,
+}
+
 pub(super) fn model_picker(
     ui: &mut Ui,
     selected: &mut usize,
     models: &super::models::Registry,
-    agents: &[super::models::Target],
+    picker: Picker,
 ) {
     let width = ui.available_width().min(if ui.available_width() < 284. {
         136.
@@ -173,9 +178,25 @@ pub(super) fn model_picker(
                 .width(width)
                 .truncate()
                 .show_ui(ui, |ui| {
+                    let agents = match picker {
+                        Picker::Ask => models.connected.as_slice(),
+                        Picker::HttpConsole => &[],
+                    };
                     for m in agents.iter().chain(&models.items).filter(|m| m.available()) {
                         ui.selectable_value(selected, m.id, models.picker_label(m))
                             .on_hover_text(m.description());
+                    }
+                    if matches!(picker, Picker::Ask) {
+                        for (i, provider) in super::subscriptions::CLI.into_iter().enumerate() {
+                            let prefs = &models.cli[i];
+                            if !models.signed_in[i] && !prefs.selected.is_empty() {
+                                ui.separator();
+                                ui.strong(format!("{provider} · Sign in to use"));
+                                for name in prefs.names() {
+                                    ui.weak(name);
+                                }
+                            }
+                        }
                     }
                     ui.separator();
                     let manage = ui.add(kit::button("Manage AI models…"));

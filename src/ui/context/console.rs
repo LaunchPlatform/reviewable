@@ -215,7 +215,12 @@ impl Console {
         live: &super::live::Live,
     ) -> Option<Action> {
         let mut action = None;
-        super::surface::model_picker(ui, &mut self.model, models, &[]);
+        super::surface::model_picker(
+            ui,
+            &mut self.model,
+            models,
+            super::surface::Picker::HttpConsole,
+        );
         let target = models.find(self.model).filter(|t| !models.agent(t.id));
         if let Some(t) = target {
             ui.label(t.description());

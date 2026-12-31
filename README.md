@@ -100,8 +100,10 @@ and, where available, its reasoning effort. Effort applies to this model across
 the window. Leave it at **Model default** to use the provider’s preference. **Send** and **Retry** share your question
 and attached code immediately, without a second confirmation.
 The CLI sends it to its cloud service and uses your account's quota.
-**Disconnect** or close the app window to end the login. Each question starts
-a fresh conversation. The app leaves your terminal login alone.
+One login covers all your questions and models for that provider in this window.
+**Disconnect** or close the app window to end the login. If the session ends,
+your saved models appear under **Sign in to use**. Choose **Manage AI models…**
+and then **Connect** beside the provider. Each question starts a fresh conversation. The app leaves your terminal login alone.
 
 Each **Find** button looks for a saved CLI, then searches `PATH` and
 desktop fallback locations (including NixOS profiles). To pick another file,
