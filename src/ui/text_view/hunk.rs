@@ -101,20 +101,40 @@ impl Preview {
     fn paint_range(self, ui: &Ui, rows: &[RowGeom], viewport: Rect, opacity: f32) {
         let color = kit::accent(ui).gamma_multiply(opacity);
         let painter = ui.painter_at(viewport);
-        let x = self.gutter.right() - 5.;
+        let metrics = crate::ui::appearance::code_metrics(ui.ctx());
+        // The sign precedes a four-column number. Mirror the bracket when
+        // there are fewer than two blank columns between them.
+        let cell = ui.fonts_mut(|fonts| fonts.glyph_width(&metrics.font, '0'));
+        let (x, tip) = if self.last < 100 {
+            let sign = self.gutter.right() - metrics.gutter_w + super::GUTTER_MARK_X;
+            (sign + 1.5 * cell, sign + 2.65 * cell)
+        } else {
+            let right = self.gutter.right();
+            (right - 3., right - cell)
+        };
+        let stroke = (2., color);
+        let cap = x.min(tip)..=x.max(tip);
         let mut top = viewport.top();
         let mut bottom = viewport.bottom();
         for row in rows.iter().filter(|r| r.side == self.side) {
             if row.line_no == Some(self.first) {
-                top = row.rect.top() + 4.;
-                painter.circle_filled(pos2(x, top), 3., color);
+                top = if self.first == self.last {
+                    row.rect.top() + 3.
+                } else {
+                    row.rect.center().y
+                };
+                painter.hline(cap.clone(), top, stroke);
             }
             if row.line_no == Some(self.last) {
-                bottom = row.rect.bottom() - 4.;
-                painter.circle_filled(pos2(x, bottom), 3., color);
+                bottom = if self.first == self.last {
+                    row.rect.bottom() - 3.
+                } else {
+                    row.rect.center().y
+                };
+                painter.hline(cap.clone(), bottom, stroke);
             }
         }
-        painter.vline(x, top..=bottom, (2., color));
+        painter.vline(x, top..=bottom, stroke);
     }
 
     fn toolbar(
@@ -141,7 +161,7 @@ impl Preview {
                 self.bar,
                 6.,
                 ui.visuals().window_fill(),
-                ui.visuals().window_stroke(),
+                (1., kit::accent(ui).gamma_multiply(0.65)),
                 egui::StrokeKind::Inside,
             );
             let button = if self.bar.width() < BAR_WIDTH {

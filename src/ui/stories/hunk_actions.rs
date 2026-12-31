@@ -52,7 +52,7 @@ impl Example {
 
 impl StoryState for Example {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.label("Hover lines 5–8, then move up to Ask AI or Comment. Drag to select fewer lines. Switch to Split to try the removed lines.");
+        ui.label("Hover lines 5–8 or line 11 to see the bracket and matching toolbar. Drag to select fewer lines. Switch to Split to try the removed lines.");
         self.viewer.poll(ui.ctx());
         self.viewer
             .show(ui, &self.center, None, None, ("base", "head"), &|_| None);
