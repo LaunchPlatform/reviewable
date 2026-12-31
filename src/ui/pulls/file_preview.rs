@@ -458,14 +458,14 @@ impl State {
 
 impl Preview {
     #[cfg(feature = "storybook")]
-    pub(in crate::ui) const SAMPLE_AFTER: &'static str = "# Review checklist\n\nCheck the **release build** before merging. Wait 20 minutes for the smoke tests.\n\n- [x] Run tests\n- [x] Inspect the diagram\n- [ ] Tag the release\n\n## Release\n\n```rust\nlet batch = 25;\n// Wait between batches.\nlet delay = 30;\n```";
+    pub(in crate::ui) const SAMPLE_AFTER: &'static str = "# Review checklist\n\nCheck the **release build** before merging. Wait 20 minutes for the smoke tests.\n\n| Component | Props in | Events out | Stories |\n| --- | --- | --- | --- |\n| Sidebar | `SidebarProps` | `SidebarReport` | No repository; Search tab |\n| Command panel | `CommandPanelProps` | `CommandPanelReport` | Files; Diffs; Commands; Zen mode HUD; No workspace |\n| Tab bar | `TabBarProps` | `TabBarEvent` | Many tabs; Narrow window |\n\n### Test machines\n\n| Platform | Display | Theme |\n| --- | --- | --- |\n| Linux | 1920 × 1080 | Dark |\n| Steam Deck | 1280 × 800 | Dark |\n| macOS | 2560 × 1600 | Light |\n| Windows | 1366 × 768 | Dark |\n\n### Release channels\n\n| Channel | Build | Lead | Wait | Region |\n| --- | --- | --- | --- | --- |\n| Canary | rc.3 | Sam | 10 min | US |\n| Preview | rc.2 | Jo | 15 min | UK |\n| Beta | rc.2 | Alex | 20 min | APAC |\n| Stable | rc.1 | Morgan | 1 day | Global |\n\n- [x] Run tests\n- [x] Inspect the diagram\n- [ ] Tag the release\n\n## Release\n\n```rust\nlet batch = 25;\n// Wait between batches.\nlet delay = 30;\n```";
 
     #[cfg(feature = "storybook")]
     pub(in crate::ui) fn sample_diff(&mut self, ctx: &egui::Context) {
         if self.started.is_none() {
             self.started = Some(Instant::now());
             self.pending = Worker::queued(Priority::Visible, ctx.clone(), move |cancel| {
-                let before = "# Review checklist\n\nCheck the **debug build** before merging. Wait 10 minutes for the smoke tests.\n\n- [x] Run tests\n- [ ] Inspect the diagram\n\n## Release\n\n```rust\nlet batch = 10;\n// Wait between batches.\nlet delay = 60;\n```";
+                let before = "# Review checklist\n\nCheck the **debug build** before merging. Wait 10 minutes for the smoke tests.\n\n| Component | Props in | Events out | Stories |\n| --- | --- | --- | --- |\n| Sidebar | `SidebarProps` | `SidebarReport` | No repository; Search tab |\n| Command panel | `CommandPanelProps` | `CommandPanelReport` | Files; Diffs; Commands; No workspace |\n| Tab bar | `TabBarProps` | `TabBarEvent` | Many tabs; Narrow window |\n\n### Test machines\n\n| Platform | Display | Theme |\n| --- | --- | --- |\n| Linux | 1920 × 1080 | Dark |\n| macOS | 2560 × 1600 | Light |\n| Windows | 1366 × 768 | Dark |\n| Linux VM | 1024 × 768 | Light |\n\n### Release channels\n\n| Channel | Owner | Wait | Region | Ticket |\n| --- | --- | --- | --- | --- |\n| Canary | Sam | 5 min | US | R1 |\n| Beta | Alex | 20 min | EU | R2 |\n| Pilot | Kim | 1 hour | EU | R3 |\n| Stable | Riley | 1 day | Global | R4 |\n\n- [x] Run tests\n- [ ] Inspect the diagram\n\n## Release\n\n```rust\nlet batch = 10;\n// Wait between batches.\nlet delay = 60;\n```";
                 let after = Self::SAMPLE_AFTER;
                 let patch = crate::git::full_file_diff(Some(before), Some(after)).ok()?;
                 let mut parsed = crate::diff::parse_unified(&patch);

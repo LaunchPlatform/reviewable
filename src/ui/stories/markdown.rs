@@ -27,7 +27,7 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             folder: "Integrations/Files",
-            tags: &["markdown", "preview"],
+            tags: &["markdown", "preview", "table"],
             group: "Markdown",
             name: "Review rendered changes",
             make: || {

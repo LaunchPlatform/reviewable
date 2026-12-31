@@ -15,7 +15,7 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct Row {
-    revision: Option<Box<crate::shell::markdown::Cell>>,
+    revision: Option<Box<edits::Revision>>,
     before: Range<usize>,
     after: Range<usize>,
     hunks: Range<usize>,
@@ -178,7 +178,24 @@ pub(super) fn align(
                     return None;
                 }
                 if row.before.len() == 1 && row.after.len() == 1 {
-                    row.revision = edits::revision(old_block, new_block).map(Box::new);
+                    // Translate one-based source lines to zero-based table rows.
+                    // The delimiter line belongs to the header.
+                    let relative = |side: &[usize], start, line: Option<(u32, u32)>| {
+                        let first = side.partition_point(|&pos| pos < start);
+                        let offset = crate::idx(line?.0).checked_sub(first + 1)?;
+                        Some(offset.saturating_sub(1))
+                    };
+                    let targets = marks[row.hunks.clone()].iter().map(|mark| {
+                        (
+                            relative(&old, left[left_start].start, mark.removed),
+                            relative(&new, right[right_start].start, mark.added),
+                        )
+                    });
+                    row.revision =
+                        edits::Revision::merge(old_block, new_block, targets).map(Box::new);
+                    if row.revision.is_some() {
+                        continue;
+                    }
                 }
                 edits::compare(old_block, new_block);
             }
@@ -248,6 +265,7 @@ impl Preview {
 #[derive(Default)]
 pub(super) struct Measurements {
     revisions: super::super::markdown::Layout,
+    table_offset: Option<(usize, f32)>,
     source: super::super::markdown::Layout,
     before: super::super::markdown::Layout,
     rows: [super::super::markdown::Layout; 2],
@@ -315,6 +333,11 @@ impl View<'_> {
                         target = row.annotations(ui, active, self.gutter);
                     }
                     if paired {
+                        let offset = self
+                            .measurements
+                            .table_offset
+                            .filter(|(hunk, _)| Some(*hunk) == active)
+                            .map_or(0., |(_, y)| y);
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = gap;
                             for side in 0..2 {
@@ -326,15 +349,30 @@ impl View<'_> {
                                     ));
                                     ui.spacing_mut().item_spacing.x = 8.;
                                     if side == 0 {
+                                        ui.add_space(offset.max(0.));
                                         target = self.source(ui, rows, index, active);
                                     } else {
-                                        self.unified(ui, row);
+                                        ui.add_space((-offset).max(0.));
+                                        if let Some(rendered) = self.unified(ui, row, active)
+                                            && let (Some(hunk), Some(source)) = (active, target)
+                                        {
+                                            // Align the two edits when different wrapping or row
+                                            // heights would put one outside the viewport.
+                                            let delta = rendered.top() - source.top();
+                                            if delta.abs() > ui.clip_rect().height() * 0.25 {
+                                                self.measurements.table_offset =
+                                                    Some((hunk, offset + delta));
+                                                ui.ctx().request_discard("align linked table edit");
+                                            }
+                                            target =
+                                                Some(if delta > 0. { rendered } else { source });
+                                        }
                                     }
                                 });
                             }
                         });
                     } else {
-                        self.unified(ui, row);
+                        target = self.unified(ui, row, active).or(target);
                     }
                 })
                 .response;
@@ -418,25 +456,20 @@ impl View<'_> {
         }
     }
 
-    fn unified(&mut self, ui: &mut Ui, row: &Row) {
-        if let Some(cell) = &row.revision {
+    fn unified(&mut self, ui: &mut Ui, row: &Row, active: Option<usize>) -> Option<egui::Rect> {
+        if let Some(revision) = &row.revision {
+            let mut target = None;
             let rect = Frame::NONE
                 .inner_margin(5)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width().max(1.));
-                    self.measurements.revisions.static_row(
+                    target = revision.show(
                         ui,
+                        self.selection,
+                        &mut self.measurements.revisions,
                         self.after.document.0.len(),
                         row.after.start,
-                        |ui| {
-                            super::super::markdown::line(
-                                ui,
-                                cell,
-                                None,
-                                Some(self.selection),
-                                &mut None,
-                            );
-                        },
+                        active.map(|i| i - row.hunks.start),
                     );
                 })
                 .response
@@ -447,6 +480,7 @@ impl View<'_> {
                 (2., ui.visuals().hyperlink_color),
             );
             if self.gutter >= 100.
+                && row.hunks.len() == 1
                 && let (Some(old), Some(new)) = (row.old_line, row.new_line)
             {
                 ui.painter().text(
@@ -457,12 +491,13 @@ impl View<'_> {
                     ui.visuals().weak_text_color(),
                 );
             }
-            return;
+            return target;
         }
         if row.changed() {
             self.block(ui, row, LineKind::Removed);
         }
         self.block(ui, row, LineKind::Added);
+        None
     }
 
     fn block(&mut self, ui: &mut Ui, row: &Row, side: LineKind) {
@@ -554,6 +589,10 @@ impl Row {
     // Leave the reading column intact. A narrow viewport keeps excerpts
     // inline, while a wide one has enough room for a separate margin note.
     fn annotations(&self, ui: &mut Ui, focus: Option<usize>, gutter: f32) -> Option<egui::Rect> {
+        // Merged tables already show every edit and provide their own jump targets.
+        if matches!(self.revision.as_deref(), Some(edits::Revision::Table(..))) {
+            return None;
+        }
         let multiple = self.hunks.len() > 1;
         let em = egui::TextStyle::Body.resolve(ui.style()).size;
         if gutter < (if multiple { 12. } else { 6. }) * em + 24. {
@@ -769,6 +808,58 @@ mod tests {
     }
 
     #[test]
+    fn single_table_edit_is_one_revision_in_both_preview_modes() {
+        let old = "| Component | Props | Stories |\n| --- | --- | --- |\n| Sidebar | A | Empty |\n| Commands | B | Files |\n| Tabs | C | Many |";
+        let new = old.replace("Files", "Files, Zen");
+        for mode in [Layout::Unified, Layout::Linked] {
+            let rows = compare(old, &new);
+            assert_eq!((rows[0].old_line, rows[0].new_line), (Some(4), Some(4)));
+            assert_eq!(rows[0].targets.len(), 1);
+            let mut doc = super::super::Prepared::from(Markdown::parse(&new));
+            doc.comparison = Some((Markdown::parse(old), rows));
+            let mut preview = Preview {
+                ready: Some(doc),
+                ..Preview::default()
+            };
+            let mut output = egui::Context::default().run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1400., 900.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| preview.show(ui, mode, None),
+            );
+            output.textures_delta.clear();
+            let labels: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|item| match &item.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                labels.iter().filter(|&&s| s == "Component").count(),
+                1,
+                "{labels:?}"
+            );
+            assert!(
+                labels.contains(&"Commands") && labels.contains(&"Files, Zen"),
+                "{labels:?}"
+            );
+            for label in ["Sidebar", "Tabs", "Props", "A", "B", "C"] {
+                assert_eq!(
+                    labels.iter().filter(|&&s| s == label).count(),
+                    1,
+                    "{labels:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn changing_table_contents_does_not_duplicate_following_prose() {
         let rows = compare(
             "| col |\n| --- |\n| old |\n\nEnd",
@@ -823,6 +914,113 @@ mod tests {
                 assert!(rect.top() > 1000. && rect.height() < 100.);
             })
             .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn table_edits_render_once_without_inline_or_margin_excerpts() {
+        let old = "| Platform |\n| --- |\n| Linux |\n| macOS |\n| Windows |\n| Linux VM |";
+        let new = "| Platform |\n| --- |\n| Linux |\n| Steam Deck |\n| macOS |\n| Windows |";
+        let rows = compare(old, new);
+        assert_eq!(rows[0].hunks, 0..2);
+        let mut doc = super::super::Prepared::from(Markdown::parse(new));
+        doc.comparison = Some((Markdown::parse(old), rows));
+        let mut preview = Preview {
+            ready: Some(doc),
+            ..Preview::default()
+        };
+        for width in [600., 1500.] {
+            let mut output = egui::Context::default().run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 600.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| preview.show(ui, Layout::Unified, Some(1)),
+            );
+            output.textures_delta.clear();
+            let labels: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|item| match &item.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                !labels
+                    .iter()
+                    .any(|s| s.starts_with("Change ") || s.contains(['|', '→'])),
+                "{labels:?}"
+            );
+            for name in ["Steam Deck", "Linux VM"] {
+                assert_eq!(
+                    labels.iter().filter(|&&s| s == name).count(),
+                    1,
+                    "{labels:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn table_header_and_first_row_have_distinct_jump_targets() {
+        let old = format!(
+            "| Name | Count |\n| --- | --- |\n| First | 1 |\n{}| Last | 100 |",
+            "| Same | 5 |\n".repeat(90)
+        );
+        let new = old
+            .replace("Count", "Total")
+            .replace("First | 1", "First | 2")
+            .replace("100", "200");
+        let rows = compare(&old, &new);
+        assert_eq!(rows[0].hunks, 0..3);
+        let Some(edits::Revision::Table(_, _, targets)) = rows[0].revision.as_deref() else {
+            panic!("expected one table");
+        };
+        assert_eq!(targets, &[0, 1, 92]);
+    }
+
+    #[test]
+    fn linked_table_keeps_the_edit_beside_its_source() {
+        let old = format!(
+            "| Name | Count |\n| --- | --- |\n{}| Last | 100 |",
+            "| Same | 1 |\n".repeat(90)
+        );
+        let new = old.replace("100", "200");
+        let mut doc = super::super::Prepared::from(Markdown::parse(&new));
+        doc.comparison = Some((Markdown::parse(&old), compare(&old, &new)));
+        let mut preview = Preview {
+            ready: Some(doc),
+            ..Preview::default()
+        };
+        let ctx = egui::Context::default();
+        let mut visible = false;
+        let mut source_visible = false;
+        for frame in 0..12 {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 300.),
+                    )),
+                    time: Some(f64::from(frame) * 0.1),
+                    ..Default::default()
+                },
+                |ui| preview.show(ui, Layout::Linked, Some(0)),
+            );
+            let contains = |label| {
+                output.shapes.iter().any(|item| {
+                matches!(&item.shape, egui::Shape::Text(t) if t.galley.text() == label && item.clip_rect.contains(t.pos))
+            })
+            };
+            visible = contains("Last");
+            source_visible = contains("+ | Last | 200 |");
+            output.drop_without_applying_deltas();
+        }
+        assert!(visible, "the linked edit scrolled out of view");
+        assert!(source_visible, "the source edit scrolled out of view");
     }
 
     #[test]
