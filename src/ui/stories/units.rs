@@ -231,6 +231,12 @@ impl StoryState for Question {
             };
             self.visited |= card
                 .show(ui, |ui, disclosure| {
+                    crate::ui::context::widgets::thinking(
+                        ui,
+                        "Checked the fields on the key.",
+                        &[],
+                        crate::ui::context::Status::Complete,
+                    );
                     disclosure
                         .unwrap_or(thread::Collapsed(false))
                         .show_body(ui, |ui| {

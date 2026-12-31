@@ -297,6 +297,7 @@ impl ChatAnnotation<'_> {
                 },
             );
             ui.add(egui::Label::new(self.question).wrap());
+            ui.add(egui::Separator::default().spacing(1.));
             content(ui, disclosure);
             jump
         })
