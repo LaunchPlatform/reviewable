@@ -3122,6 +3122,6 @@ fn composer_keeps_focus_when_the_last_queue_row_leaves() {
     frame(vec![]);
     frame(vec![egui::Event::Text(" second".into())]);
     super::with(&ctx, |s| {
-        assert_eq!(s.book.sessions.chats[0].input.draft, "first second")
+        assert_eq!(s.book.sessions.chats[0].input.draft, "first second");
     });
 }
