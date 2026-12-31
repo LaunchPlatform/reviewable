@@ -966,6 +966,41 @@ mod tests {
     }
 
     #[test]
+    fn picker_keeps_sign_in_hints_scoped_to_the_provider_and_composer() {
+        use super::super::surface::{Picker, model_picker};
+        let (mut registry, _) = Registry::example();
+        // Codex is signed in but its catalog no longer includes the saved model.
+        registry.cli[0].selected.push("missing".into());
+        registry.signed_in[0] = true;
+        registry.cli[1].selected.push("grok-fast".into());
+        for console in [false, true] {
+            let mut selected = 0;
+            let mut click = clicks(|ui| {
+                let picker = if console {
+                    Picker::HttpConsole
+                } else {
+                    Picker::Ask
+                };
+                model_picker(ui, &mut selected, &registry, picker);
+            });
+            click("Select model", &[], &[]);
+            if console {
+                click(
+                    "Local",
+                    &["Local"],
+                    &["Sign in to use", "Grok Fast", "Missing"],
+                );
+            } else {
+                click(
+                    "Local",
+                    &["Local", "Grok Build · Sign in to use", "Grok Fast"],
+                    &["Codex CLI · Sign in to use", "Missing"],
+                );
+            }
+        }
+    }
+
+    #[test]
     fn saved_cli_connect_opens_the_guide_directly() {
         let mut registry = Registry::signed_out_example();
         let mut click = settings_clicks(&mut registry);

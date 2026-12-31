@@ -149,6 +149,7 @@ fn send_actions(
     )
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Picker {
     Ask,
     HttpConsole,
