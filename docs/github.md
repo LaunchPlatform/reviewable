@@ -128,7 +128,7 @@ Hover over a code block to copy its source. Fenced code uses the source viewerâ€
 
 **Settings â†’ Markdown resources** lists the HTTPS sites allowed to load images automatically across projects, including PR descriptions and discussions. The defaults cover GitHub media and the GitHub attachment path. Add or remove individual sites here. The `markdown_resources` array in `settings.json` accepts exact HTTPS origins such as `https://images.example.org`. An empty list disables automatic loading except for separately authorized PRs.
 
-A warning lists blocked sites before the preview contacts them. **Allow once** applies to the listed images until you switch versions or leave the preview. **Add to allowlist** saves the selected site across projects. **Open settings** lets you review or revoke access. Each preview considers the first 12 supported images and uses the same download limits as PRs.
+A warning lists blocked sites before the preview contacts them. **Allow once** applies to the listed images until you switch versions or close the document. **Add to allowlist** saves the selected site across projects. **Open settings** lets you review or revoke access. Each preview considers the first 12 supported images and uses the same download limits as PRs.
 
 ## PR Markdown and images
 
