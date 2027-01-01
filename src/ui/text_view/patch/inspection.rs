@@ -1,11 +1,12 @@
 //! Route shared editor interactions to the two comparison blobs only.
 use super::{ComparisonIndexes, PatchNavigation, PatchState};
 use crate::symbols::{ReferenceLookup, SymbolIndex, SymbolMark};
-use crate::ui::context::widgets::ToolTab;
+use crate::ui::ai::widgets::ToolTab;
 use crate::ui::{
     Cmd, CursorInfo, EdgeCursor, Hover, IdentHit, SourceDocument, SymbolPin, app, call_path,
-    context::panel::{self, ContextEvent, ContextPane, ContextUiState},
+    inspection::{self as panel, InspectionEvent, InspectionSource},
     text_view::DragState,
+    tool_dock::ToolDockState,
 };
 
 #[derive(Default)]
@@ -22,12 +23,12 @@ pub(super) struct Interactions {
 impl ComparisonIndexes {
     pub(super) fn source<'a>(
         &'a self,
-        pane: ContextPane,
+        pane: InspectionSource,
         path: &'a str,
     ) -> (&'a SymbolIndex, &'a str) {
         match pane {
-            ContextPane::Current => (&self.after, path),
-            ContextPane::Before => (&self.before, &self.before_path),
+            InspectionSource::After | InspectionSource::File => (&self.after, path),
+            InspectionSource::Before => (&self.before, &self.before_path),
         }
     }
 }
@@ -40,7 +41,10 @@ impl Interactions {
         let (Some(line), Some(column)) = (h.line, h.column) else {
             return Vec::new();
         };
-        let (index, file) = indexes.source(h.context_pane.unwrap_or(ContextPane::Current), &h.file);
+        let (index, file) = indexes.source(
+            h.inspection_source.unwrap_or(InspectionSource::After),
+            &h.file,
+        );
         index.occurrence_marks(file, line, column, &h.name)
     }
 }
@@ -72,7 +76,7 @@ impl PatchState {
     pub(super) fn definition(
         &mut self,
         current: &str,
-        pane: ContextPane,
+        pane: InspectionSource,
         symbol: &crate::symbols::Symbol,
         target: crate::ui::tabs::TabTarget,
         from: Option<u32>,
@@ -98,13 +102,13 @@ impl PatchState {
     pub(super) fn go_to(
         &mut self,
         current: &str,
-        pane: ContextPane,
+        pane: InspectionSource,
         path: &str,
         line: u32,
         span: Option<(usize, usize)>,
         from: Option<u32>,
     ) {
-        if pane == ContextPane::Current && current != path {
+        if pane != InspectionSource::Before && current != path {
             self.request_navigation(PatchNavigation::File {
                 from,
                 file: crate::shell::PullFile {
@@ -124,7 +128,7 @@ impl PatchState {
         }
     }
 
-    pub(in crate::ui) fn take_context_request(&mut self) -> bool {
+    pub(in crate::ui) fn take_inspection_request(&mut self) -> bool {
         std::mem::take(&mut self.interactions.reveal_panel)
     }
 
@@ -146,13 +150,13 @@ impl PatchState {
         let hover_hit = hit.as_ref().map(|h| {
             let (index, file) = self
                 .indexes
-                .source(h.context_pane.unwrap_or(ContextPane::Current), path);
+                .source(h.inspection_source.unwrap_or(InspectionSource::After), path);
             app::hover_hit(h, app::toolbar_offers(index, file, h))
         });
         actions.editor_symbol = hit.as_ref().and_then(|h| {
             let (index, file) = self
                 .indexes
-                .source(h.context_pane.unwrap_or(ContextPane::Current), path);
+                .source(h.inspection_source.unwrap_or(InspectionSource::After), path);
             index.symbol_address(file, h.line?, h.column?, &h.name)
         });
         let interactive = self.interactive.upgrade();
@@ -197,7 +201,7 @@ impl PatchState {
                 let from = self.code.type_hover.as_ref().map(|pending| pending.line);
                 self.go_to(
                     path,
-                    ContextPane::Current,
+                    InspectionSource::After,
                     &target.path,
                     target.line,
                     None,
@@ -207,9 +211,15 @@ impl PatchState {
             return true;
         }
         let pane = match cmd {
-            Cmd::CallPath { context_pane, .. }
-            | Cmd::References { context_pane, .. }
-            | Cmd::Goto { context_pane, .. } => context_pane.unwrap_or(ContextPane::Current),
+            Cmd::CallPath {
+                inspection_source, ..
+            }
+            | Cmd::References {
+                inspection_source, ..
+            }
+            | Cmd::Goto {
+                inspection_source, ..
+            } => inspection_source.unwrap_or(InspectionSource::After),
             _ => return false,
         };
         let (index, file) = self.indexes.source(pane, path);
@@ -258,7 +268,7 @@ impl PatchState {
                 if let Some(symbol) = &info.best {
                     self.definition(path, pane, symbol, (*new_tab).into(), *line);
                 }
-                panel::place_context_click(&mut self.panes, pane, info);
+                panel::place_inspection_click(&mut self.panes, pane, info);
                 return true;
             }
             _ => return false,
@@ -273,8 +283,8 @@ impl PatchState {
 
     // The After path belongs to the comparison. Keep the exact
     // graph, its in-flight refresh and the next call site together.
-    fn take_path_context(&mut self) -> (panel::ContextPanes, Option<EdgeCursor>) {
-        let mut panes = panel::ContextPanes::default();
+    fn take_path_inspections(&mut self) -> (panel::InspectionPanes, Option<EdgeCursor>) {
+        let mut panes = panel::InspectionPanes::default();
         let mut edge = None;
         if let Some(path) = self.panes.current_path.take() {
             panes.current_path = Some(path);
@@ -286,16 +296,16 @@ impl PatchState {
     }
 
     pub(in crate::ui) fn switch_file(&mut self) {
-        let (panes, edge) = self.take_path_context();
+        let (panes, edge) = self.take_path_inspections();
         self.clear_document();
-        self.restore_jump_context(panes, edge);
+        self.restore_jump_inspections(panes, edge);
     }
 
-    pub(in crate::ui) fn take_jump_context(
+    pub(in crate::ui) fn take_jump_inspections(
         &mut self,
         view: &crate::shell::ViewSnapshot,
-    ) -> Option<(panel::ContextPanes, Option<EdgeCursor>)> {
-        let (mut panes, edge) = self.take_path_context();
+    ) -> Option<(panel::InspectionPanes, Option<EdgeCursor>)> {
+        let (mut panes, edge) = self.take_path_inspections();
         // References only follow their own link. The before side is file-local.
         if let Some(target) = self.interactions.reference_jump.take()
             && let Some(visit) = &view.pull
@@ -314,9 +324,9 @@ impl PatchState {
         (panes.current_path.is_some() || panes.current_refs.is_some()).then_some((panes, edge))
     }
 
-    pub(in crate::ui) fn restore_jump_context(
+    pub(in crate::ui) fn restore_jump_inspections(
         &mut self,
-        panes: panel::ContextPanes,
+        panes: panel::InspectionPanes,
         edge: Option<EdgeCursor>,
     ) {
         self.panes = panes;
@@ -325,13 +335,13 @@ impl PatchState {
 
     pub(super) fn follow_link(
         &mut self,
-        event: &ContextEvent,
+        event: &InspectionEvent,
         tab: ToolTab,
-        state: &mut ContextUiState,
+        state: &mut ToolDockState,
         current: &str,
     ) -> bool {
         let (pane, path, line, span) = match event {
-            ContextEvent::OpenReference {
+            InspectionEvent::OpenReference {
                 path,
                 pane,
                 line,
@@ -339,8 +349,8 @@ impl PatchState {
                 end,
                 ..
             } => (*pane, path.clone(), *line, Some((*start, *end))),
-            ContextEvent::OpenSymbol {
-                pane: ContextPane::Current,
+            InspectionEvent::OpenSymbol {
+                pane: pane @ (InspectionSource::After | InspectionSource::File),
                 path,
                 line,
                 address,
@@ -356,15 +366,17 @@ impl PatchState {
                     ToolTab::Chat(_) => false,
                 } =>
             {
-                (ContextPane::Current, path.clone(), *line, None)
+                (*pane, path.clone(), *line, None)
             }
-            ContextEvent::CycleEdge { pane, .. } | ContextEvent::Retarget { pane, .. } => {
+            InspectionEvent::CycleEdge { pane, .. } | InspectionEvent::Retarget { pane, .. } => {
                 let index = match pane {
-                    ContextPane::Current => self.project.as_deref().unwrap_or(&self.indexes.after),
-                    ContextPane::Before => &self.indexes.before,
+                    InspectionSource::After | InspectionSource::File => {
+                        self.project.as_deref().unwrap_or(&self.indexes.after)
+                    }
+                    InspectionSource::Before => &self.indexes.before,
                 };
-                let ContextEvent::CycleEdge { from, to, .. } = event else {
-                    if let ContextEvent::Retarget { address, .. } = event
+                let InspectionEvent::CycleEdge { from, to, .. } = event else {
+                    if let InspectionEvent::Retarget { address, .. } = event
                         && let Some(view) = call_path::CallPathView::retarget(index, address)
                     {
                         panel::place_indexed_path(
@@ -379,7 +391,7 @@ impl PatchState {
                 let sites =
                     crate::symbols::sites_for_edge(self.panes.edge_index(*pane, index), from, to);
                 let cursor =
-                    &mut self.interactions.edges[usize::from(*pane == ContextPane::Before)];
+                    &mut self.interactions.edges[usize::from(*pane == InspectionSource::Before)];
                 let Some(site) = call_path::advance_edge(cursor, from, to, &sites) else {
                     return false;
                 };
@@ -393,7 +405,7 @@ impl PatchState {
             _ => return false,
         };
         self.go_to(current, pane, &path, line, span, None);
-        if pane == ContextPane::Current
+        if pane != InspectionSource::Before
             && current != path
             && tab == ToolTab::References
             && let Some(PatchNavigation::File { file, .. }) = &self.navigation
@@ -431,7 +443,7 @@ fn pr_definition_flashes_the_identifier_in_a_multiline_declaration() {
         from_diff: true,
         new_tab: false,
         role: crate::symbols::NameRole::Value,
-        context_pane: Some(ContextPane::Current),
+        inspection_source: Some(InspectionSource::After),
     };
     viewer.symbol_action(&cmd, path);
     assert_eq!(viewer.jump.expect("resolved type").line, 2);

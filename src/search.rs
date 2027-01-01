@@ -817,7 +817,7 @@ mod tests {
     #[test]
     fn searches_whole_project_groups_by_sorted_file_and_skips_build_and_binary_files() {
         let dir = TempDir::with_files(
-            "global-search-basic",
+            "project-search-basic",
             &[
                 ("src/b.rs", "fn beta() {\n    let target = 1;\n}\n"),
                 ("src/a.rs", "let TARGET = target + 2;\n"),
@@ -863,7 +863,7 @@ mod tests {
     #[test]
     fn respects_case_sensitivity_and_whole_word_boundaries() {
         let dir = TempDir::with_files(
-            "global-search-opts",
+            "project-search-opts",
             &[(
                 "src/lib.rs",
                 "let foo = 1;\nlet Foo = 2;\nlet foobar = foo_bar + bar_foo;\nfn call(foo: i32) {}\n",
@@ -902,7 +902,7 @@ mod tests {
     #[test]
     fn supports_include_and_exclude_glob_filters() {
         let dir = TempDir::with_files(
-            "global-search-globs",
+            "project-search-globs",
             &[
                 ("src/ui/sidebar.rs", "let needle = 1;\n"),
                 ("src/search.rs", "let needle = 2;\n"),
@@ -951,7 +951,7 @@ mod tests {
     #[test]
     fn handles_unicode_offsets_and_long_line_previews() {
         let dir = TempDir::with_files(
-            "global-search-unicode",
+            "project-search-unicode",
             &[("src/i18n.rs", "    let café = \"target\";\n")],
         );
         let results = search_project(
@@ -982,7 +982,7 @@ mod tests {
     #[test]
     fn reports_progress_and_stops_promptly_when_cancelled() {
         let dir = TempDir::with_files(
-            "global-search-cancel",
+            "project-search-cancel",
             &[
                 ("a.rs", "needle\n"),
                 ("b.rs", "needle\n"),

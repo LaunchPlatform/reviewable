@@ -41,7 +41,7 @@ impl DocumentJob {
             before_oid: session.before_oid().unwrap_or_default().to_owned(),
             after_oid: session.head_oid.clone(),
             old_path: session
-                .source_path(crate::ui::context::panel::ContextPane::Before, path)
+                .source_path(crate::ui::inspection::InspectionSource::Before, path)
                 .to_owned(),
             file_lines,
         })
@@ -68,7 +68,7 @@ fn run_highlight(job: DocumentJob, cancel: &AtomicBool) -> Option<HighlightDone>
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        let new_side = crate::highlight::highlight_source(&job.path, &text).map(Arc::new);
+        let after_highlights = crate::highlight::highlight_source(&job.path, &text).map(Arc::new);
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
@@ -78,8 +78,8 @@ fn run_highlight(job: DocumentJob, cancel: &AtomicBool) -> Option<HighlightDone>
             before_oid: job.before_oid,
             after_oid: job.after_oid,
             file_lines: Some(lines),
-            new_side,
-            old_side: None,
+            after_highlights,
+            before_highlights: None,
         });
     }
     let new_blob = job.sources.as_ref().map_or_else(
@@ -93,7 +93,7 @@ fn run_highlight(job: DocumentJob, cancel: &AtomicBool) -> Option<HighlightDone>
         },
         |s| s.new.clone(),
     );
-    let new_side = new_blob
+    let after_highlights = new_blob
         .filter(|_| !cancel.load(Ordering::Relaxed))
         .and_then(|blob| blob.colors(&job.path));
     if cancel.load(Ordering::Relaxed) {
@@ -110,7 +110,7 @@ fn run_highlight(job: DocumentJob, cancel: &AtomicBool) -> Option<HighlightDone>
         },
         |s| s.old.clone(),
     );
-    let old_side = old_blob
+    let before_highlights = old_blob
         .filter(|_| !cancel.load(Ordering::Relaxed))
         .and_then(|blob| blob.colors(&job.old_path));
     if cancel.load(Ordering::Relaxed) {
@@ -122,8 +122,8 @@ fn run_highlight(job: DocumentJob, cancel: &AtomicBool) -> Option<HighlightDone>
         before_oid: job.before_oid,
         after_oid: job.after_oid,
         file_lines: None,
-        new_side,
-        old_side,
+        after_highlights,
+        before_highlights,
     })
 }
 
@@ -245,8 +245,8 @@ impl crate::ui::ReviewApp {
         if let Some(session) = &mut self.session {
             session.highlights = Some(FileHighlights {
                 path: done.path,
-                new_side: done.new_side,
-                old_side: done.old_side,
+                after_highlights: done.after_highlights,
+                before_highlights: done.before_highlights,
             });
         }
         self.sync_minimap();
@@ -448,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn a_three_dot_diff_colors_the_old_side_from_the_merge_base() {
+    fn a_three_dot_diff_colors_the_before_side_from_the_merge_base() {
         let temp = diverged();
         let cancel = AtomicBool::new(false);
         let highlight = |text| crate::highlight::highlight_source("lib.rs", text);
@@ -456,11 +456,17 @@ mod tests {
             .expect("un-cancelled highlight completes");
         assert_eq!(done.generation, 7);
         assert!(done.file_lines.is_none());
-        assert_eq!(done.new_side.as_deref(), highlight(FEATURE).as_ref());
-        assert_eq!(done.old_side.as_deref(), highlight(BASE).as_ref());
+        assert_eq!(
+            done.after_highlights.as_deref(),
+            highlight(FEATURE).as_ref()
+        );
+        assert_eq!(done.before_highlights.as_deref(), highlight(BASE).as_ref());
         let two_dot = run_highlight(job(&temp, DiffRange::TwoDot, None), &cancel)
             .expect("un-cancelled highlight completes");
-        assert_eq!(two_dot.old_side.as_deref(), highlight(MAIN_TIP).as_ref());
+        assert_eq!(
+            two_dot.before_highlights.as_deref(),
+            highlight(MAIN_TIP).as_ref()
+        );
     }
 
     #[test]
@@ -481,11 +487,11 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let colors = run_highlight(highlight, &cancel).unwrap();
         assert_eq!(
-            colors.old_side.as_deref(),
+            colors.before_highlights.as_deref(),
             crate::highlight::highlight_source("lib.rs", BASE).as_ref()
         );
         assert_eq!(
-            colors.new_side.as_deref(),
+            colors.after_highlights.as_deref(),
             crate::highlight::highlight_source("moved.rs", FEATURE).as_ref()
         );
         let result = super::run_scopes(scopes, &cancel).unwrap();
@@ -515,14 +521,14 @@ mod tests {
             &cancel,
         )
         .expect("un-cancelled highlight completes");
-        assert!(done.old_side.is_none());
+        assert!(done.before_highlights.is_none());
         assert!(
             done.file_lines
                 .as_ref()
                 .is_some_and(|returned| Arc::ptr_eq(returned, &lines))
         );
         assert_eq!(
-            done.new_side.as_deref(),
+            done.after_highlights.as_deref(),
             crate::highlight::highlight_source("lib.rs", "fn unsaved() {}").as_ref()
         );
     }
@@ -666,8 +672,8 @@ mod tests {
             before_oid: String::new(),
             after_oid: String::new(),
             file_lines: Some(Arc::clone(&lines_v1)),
-            new_side: highlighted.as_ref().map(Arc::clone),
-            old_side: None,
+            after_highlights: highlighted.as_ref().map(Arc::clone),
+            before_highlights: None,
         });
         assert!(
             app.session.as_ref().expect("session").highlights.is_none(),
@@ -681,8 +687,8 @@ mod tests {
             before_oid: String::new(),
             after_oid: String::new(),
             file_lines: Some(Arc::clone(&lines_v1)),
-            new_side: highlighted.as_ref().map(Arc::clone),
-            old_side: None,
+            after_highlights: highlighted.as_ref().map(Arc::clone),
+            before_highlights: None,
         });
         assert!(
             app.session.as_ref().expect("session").highlights.is_some(),
@@ -703,8 +709,8 @@ mod tests {
             before_oid: String::new(),
             after_oid: String::new(),
             file_lines: Some(lines_v1),
-            new_side: highlighted,
-            old_side: None,
+            after_highlights: highlighted,
+            before_highlights: None,
         });
         assert!(
             app.session.as_ref().expect("session").highlights.is_none(),
@@ -850,8 +856,8 @@ mod tests {
         if let Some(session) = &mut app.session {
             session.highlights = Some(crate::ui::FileHighlights {
                 path: "src/lib.rs".to_owned(),
-                new_side: hl,
-                old_side: None,
+                after_highlights: hl,
+                before_highlights: None,
             });
         }
         app.sync_minimap();

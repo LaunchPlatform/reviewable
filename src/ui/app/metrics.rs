@@ -63,8 +63,8 @@ pub(super) struct Pass {
     pub(super) top: Duration,
     pub(super) status: Duration,
     pub(super) sidebar: Duration,
-    pub(super) center: Duration,
-    pub(super) context: Duration,
+    pub(super) document: Duration,
+    pub(super) tool_dock: Duration,
 }
 
 struct Sample {
@@ -160,8 +160,8 @@ impl Window {
         let pass = sample.pass;
         frame[0] += sample.total;
         frame[1] += pass.sidebar;
-        frame[2] += pass.center;
-        frame[3] += pass.context;
+        frame[2] += pass.document;
+        frame[3] += pass.tool_dock;
         frame[4] += pass.top;
         frame[5] += pass.status;
         for cause in sample.causes {
@@ -207,7 +207,7 @@ impl Window {
                 |((file, line), count)| format!("{file}:{line}x{count}"),
             );
         format!(
-            "UI {hz:.1} fps {n} frames/{} passes | p95 ms total {:.2} sidebar {:.2} center {:.2} context {:.2} top {:.2} status {:.2} | max {peak:.2} | over 60/120 Hz {}/{} | top request {request}",
+            "UI {hz:.1} fps {n} frames/{} passes | p95 ms total {:.2} sidebar {:.2} document {:.2} tool_dock {:.2} top {:.2} status {:.2} | max {peak:.2} | over 60/120 Hz {}/{} | top request {request}",
             self.passes,
             p95(0),
             p95(1),

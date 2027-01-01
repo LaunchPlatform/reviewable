@@ -4,7 +4,7 @@ use super::CodeSelection;
 use super::DiffMode;
 use super::JumpLoad;
 use super::SourceDocument;
-use super::context::panel::ContextPane;
+use super::inspection::InspectionSource;
 
 /// A jump keeps the whole file, same as selecting the file from the change list.
 pub(super) const JUMP_DIFF_CONTEXT: u32 = crate::git::FULL_FILE_CONTEXT;
@@ -351,7 +351,7 @@ impl super::ReviewApp {
         &self,
         address: &str,
         name: &str,
-        pane: ContextPane,
+        pane: InspectionSource,
     ) -> Option<crate::shell::ViewSnapshot> {
         let session = self.session.as_ref()?;
         let index = session.index_for(pane)?;
@@ -391,11 +391,11 @@ impl super::ReviewApp {
         line: u32,
         name: &str,
         source: JumpSource,
-        pane: ContextPane,
+        pane: InspectionSource,
     ) -> crate::shell::ViewSnapshot {
         let mut view = self.jumped_view(path, line, name, source);
         if matches!(source, JumpSource::Diff) {
-            let before = pane == ContextPane::Before;
+            let before = pane == InspectionSource::Before;
             view.highlight_source = Some(if before {
                 crate::diff::SourceSide::Before
             } else {
@@ -428,9 +428,9 @@ impl super::ReviewApp {
             return String::new();
         }
         let pane = if side == Some(0) {
-            ContextPane::Before
+            InspectionSource::Before
         } else {
-            ContextPane::Current
+            InspectionSource::After
         };
         let session = self.session.as_ref();
         let path = session.map_or(path, |session| session.source_path(pane, path));
@@ -445,8 +445,8 @@ impl super::ReviewApp {
                 return None;
             }
             match pane {
-                ContextPane::Before => session.before_oid(),
-                ContextPane::Current => Some(session.head_oid.as_str()),
+                InspectionSource::Before => session.before_oid(),
+                InspectionSource::After | InspectionSource::File => Some(session.head_oid.as_str()),
             }
         });
         if line == 0 {
@@ -466,8 +466,8 @@ impl super::ReviewApp {
                 }
             }
             PatchNavigation::File { file, from } => {
-                if let Some(view) = self.pulls.jump_view(ContextPane::Current, file) {
-                    self.record_patch_departure(ContextPane::Current, from, &view);
+                if let Some(view) = self.pulls.jump_view(InspectionSource::After, file) {
+                    self.record_patch_departure(InspectionSource::After, from, &view);
                     self.navigate(&view, TabTarget::Current);
                 }
             }
@@ -483,7 +483,7 @@ impl super::ReviewApp {
 
     fn record_patch_departure(
         &mut self,
-        pane: ContextPane,
+        pane: InspectionSource,
         from: Option<u32>,
         dest: &crate::shell::ViewSnapshot,
     ) {
@@ -1039,7 +1039,7 @@ mod tests {
             "lib.rs",
             source,
         ));
-        let pane = super::ContextPane::Current;
+        let pane = super::InspectionSource::After;
         let dest = app
             .definition_view(&address, "target", pane)
             .expect("definition");
@@ -1049,7 +1049,7 @@ mod tests {
         assert_eq!(target.token, "target");
         assert_eq!(target.source_path, "lib.rs");
         assert!(
-            app.definition_view(&address, "target", super::ContextPane::Before)
+            app.definition_view(&address, "target", super::InspectionSource::Before)
                 .is_none()
         );
         assert!(

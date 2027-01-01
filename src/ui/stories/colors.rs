@@ -1,7 +1,7 @@
 //! Live swatches from the same visual roles as the application.
 use super::{Story, StoryState};
 use crate::ui::kit::AnnotationKind;
-use crate::ui::{appearance, context::widgets, inline_annotations::thread, minimap, text_view};
+use crate::ui::{ai::widgets, appearance, inline_annotations::thread, minimap, text_view};
 use crate::{diff::LineKind, highlight::TokenKind};
 use egui::{Color32, RichText, Ui, vec2};
 
@@ -50,7 +50,7 @@ impl StoryState for Colors {
                     ("Annotation background", v.faint_bg_color),
                     ("Added line", thread::green(ui)),
                 ];
-                group(ui, "Context", &colors);
+                group(ui, "Inspection", &colors);
             });
             group(
                 ui,
@@ -110,7 +110,7 @@ impl StoryState for Colors {
 fn controls(ui: &mut Ui) {
     group(
         ui,
-        "Annotations · code, Context and minimap",
+        "Annotations · code, Inspection and minimap",
         &[AnnotationKind::Ai, AnnotationKind::Review].map(|kind| (kind.label(), kind.color(ui))),
     );
     group(

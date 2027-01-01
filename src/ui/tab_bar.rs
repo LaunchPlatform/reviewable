@@ -1047,7 +1047,7 @@ mod tests {
     #[test]
     fn arrows_share_the_file_header_and_leave_the_tab_strip_free() {
         use crate::shell::{TabStrip, ViewKind};
-        use crate::ui::{context::widgets, fixtures::view, kit};
+        use crate::ui::{ai::widgets, fixtures::view, kit};
         let ctx = egui::Context::default();
         kit::install_fonts(&ctx);
         let mut strip = TabStrip::new(view("src/main.rs", ViewKind::File, 0, ""));
@@ -1094,7 +1094,7 @@ mod tests {
     #[test]
     fn narrow_markdown_diff_keeps_the_filename_beside_history() {
         use crate::shell::{TabStrip, ViewKind};
-        use crate::ui::{DiffMode, context::widgets, fixtures::view, kit};
+        use crate::ui::{DiffMode, ai::widgets, fixtures::view, kit};
         let ctx = egui::Context::default();
         kit::install_fonts(&ctx);
         let strip = TabStrip::new(view("doc.md", ViewKind::File, 0, ""));

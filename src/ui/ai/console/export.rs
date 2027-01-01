@@ -1,6 +1,6 @@
 //! Export only AI requests observed in this window. Never read saved chats.
 use super::{Console, RAW, RequestStatus, Trace};
-use crate::ui::context::Worker;
+use crate::ui::ai::Worker;
 use egui::{Context, Ui};
 use serde::Serialize;
 use std::{
@@ -154,7 +154,7 @@ impl Console {
         }
     }
 
-    pub(in crate::ui::context) fn poll_export(&mut self, ctx: &Context) {
+    pub(in crate::ui::ai) fn poll_export(&mut self, ctx: &Context) {
         // A slow copy must never overwrite a newer clipboard choice. Dropping
         // this single-use receiver invalidates even a result already in flight.
         if self.export.job.is_some()

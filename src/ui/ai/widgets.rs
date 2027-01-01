@@ -1,21 +1,21 @@
 mod queue;
 use super::{
-    dock::{Tool, Windows},
-    panel::ContextUiState,
+    dock::ToolDockState,
+    dock::{DetachedTools, DockTool},
 };
 use crate::symbols::TestVisibility;
 use crate::ui::{
     DiffMode,
-    context::panel::ContextEvent,
     inline_annotations::thread::{Collapsed, ReplyButton, collapse_button, green},
     kit::{self, AnnotationKind, HoverActions, accent, action_label},
+    tool_dock::ToolDockEvent,
 };
 use egui::{Align, Frame, Layout, RichText, ScrollArea, Stroke, Ui, vec2};
 pub(in crate::ui) use queue::{QueueAction, Row, queued};
 
 // The tab bar and both inspection panes have different UI scopes.
 fn visibility_id() -> egui::Id {
-    egui::Id::unique("context-test-visibility")
+    egui::Id::unique("inspection-test-visibility")
 }
 
 pub(in crate::ui) fn test_visibility(ui: &Ui) -> TestVisibility {
@@ -143,36 +143,36 @@ impl<I: Default, M> ToolTabs<I, M> {
         }
     }
 
-    pub(in crate::ui) fn tool(&self) -> Tool {
+    pub(in crate::ui) fn tool(&self) -> DockTool {
         match self.selected_tool_tab {
-            ToolTab::Chat(_) => Tool::Ai,
-            _ => Tool::Context,
+            ToolTab::Chat(_) => DockTool::Ai,
+            _ => DockTool::Inspection,
         }
     }
 
-    pub(in crate::ui) fn tab(&self, tool: Tool) -> Option<ToolTab> {
+    pub(in crate::ui) fn tab(&self, tool: DockTool) -> Option<ToolTab> {
         match tool {
-            Tool::Ai => self.active_chat_index.map(ToolTab::Chat),
-            Tool::Context if self.tool() == Tool::Ai => Some(self.inspection),
-            Tool::Context => Some(self.selected_tool_tab),
+            DockTool::Ai => self.active_chat_index.map(ToolTab::Chat),
+            DockTool::Inspection if self.tool() == DockTool::Ai => Some(self.inspection),
+            DockTool::Inspection => Some(self.selected_tool_tab),
         }
     }
 
-    pub(in crate::ui) fn dock_event(&mut self, event: &ContextEvent) {
+    pub(in crate::ui) fn dock_event(&mut self, event: &ToolDockEvent) {
         match event {
-            ContextEvent::Expand(Tool::Ai)
-            | ContextEvent::Show(Tool::Ai)
-            | ContextEvent::DockBack(Tool::Ai)
-            | ContextEvent::Stack(_) => {
+            ToolDockEvent::Expand(DockTool::Ai)
+            | ToolDockEvent::Show(DockTool::Ai)
+            | ToolDockEvent::DockBack(DockTool::Ai)
+            | ToolDockEvent::Stack(_) => {
                 if let Some(i) = self.active_chat_index {
                     self.select(ToolTab::Chat(i));
                 } else {
                     self.create();
                 }
             }
-            ContextEvent::Expand(Tool::Context)
-            | ContextEvent::Show(Tool::Context)
-            | ContextEvent::DockBack(Tool::Context) => {
+            ToolDockEvent::Expand(DockTool::Inspection)
+            | ToolDockEvent::Show(DockTool::Inspection)
+            | ToolDockEvent::DockBack(DockTool::Inspection) => {
                 if let ToolTab::Chat(_) = self.selected_tool_tab {
                     self.select(self.inspection);
                 }
@@ -558,14 +558,14 @@ pub(in crate::ui) fn bubble(ui: &mut Ui, question: &str) {
 
 pub(in crate::ui) fn title_bar(
     ui: &mut Ui,
-    state: ContextUiState,
-    tool: Tool,
-) -> Option<ContextEvent> {
+    state: ToolDockState,
+    tool: DockTool,
+) -> Option<ToolDockEvent> {
     ui.horizontal(|ui| {
         ui.set_height(31.);
         ui.spacing_mut().item_spacing.x = 4.;
         let actions = HoverActions::for_title_bar(ui);
-        let draggable = !state.expanded && state.windows == Windows::None;
+        let draggable = !state.expanded && state.windows == DetachedTools::None;
         let start = ui.cursor().left();
         if draggable {
             // Keep the heading in place when the grip appears.
@@ -619,50 +619,54 @@ fn paint_grip(ui: &Ui, grip: &egui::Response) {
 
 fn panel_buttons(
     ui: &mut Ui,
-    state: ContextUiState,
-    tool: Tool,
+    state: ToolDockState,
+    tool: DockTool,
     actions: HoverActions,
-) -> Option<ContextEvent> {
+) -> Option<ToolDockEvent> {
     let button = |ui: &mut Ui, icon: &str, fallback: &str, tip: &str| {
         actions.show(ui, |ui| kit::compact_icon_button(ui, icon, fallback, tip))
     };
     if state.windows.contains(tool) {
         return button(ui, "arrow-square-in", "↙", "Dock back")
             .clicked()
-            .then_some(ContextEvent::DockBack(tool));
+            .then_some(ToolDockEvent::DockBack(tool));
     }
     let mut event = None;
-    let hide = if tool == Tool::Ai {
+    let hide = if tool == DockTool::Ai {
         "Hide AI"
     } else {
-        "Hide context"
+        "Hide Inspection"
     };
     if button(ui, "x", "×", hide).clicked() {
-        event = Some(ContextEvent::Hide);
+        event = Some(ToolDockEvent::Hide);
     }
     let (icon, hint, action) = if state.expanded {
-        ("corners-in", "Restore split view", ContextEvent::Restore)
+        (
+            "corners-in",
+            "Restore workspace layout",
+            ToolDockEvent::Restore,
+        )
     } else {
         (
             "corners-out",
-            if tool == Tool::Ai {
+            if tool == DockTool::Ai {
                 "Expand AI"
             } else {
-                "Expand Context"
+                "Expand Inspection"
             },
-            ContextEvent::Expand(tool),
+            ToolDockEvent::Expand(tool),
         )
     };
     if button(ui, icon, "□", hint).clicked() {
         event = Some(action);
     }
-    let pop = if tool == Tool::Ai {
-        "Pop out AI"
+    let pop = if tool == DockTool::Ai {
+        "Detach AI"
     } else {
-        "Pop out Context"
+        "Detach Inspection"
     };
     if button(ui, "arrow-square-out", "↗", pop).clicked() {
-        event = Some(ContextEvent::PopOut(tool));
+        event = Some(ToolDockEvent::PopOut(tool));
     }
     event
 }
@@ -671,11 +675,11 @@ impl<I: Default, M> ToolTabs<I, M> {
     pub(in crate::ui) fn header(
         &mut self,
         ui: &mut Ui,
-        state: ContextUiState,
-        tool: Tool,
+        state: ToolDockState,
+        tool: DockTool,
         queued: impl Fn(usize) -> bool,
-    ) -> Option<ContextEvent> {
-        if tool == Tool::Ai && self.active_chat_index.is_none() {
+    ) -> Option<ToolDockEvent> {
+        if tool == DockTool::Ai && self.active_chat_index.is_none() {
             self.create();
         }
         let event = title_bar(ui, state, tool);
@@ -685,12 +689,12 @@ impl<I: Default, M> ToolTabs<I, M> {
         ui.add_space(5.);
         event
     }
-    fn tabs(&mut self, ui: &mut Ui, tool: Tool, queued: impl Fn(usize) -> bool) {
+    fn tabs(&mut self, ui: &mut Ui, tool: DockTool, queued: impl Fn(usize) -> bool) {
         let narrow = ui.available_width() < 245.;
         let icons_only = ui.available_width() < 165.;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = if narrow { 6. } else { 14. };
-            if tool == Tool::Context {
+            if tool == DockTool::Inspection {
                 for (tab, title, short) in [
                     (ToolTab::CallPaths, "Call paths", "Paths"),
                     (ToolTab::References, "References", "Refs"),
@@ -763,7 +767,8 @@ impl<I: Default, M> ToolTabs<I, M> {
         });
     }
     fn tab_button(&self, ui: &mut Ui, title: &str, tab: ToolTab) -> egui::Response {
-        let selected = self.tab(Tool::Context) == Some(tab) || self.tab(Tool::Ai) == Some(tab);
+        let selected =
+            self.tab(DockTool::Inspection) == Some(tab) || self.tab(DockTool::Ai) == Some(tab);
         let active = matches!(tab,ToolTab::Chat(i) if self.active_chat_index==Some(i));
         let color = if selected {
             ui.visuals().strong_text_color()
@@ -1178,8 +1183,8 @@ fn title_buttons_work_from_the_keyboard_without_hover() {
     use egui::{Event, Key};
     let ctx = egui::Context::default();
     kit::install_fonts(&ctx);
-    let mut state = ContextUiState::default();
-    state.pop_out(Tool::Ai);
+    let mut state = ToolDockState::default();
+    state.pop_out(DockTool::Ai);
     let frame = |events| {
         let mut event = None;
         ctx.run_ui(
@@ -1188,7 +1193,7 @@ fn title_buttons_work_from_the_keyboard_without_hover() {
                 ..Default::default()
             },
             |ui| {
-                event = title_bar(ui, state, Tool::Ai);
+                event = title_bar(ui, state, DockTool::Ai);
             },
         )
         .drop_without_applying_deltas();
@@ -1210,7 +1215,7 @@ fn title_buttons_work_from_the_keyboard_without_hover() {
     frame(vec![Event::PointerGone]);
     assert_eq!(
         frame(key(Key::Enter)),
-        Some(ContextEvent::DockBack(Tool::Ai))
+        Some(ToolDockEvent::DockBack(DockTool::Ai))
     );
 }
 
@@ -1218,15 +1223,15 @@ fn title_buttons_work_from_the_keyboard_without_hover() {
 fn dock_icon_finishes_fading_between_window_repaints() {
     let ctx = egui::Context::default();
     kit::install_fonts(&ctx);
-    let mut state = ContextUiState::default();
-    state.pop_out(Tool::Ai);
+    let mut state = ToolDockState::default();
+    state.pop_out(DockTool::Ai);
     let glyph = kit::phosphor_icon("arrow-square-in").unwrap().0;
     let mut time = 0.;
     let mut frame = |pos| {
         time += 1. / 60.;
         let mut input = egui::RawInput {
             time: Some(time),
-            viewport_id: Tool::Ai.viewport(),
+            viewport_id: DockTool::Ai.viewport(),
             events: vec![egui::Event::PointerMoved(pos)],
             ..Default::default()
         };
@@ -1234,7 +1239,7 @@ fn dock_icon_finishes_fading_between_window_repaints() {
             .viewports
             .insert(input.viewport_id, egui::ViewportInfo::default());
         let output = ctx.run_ui(input, |ui| {
-            title_bar(ui, state, Tool::Ai);
+            title_bar(ui, state, DockTool::Ai);
         });
         let opacity = output
             .shapes

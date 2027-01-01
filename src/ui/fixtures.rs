@@ -381,7 +381,7 @@ pub(in crate::ui) fn file_session(
             source.lines().map(str::to_owned).collect::<Vec<String>>(),
             crate::ui::FileExtent::Full,
         ),
-        context: crate::ui::context::panel::ContextPanes::default(),
+        inspections: crate::ui::inspection::InspectionPanes::default(),
         highlights: None,
         scope_cache: None,
         highlight_line: None,

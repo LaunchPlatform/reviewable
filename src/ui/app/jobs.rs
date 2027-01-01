@@ -1277,11 +1277,14 @@ impl crate::ui::ReviewApp {
 
     fn refresh_current_analysis(&mut self) {
         if let Some(session) = &mut self.session {
-            crate::ui::context::panel::refresh_current(&mut session.context, &session.index);
+            crate::ui::inspection::refresh_current(&mut session.inspections, &session.index);
         }
         self.edge_cursor = None;
-        if self.hover.as_ref().and_then(|hover| hover.context_pane)
-            != Some(crate::ui::context::panel::ContextPane::Before)
+        if self
+            .hover
+            .as_ref()
+            .and_then(|hover| hover.inspection_source)
+            != Some(crate::ui::inspection::InspectionSource::Before)
         {
             self.hover = None;
         }
@@ -1360,7 +1363,7 @@ impl crate::ui::ReviewApp {
 
     pub(super) fn poll_analysis(&mut self, ctx: &egui::Context) {
         if let Some(session) = &mut self.session {
-            session.context.poll_refresh(&session.index);
+            session.inspections.poll_refresh(&session.index);
         }
         let mut updates = Vec::new();
         let mut disconnected = false;
@@ -1397,7 +1400,7 @@ impl crate::ui::ReviewApp {
         {
             let file = crate::ui::call_path::open_path(session);
             let target = session
-                .context
+                .inspections
                 .current_path
                 .as_ref()
                 .map_or("", |view| view.path.target.as_str());
@@ -1441,9 +1444,12 @@ impl crate::ui::ReviewApp {
         }
 
         if changed && let Some(session) = &mut self.session {
-            session.context.refresh_async(ctx, &session.index);
-            if self.hover.as_ref().and_then(|hover| hover.context_pane)
-                != Some(crate::ui::context::panel::ContextPane::Before)
+            session.inspections.refresh_async(ctx, &session.index);
+            if self
+                .hover
+                .as_ref()
+                .and_then(|hover| hover.inspection_source)
+                != Some(crate::ui::inspection::InspectionSource::Before)
             {
                 self.hover = None;
             }
@@ -2344,7 +2350,7 @@ mod tests {
         assert!(linked(&app));
         let cursor = app.cursor_pinned("ping", "main.swift", 1, None);
         assert!(cursor.best.is_some());
-        let panes = &mut app.session.as_mut().unwrap().context;
+        let panes = &mut app.session.as_mut().unwrap().inspections;
         panes.current = Some(cursor);
         panes.before = Some(crate::ui::fixtures::cursor_named("old"));
         app.edge_cursor = Some(crate::ui::EdgeCursor {
@@ -2365,7 +2371,7 @@ mod tests {
             !linked(&app),
             "revocation discards queued and applied links"
         );
-        let panes = &app.session.as_ref().unwrap().context;
+        let panes = &app.session.as_ref().unwrap().inspections;
         assert!(panes.current.is_none());
         assert!(panes.before.is_some());
         assert!(app.edge_cursor.is_none());

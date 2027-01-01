@@ -434,7 +434,7 @@ const HANDLE_WIDTH: i8 = 16;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct DeletedHighlights<'a> {
-    pub(super) old_side: Option<&'a Highlighted>,
+    pub(super) before_highlights: Option<&'a Highlighted>,
     pub(super) edits: Option<&'a crate::diff::Intraline>,
 }
 
@@ -498,7 +498,7 @@ pub(super) fn show_deletion_frame(
                         let mut rows = DeletedRows {
                             metrics: &metrics,
                             visible: Vec::new(),
-                            old_side: highlights.old_side,
+                            before_highlights: highlights.before_highlights,
                             color: paint.frame_text,
                             inset,
                         };
@@ -572,7 +572,7 @@ pub(super) fn show_deletion_frame(
 }
 
 fn deleted_hit(file: &str, line: &DeletedLine, token: egui::Rect) -> Option<IdentHit> {
-    let name = crate::ui::context::panel::deleted_line_query(&line.text)?;
+    let name = crate::ui::inspection::deleted_line_query(&line.text)?;
     let byte = line.text.find(&name);
     let start = byte.map_or(0, |byte| line.text[..byte].chars().count());
     Some(IdentHit {
@@ -590,7 +590,7 @@ fn deleted_hit(file: &str, line: &DeletedLine, token: egui::Rect) -> Option<Iden
         definition: crate::shell::LocalDefinition::Missing,
         jump: false,
         new_tab: false,
-        context_pane: crate::ui::context::panel::context_pane_for_span(
+        inspection_source: crate::ui::inspection::inspection_source_for_span(
             crate::diff::DiffLayout::Unified,
             0,
             Some(LineKind::Removed),
@@ -616,7 +616,7 @@ fn deleted_menu(
         (s.anchor.row.min(s.head.row), s.anchor.row.max(s.head.row))
     });
     if let Some(sel) = selected
-        && let Some(action) = crate::ui::context::quotes::actions(ui)
+        && let Some(action) = crate::ui::ai::quotes::actions(ui)
     {
         let lines = mark
             .lines
@@ -624,7 +624,7 @@ fn deleted_menu(
             .and_then(|l| l.old_no)
             .zip(mark.lines.get(last).and_then(|l| l.old_no))
             .map(|(start, end)| (true, start, end));
-        crate::ui::context::quotes::code(ui.ctx(), deleted_text(mark, sel), action, lines);
+        crate::ui::ai::quotes::code(ui.ctx(), deleted_text(mark, sel), action, lines);
     }
     if let Some(start) = mark.lines.get(first).and_then(|l| l.old_no)
         && let Some(end) = mark.lines.get(last).and_then(|l| l.old_no)
@@ -649,7 +649,7 @@ fn deleted_text(mark: &DeletionMark, sel: CodeSelection) -> String {
 
 struct DeletedRows<'a> {
     visible: Vec<RowGeom>,
-    old_side: Option<&'a Highlighted>,
+    before_highlights: Option<&'a Highlighted>,
     metrics: &'a crate::ui::appearance::CodeMetrics,
     color: egui::Color32,
     inset: f32,
@@ -664,7 +664,7 @@ impl DeletedRows<'_> {
             no: line.old_no,
             text: &line.text,
             nav_line: None,
-            tokens: super::line_tokens(self.old_side, line.old_no),
+            tokens: super::line_tokens(self.before_highlights, line.old_no),
         };
         let galley = ui.painter().layout_job(super::row::line_job(
             span.kind,

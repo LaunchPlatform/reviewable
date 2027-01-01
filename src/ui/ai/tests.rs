@@ -348,7 +348,7 @@ fn inline_annotations_share_reading_width_and_content_edges() {
 }
 
 #[test]
-fn permanent_tab_icons_remain_visible_in_a_narrow_context_panel() {
+fn permanent_tab_icons_remain_visible_in_a_narrow_inspection_sourcel() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
     for width in [235., 360., 570.] {
@@ -356,7 +356,7 @@ fn permanent_tab_icons_remain_visible_in_a_narrow_context_panel() {
             ui.set_width(width);
             super::header(
                 ui,
-                crate::ui::context::panel::ContextUiState::default(),
+                crate::ui::tool_dock::ToolDockState::default(),
                 None,
                 &mut Vec::new(),
             );
@@ -1032,7 +1032,7 @@ fn hover_explanation_preserves_the_original_occurrence_and_definition_on_retry()
         end: 9,
         column: Some(6),
         side: 1,
-        context_pane: Some(super::panel::ContextPane::Before),
+        inspection_source: Some(super::panel::InspectionSource::Before),
         role: crate::symbols::NameRole::Value,
         token: egui::Rect::NOTHING,
         bar: None,
@@ -1189,7 +1189,7 @@ fn click_at(ctx: &egui::Context, label: &str, min_y: f32) {
             |ui| {
                 super::header(
                     ui,
-                    crate::ui::context::panel::ContextUiState::default(),
+                    crate::ui::tool_dock::ToolDockState::default(),
                     None,
                     &mut vec![],
                 );
@@ -1297,7 +1297,7 @@ fn answer_links_respect_the_shared_before_lines_and_active_revision() {
 }
 
 #[test]
-fn expanded_context_keeps_the_original_path_without_painting_the_editor() {
+fn expanded_tool_keeps_the_source_path_without_painting_the_editor() {
     use crate::ui::{DiffOrigin, ReviewApp, SourceDocument};
     let ctx = egui::Context::default();
     let path = "src/ui/tab_bar.rs";
@@ -1315,8 +1315,8 @@ fn expanded_context_keeps_the_original_path_without_painting_the_editor() {
         DiffOrigin::Gitoxide,
     );
     app.session = Some(session);
-    app.context_ui.expanded = true;
-    app.prepare_context(&ctx);
+    app.tool_dock.expanded = true;
+    app.prepare_ai(&ctx);
     super::with(&ctx, |s| {
         assert_eq!(
             s.document.as_ref().unwrap().before_path.as_deref(),
@@ -1541,7 +1541,7 @@ fn chat_keeps_tool_history_open_across_calls_and_completion() {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             super::header(
                 ui,
-                super::panel::ContextUiState::default(),
+                crate::ui::tool_dock::ToolDockState::default(),
                 None,
                 &mut vec![],
             );
@@ -2051,14 +2051,14 @@ fn check_chat_resize(paragraphs: usize) {
             },
             |ui| {
                 if dragging {
-                    ctx.set_dragged_id(ui.make_persistent_id("handle-context"));
+                    ctx.set_dragged_id(ui.make_persistent_id("dock-boundary"));
                 } else {
                     ctx.stop_dragging();
                 }
                 let before = ctx.fonts(cached);
                 super::header(
                     ui,
-                    crate::ui::context::panel::ContextUiState::default(),
+                    crate::ui::tool_dock::ToolDockState::default(),
                     None,
                     &mut vec![],
                 );
@@ -2103,7 +2103,7 @@ fn narrowing_chat_keeps_the_reader_on_the_same_turn() {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             visible.clear();
             if dragging {
-                ctx.set_dragged_id(ui.make_persistent_id("handle-context"));
+                ctx.set_dragged_id(ui.make_persistent_id("dock-boundary"));
             } else {
                 ctx.stop_dragging();
             }
@@ -2196,7 +2196,7 @@ fn inline_question_links_back_to_its_original_columns() {
             |ui| {
                 super::header(
                     ui,
-                    crate::ui::context::panel::ContextUiState::default(),
+                    crate::ui::tool_dock::ToolDockState::default(),
                     None,
                     &mut vec![],
                 );
@@ -2375,7 +2375,7 @@ fn a_failed_navigation_cannot_highlight_a_later_visit() {
         ));
     });
     // No pending load remains and the target never arrived.
-    app.prepare_context(&ctx);
+    app.prepare_ai(&ctx);
     super::with(&ctx, |s| s.document = Some(document()));
     let mut code = crate::ui::CodeState::default();
     super::blocks(&ctx, "cache.rs", &mut code);
@@ -2434,7 +2434,7 @@ fn typing_after_quoting_appends_below_the_new_quote() {
             |ui| {
                 super::header(
                     ui,
-                    super::panel::ContextUiState::default(),
+                    crate::ui::tool_dock::ToolDockState::default(),
                     None,
                     &mut vec![],
                 );
@@ -2928,7 +2928,7 @@ fn chat_annotation_hides_answer_until_expanded() {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             super::header(
                 ui,
-                super::panel::ContextUiState::default(),
+                crate::ui::tool_dock::ToolDockState::default(),
                 None,
                 &mut vec![],
             );
@@ -3288,7 +3288,7 @@ fn composer_keeps_focus_when_the_last_queue_row_leaves() {
             |ui| {
                 super::header(
                     ui,
-                    super::panel::ContextUiState::default(),
+                    crate::ui::tool_dock::ToolDockState::default(),
                     None,
                     &mut vec![],
                 );

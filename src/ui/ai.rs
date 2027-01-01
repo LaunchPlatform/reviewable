@@ -4,12 +4,12 @@ pub(super) mod annotations;
 mod chat_store;
 pub(super) mod cli_providers;
 pub(super) mod console;
-pub(super) mod dock;
+use super::{inspection as panel, tool_dock as dock};
 pub(super) mod live;
 mod model_preferences;
 pub(super) mod models;
 pub(super) mod motion;
-pub(super) mod panel;
+
 pub(super) mod quotes;
 mod surface;
 pub(super) mod widgets;
@@ -653,7 +653,7 @@ pub(super) fn is_note(key: u64) -> bool {
     (FIRST..crate::ui::viewer::DRAFT_KEY).contains(&key)
 }
 impl super::ReviewApp {
-    pub(super) fn prepare_context(&self, ctx: &Context) {
+    pub(super) fn prepare_ai(&self, ctx: &Context) {
         let page = self
             .internal_page()
             .and_then(|page| {
@@ -674,7 +674,7 @@ impl super::ReviewApp {
                 view,
                 blob: None,
                 before_oid: self.pulls.before_oid().map(str::to_owned),
-                before_path: self.pulls.original_path().map(str::to_owned),
+                before_path: self.pulls.before_path().map(str::to_owned),
             });
         let document = if self.internal_page().is_some() {
             page.clone()
@@ -700,9 +700,9 @@ impl super::ReviewApp {
                     repo: session.root.to_string_lossy().into_owned(),
                     view: self.capture(),
                     // The editor normally supplies this while painting. Expanded
-                    // Context hides that column but must keep the same citation scope.
+                    // An expanded tool panel hides the document area but must keep the same citation scope.
                     before_oid: None,
-                    before_path: if self.context_ui.expanded {
+                    before_path: if self.tool_dock.expanded {
                         super::text_view::before_path(session).map(str::to_owned)
                     } else {
                         None
@@ -732,7 +732,7 @@ impl super::ReviewApp {
             {
                 s.source_flash = None;
             }
-            // Expanded Context can skip painting the editor entirely.
+            // An expanded tool panel can skip painting the editor entirely.
             s.live.source = document.as_ref().and_then(|doc| {
                 let center = if matches!(doc.view.kind, ViewKind::PullDiff(_)) {
                     self.pulls.review_document()?
@@ -753,11 +753,11 @@ impl super::ReviewApp {
             s.document = document;
         });
     }
-    pub(super) fn finish_context(&mut self, ctx: &Context) {
+    pub(super) fn finish_ai(&mut self, ctx: &Context) {
         live::finish_request(ctx);
         if let Some((url, target)) = take_github(ctx) {
             if let Some((view, end)) = self.pulls.github_citation(&url) {
-                self.context_ui.expanded = false;
+                self.tool_dock.expanded = false;
                 with(ctx, |s| {
                     s.reveal_code = None;
                     s.source_flash = (end > 0).then(|| {
@@ -792,15 +792,15 @@ impl super::ReviewApp {
         }
         let (open, jump) = with(ctx, |s| (std::mem::take(&mut s.open), s.jump.take()));
         if open {
-            if self.context_ui.windows.contains(dock::Tool::Ai) {
-                dock::Tool::Ai.focus(ctx);
+            if self.tool_dock.windows.contains(dock::DockTool::Ai) {
+                dock::DockTool::Ai.focus(ctx);
             } else {
-                self.context_ui.open = true;
+                self.tool_dock.open = true;
             }
             ctx.request_repaint();
         }
         if let Some(location) = jump {
-            self.context_ui.expanded = false;
+            self.tool_dock.expanded = false;
             let mut dest = if location.lines.is_none() {
                 location.document.view.clone()
             } else {
@@ -873,7 +873,7 @@ pub(super) fn explain(
         };
         let lines = Some(Range {
             source_side: document.view.comparison_side(
-                if hover.context_pane == Some(panel::ContextPane::Before) {
+                if hover.inspection_source == Some(panel::InspectionSource::Before) {
                     crate::diff::SourceSide::Before
                 } else {
                     crate::diff::SourceSide::After
@@ -921,3 +921,37 @@ pub(super) fn deleted(ctx: &Context, start: u32, end: u32) {
 
 #[cfg(test)]
 mod tests;
+
+pub(super) fn selected_tool(
+    ctx: &Context,
+    state: crate::ui::tool_dock::ToolDockState,
+    requested: impl FnOnce() -> Option<ToolTab>,
+) -> dock::DockTool {
+    use dock::DockTool;
+    with(ctx, |s| {
+        if (state.open || state.windows.contains(DockTool::Inspection))
+            && let Some(tab) = requested()
+        {
+            s.chat_and_notes.tool_tabs.select(tab);
+            if state.windows.contains(DockTool::Inspection) {
+                DockTool::Inspection.focus(ctx);
+            }
+        }
+        s.chat_and_notes.tool_tabs.tool()
+    })
+}
+
+pub(super) fn apply_tool_selection(ctx: &Context, event: &crate::ui::tool_dock::ToolDockEvent) {
+    with(ctx, |s| {
+        let tool_tabs = &mut s.chat_and_notes.tool_tabs;
+        let first = tool_tabs.chats.len();
+        tool_tabs.dock_event(event);
+        if let Some(chat) = tool_tabs.chats.get_mut(first) {
+            chat.input.model = s.chat_and_notes.models.new_chat_model();
+        }
+        s.dirty = true;
+    });
+}
+
+#[cfg(test)]
+mod dock_tests;

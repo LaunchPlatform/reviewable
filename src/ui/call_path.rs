@@ -210,7 +210,7 @@ pub(in crate::ui) fn show(
     processing: crate::ui::kit::Toggle,
 ) -> CallPathReport {
     let path = &props.view.path;
-    let visibility = super::context::widgets::test_visibility(ui);
+    let visibility = super::ai::widgets::test_visibility(ui);
     let refresh = toolbar(ui, processing, props.view);
     let scene = props.view.scene(visibility);
     let truncated = match visibility {
@@ -300,20 +300,21 @@ impl super::ReviewApp {
         &mut self,
         from: &str,
         to: &str,
-        pane: super::context::panel::ContextPane,
+        pane: super::inspection::InspectionSource,
     ) {
         let sites = self
             .session
             .as_ref()
             .and_then(|session| {
                 let index = session.index_for(pane)?;
-                Some(session.context.edge_index(pane, index))
+                Some(session.inspections.edge_index(pane, index))
             })
             .map(|index| crate::symbols::sites_for_edge(index, from, to))
             .unwrap_or_default();
         let cursor = match pane {
-            super::context::panel::ContextPane::Current => &mut self.edge_cursor,
-            super::context::panel::ContextPane::Before => &mut self.before_edge,
+            super::inspection::InspectionSource::After
+            | super::inspection::InspectionSource::File => &mut self.edge_cursor,
+            super::inspection::InspectionSource::Before => &mut self.before_edge,
         };
         let Some(site) = advance_edge(cursor, from, to, &sites) else {
             return;
@@ -343,7 +344,7 @@ impl super::ReviewApp {
     pub(super) fn retarget_call_path(
         &mut self,
         address: &str,
-        pane: super::context::panel::ContextPane,
+        pane: super::inspection::InspectionSource,
     ) {
         let Some(session) = &mut self.session else {
             return;
@@ -355,7 +356,7 @@ impl super::ReviewApp {
             self.error = Some("The function is no longer available in this revision.".into());
             return;
         };
-        super::context::panel::place_indexed_path(&mut session.context, pane, view, &session.index);
+        super::inspection::place_indexed_path(&mut session.inspections, pane, view, &session.index);
         self.error = None;
     }
 
@@ -366,9 +367,9 @@ impl super::ReviewApp {
         line: Option<u32>,
         column: Option<u32>,
         role: crate::symbols::NameRole,
-        context_pane: Option<super::context::panel::ContextPane>,
+        inspection_source: Option<super::inspection::InspectionSource>,
     ) {
-        let pane = context_pane.unwrap_or(super::context::panel::ContextPane::Current);
+        let pane = inspection_source.unwrap_or(super::inspection::InspectionSource::After);
         let outcome = self.session.as_ref().map(|session| {
             let Some(index) = session.index_for(pane) else {
                 return Err("The index is still running.".to_owned());
@@ -400,15 +401,15 @@ impl super::ReviewApp {
                     && let Some(index) = session.index_for(pane)
                 {
                     let view = CallPathView::new(path, index);
-                    super::context::panel::place_indexed_path(
-                        &mut session.context,
+                    super::inspection::place_indexed_path(
+                        &mut session.inspections,
                         pane,
                         view,
                         &session.index,
                     );
                 }
-                self.context_ui
-                    .reveal(crate::ui::context::dock::Tool::Context);
+                self.tool_dock
+                    .reveal(crate::ui::tool_dock::DockTool::Inspection);
                 self.error = None;
             }
             Some(Err(message)) => self.error = Some(message),
@@ -557,7 +558,7 @@ mod tests {
             line: Some(target.start_line),
             column: None,
             role: crate::symbols::NameRole::Value,
-            context_pane: None,
+            inspection_source: None,
         });
         assert_eq!(app.tabs.active().view.name, "target");
         assert_eq!(app.tabs.active().view.path, target.path);
@@ -569,7 +570,7 @@ mod tests {
             line: Some(target.start_line),
             column: None,
             role: crate::symbols::NameRole::Value,
-            context_pane: None,
+            inspection_source: None,
         });
         assert_eq!(app.tabs.earlier().len(), stacked);
         assert_eq!(app.tabs.active().view.name, "target");
@@ -579,7 +580,7 @@ mod tests {
             line: caller.start_line,
             name: caller.name.clone(),
             address: caller.address,
-            pane: super::super::context::panel::ContextPane::Current,
+            pane: super::super::inspection::InspectionSource::After,
         });
         assert_eq!(app.tabs.active().view.name, "caller");
         let listed = app.tabs.earlier();
@@ -669,7 +670,7 @@ mod tests {
             from_diff: false,
             new_tab,
             role: crate::symbols::NameRole::Method,
-            context_pane: None,
+            inspection_source: None,
         };
         app.apply(open_target());
         assert_eq!(app.tabs.active().view.name, "target");
@@ -686,7 +687,7 @@ mod tests {
             line: other.start_line,
             name: other.name.clone(),
             address: other.address,
-            pane: super::super::context::panel::ContextPane::Current,
+            pane: super::super::inspection::InspectionSource::After,
         });
         assert_eq!(app.tabs.active().view.name, "other");
         let listed = app.tabs.earlier();

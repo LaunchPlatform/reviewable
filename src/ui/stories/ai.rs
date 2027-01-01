@@ -1,5 +1,5 @@
 use super::{Story, StoryState};
-use crate::ui::context::models::{ModelRegistry, Removal, Settings};
+use crate::ui::ai::models::{ModelRegistry, Removal, Settings};
 
 #[derive(Default)]
 pub(super) struct Example(Settings, ModelRegistry);
@@ -8,7 +8,7 @@ impl StoryState for Example {
         Settings::example(ui, &mut self.1, &mut self.0);
     }
 }
-use crate::ui::context::console::Console;
+use crate::ui::ai::console::Console;
 struct ConsoleExample {
     console: Console,
     open: bool,
@@ -28,7 +28,7 @@ struct Continuation {
 impl StoryState for Continuation {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.strong("Partial AI review · parts 1–8");
-        if crate::ui::context::continue_ai_review(ui) {
+        if crate::ui::ai::continue_ai_review(ui) {
             self.continued = true;
         }
         if self.continued {
@@ -67,7 +67,7 @@ struct ToolPermissions {
 impl ToolPermissions {
     fn new(width: f32) -> Self {
         Self {
-            access: crate::ui::context::models::new_access(),
+            access: crate::ui::ai::models::new_access(),
             width,
         }
     }
@@ -76,7 +76,7 @@ impl ToolPermissions {
 impl StoryState for ToolPermissions {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.set_max_width(ui.available_width().min(self.width));
-        crate::ui::context::models::permissions(ui, &mut self.access);
+        crate::ui::ai::models::permissions(ui, &mut self.access);
     }
 }
 
@@ -145,7 +145,7 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Multiple sources",
             make: || {
                 Box::new(QuoteExample {
-                    quotes: crate::ui::context::quotes::samples(),
+                    quotes: crate::ui::ai::quotes::samples(),
                     draft: String::new(),
                 })
             },
@@ -252,13 +252,13 @@ fn request_and_model_stories() -> Vec<Story> {
 }
 
 struct QuoteExample {
-    quotes: Vec<crate::ui::context::quotes::Quote>,
+    quotes: Vec<crate::ui::ai::quotes::Quote>,
     draft: String,
 }
 
 impl StoryState for QuoteExample {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        use crate::ui::{context::quotes, inline_annotations::thread};
+        use crate::ui::{ai::quotes, inline_annotations::thread};
         ui.set_max_width(440.);
         if ui.button("Restore quotes").clicked() {
             self.quotes = quotes::samples();
@@ -280,12 +280,12 @@ impl StoryState for QuoteExample {
 
 #[derive(Default)]
 struct Lookup {
-    call: std::sync::OnceLock<crate::ui::context::ToolCall>,
+    call: std::sync::OnceLock<crate::ui::ai::ToolCall>,
 }
 
 impl StoryState for Lookup {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        use crate::ui::context::{Approval, RequestStatus, ToolCall, widgets};
+        use crate::ui::ai::{Approval, RequestStatus, ToolCall, widgets};
         use std::sync::OnceLock;
         ui.set_max_width(360.);
         ui.weak("Offline example · No network request");
@@ -330,7 +330,7 @@ impl StoryState for Streaming {
         }
         if self.job.is_none() && self.blocks.is_empty() {
             self.job = Worker::start("markdown-story", ui.ctx().clone(), |cancel| {
-                let mut preview = crate::ui::context::live::stream::Preview::default();
+                let mut preview = crate::ui::ai::live::stream::Preview::default();
                 let chunks = [
                     "**Background work**\n\n| Task | State |\n|---|---|\n| Fetch |",
                     " Ready |\n| Index | Running |\n\nMore",
@@ -351,7 +351,7 @@ impl StoryState for Streaming {
         if let Some(blocks) = self.blocks.get(self.step) {
             let _ = blocks.show_answer(ui, None);
         }
-        crate::ui::context::widgets::pending_reply(ui);
+        crate::ui::ai::widgets::pending_reply(ui);
     }
 }
 
@@ -374,10 +374,10 @@ impl StoryState for Citations {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let _ = body.show_answer(ui, None);
-                if let Some((url, _)) = crate::ui::context::take_github(ui.ctx()) {
+                if let Some((url, _)) = crate::ui::ai::take_github(ui.ctx()) {
                     self.destination = Some(url);
                 }
-                crate::ui::context::widgets::inline_copy(ui, text, Some(body));
+                crate::ui::ai::widgets::inline_copy(ui, text, Some(body));
             });
             if let Some(url) = &self.destination {
                 ui.label("Reviewable destination");
@@ -385,7 +385,7 @@ impl StoryState for Citations {
             }
         } else if self.job.is_none() {
             self.job = Worker::start("citation-story", ui.ctx().clone(), |cancel| {
-                crate::ui::context::live::links::example(cancel)
+                crate::ui::ai::live::links::example(cancel)
             })
             .ok();
         }
@@ -408,7 +408,7 @@ impl StoryState for Handoff {
             ui.set_max_width(ui.available_width().min(620.));
             ui.spacing_mut().item_spacing.y = 8.;
             let _ = body.show_answer(ui, None);
-            crate::ui::context::widgets::inline_copy(ui, text, Some(body));
+            crate::ui::ai::widgets::inline_copy(ui, text, Some(body));
         } else if self.job.is_none() {
             self.job = Worker::start("handoff-story", ui.ctx().clone(), |cancel| {
                 let text = "### Handoff prompt

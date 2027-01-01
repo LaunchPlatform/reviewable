@@ -83,7 +83,7 @@ fn logo(ui: &Ui, name: &'static str, size: f32) -> Option<Image<'static>> {
     Some(Image::new((texture.id(), Vec2::splat(size))).tint(ui.visuals().strong_text_color()))
 }
 
-pub(in crate::ui::context) fn mark(ui: &mut Ui, name: &'static str) {
+pub(in crate::ui::ai) fn mark(ui: &mut Ui, name: &'static str) {
     if let Some(image) = logo(ui, name, 23.) {
         ui.add(image);
     } else {

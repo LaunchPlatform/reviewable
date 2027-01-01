@@ -695,7 +695,7 @@ fn original_annotation_path_is_available_before_symbol_indexing() {
     let changes = Arc::make_mut(&mut state.details.as_mut().unwrap().changes);
     changes.files[0].old_path = Some("src/old.rs".into());
     state.select_file(0);
-    assert_eq!(state.original_path(), Some("src/old.rs"));
+    assert_eq!(state.before_path(), Some("src/old.rs"));
     state.select_file(1);
-    assert_eq!(state.original_path(), Some("src/diff.rs"));
+    assert_eq!(state.before_path(), Some("src/diff.rs"));
 }

@@ -6,19 +6,19 @@ use reviewable_ai::provider::{Turn, context, tools};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub(in crate::ui::context) const PARTS: usize = 8;
+pub(in crate::ui::ai) const PARTS: usize = 8;
 const SMALL: &str = "Too little model context for this question. Check the context window and output limit in Generation options.";
 const HEADER: usize = 192;
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-pub(in crate::ui::context) struct Cursor {
+pub(in crate::ui::ai) struct Cursor {
     byte: usize,
     pub(super) completed: usize,
     fingerprint: u64,
 }
 
 #[derive(Default)]
-pub(in crate::ui::context) struct Parts {
+pub(in crate::ui::ai) struct Parts {
     pub(super) history: Vec<Turn>,
     pub(super) prompts: Vec<String>,
     pub(super) next: Option<Cursor>,
@@ -381,7 +381,7 @@ mod tests {
             "@@ -1,4 +1,4 @@\n fn poll_background(&mut self) {\n-    self.old();\n+    self.updated();\n }\n fn unrelated() {}\n",
         )));
         let location = Location {
-            document: crate::ui::context::tests::document(),
+            document: crate::ui::ai::tests::document(),
             lines: Some(Range {
                 start: 1,
                 end: 1,

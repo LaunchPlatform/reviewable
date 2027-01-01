@@ -186,11 +186,11 @@ mod tests {
     use super::*;
     #[test]
     fn before_links_use_the_displayed_merge_base_or_stay_plain() {
-        let mut doc = crate::ui::context::tests::document();
+        let mut doc = crate::ui::ai::tests::document();
         doc.view = crate::ui::pulls::State::sample().snapshot().unwrap();
         doc.view.requested_base = "b".repeat(40);
         doc.before_oid = Some("a".repeat(40));
-        let cite = |d: &crate::ui::context::Document| {
+        let cite = |d: &crate::ui::ai::Document| {
             Github::capture(d, SourceSide::Before)
                 .unwrap()
                 .markdown("cache.rs:7", &AtomicBool::new(false))

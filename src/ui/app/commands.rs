@@ -13,7 +13,7 @@ struct GotoTarget<'a> {
     source: JumpSource,
     target: TabTarget,
     role: crate::symbols::NameRole,
-    context_pane: Option<crate::ui::context::panel::ContextPane>,
+    inspection_source: Option<crate::ui::inspection::InspectionSource>,
 }
 
 impl Cmd {
@@ -126,8 +126,8 @@ impl crate::ui::ReviewApp {
                 line,
                 column,
                 role,
-                context_pane,
-            } => self.apply_focus(&name, &file, line, column, role, context_pane),
+                inspection_source,
+            } => self.apply_focus(&name, &file, line, column, role, inspection_source),
             Cmd::Goto {
                 name,
                 file,
@@ -136,7 +136,7 @@ impl crate::ui::ReviewApp {
                 from_diff,
                 new_tab,
                 role,
-                context_pane,
+                inspection_source,
             } => {
                 self.apply_goto(&GotoTarget {
                     name: &name,
@@ -150,7 +150,7 @@ impl crate::ui::ReviewApp {
                     },
                     target: new_tab.into(),
                     role,
-                    context_pane,
+                    inspection_source,
                 });
                 self.nav_sync_file(line);
             }
@@ -160,16 +160,16 @@ impl crate::ui::ReviewApp {
                 line,
                 column,
                 role,
-                context_pane,
-            } => self.store_call_path(&name, &file, line, column, role, context_pane),
+                inspection_source,
+            } => self.store_call_path(&name, &file, line, column, role, inspection_source),
             Cmd::References {
                 name,
                 file,
                 line,
                 column,
                 role,
-                context_pane,
-            } => self.store_references(&name, &file, line, column, role, context_pane),
+                inspection_source,
+            } => self.store_references(&name, &file, line, column, role, inspection_source),
             Cmd::OpenReference {
                 pane,
                 path,
@@ -191,7 +191,7 @@ impl crate::ui::ReviewApp {
             }
             Cmd::RefreshCallPath => {
                 if let Some(session) = &mut self.session {
-                    session.context.refresh_path();
+                    session.inspections.refresh_path();
                 }
             }
             Cmd::RetargetCallPath { address, pane } => self.retarget_call_path(&address, pane),
@@ -325,7 +325,7 @@ impl crate::ui::ReviewApp {
                 target.line,
                 &target.name,
                 source,
-                crate::ui::context::panel::ContextPane::Current,
+                crate::ui::inspection::InspectionSource::After,
             );
             self.remember_visit(&view);
         }
@@ -540,13 +540,13 @@ impl crate::ui::ReviewApp {
         line: Option<u32>,
         column: Option<u32>,
         role: crate::symbols::NameRole,
-        context_pane: Option<crate::ui::context::panel::ContextPane>,
+        inspection_source: Option<crate::ui::inspection::InspectionSource>,
     ) {
-        let info = self.cursor_from(name, file, line, column, role, context_pane);
+        let info = self.cursor_from(name, file, line, column, role, inspection_source);
         if let Some(session) = &mut self.session {
-            crate::ui::context::panel::place_context_focus(
-                &mut session.context,
-                context_pane,
+            crate::ui::inspection::place_inspection_focus(
+                &mut session.inspections,
+                inspection_source,
                 info,
             );
         }
@@ -663,23 +663,23 @@ impl crate::ui::ReviewApp {
             goto.line,
             goto.column,
             goto.role,
-            goto.context_pane,
+            goto.inspection_source,
         );
         let found = info
             .best
             .as_ref()
             .map(|symbol| (symbol.address.clone(), symbol.name.clone()));
         if let Some(session) = &mut self.session {
-            crate::ui::context::panel::place_context_focus(
-                &mut session.context,
-                goto.context_pane,
+            crate::ui::inspection::place_inspection_focus(
+                &mut session.inspections,
+                goto.inspection_source,
                 info,
             );
         }
         if let Some((address, name)) = found {
             let pane = goto
-                .context_pane
-                .unwrap_or(crate::ui::context::panel::ContextPane::Current);
+                .inspection_source
+                .unwrap_or(crate::ui::inspection::InspectionSource::After);
             let Some(dest) = self.definition_view(&address, &name, pane) else {
                 self.error = Some("The definition is unavailable in this revision.".to_owned());
                 return;
@@ -703,7 +703,7 @@ impl crate::ui::ReviewApp {
         line: u32,
         name: &str,
         address: &str,
-        pane: crate::ui::context::panel::ContextPane,
+        pane: crate::ui::inspection::InspectionSource,
     ) {
         self.jump_span = None;
         let Some(dest) = self.definition_view(address, name, pane).filter(|dest| {
@@ -718,18 +718,18 @@ impl crate::ui::ReviewApp {
         };
         let info = self.cursor_pinned(name, &dest.path, line, Some(pane));
         self.remember_visit(&dest);
-        let mut expanded = self.context_ui.expanded;
+        let mut expanded = self.tool_dock.expanded;
         if let Some(session) = &mut self.session {
-            crate::ui::context::panel::activate_context_link(
+            crate::ui::inspection::activate_inspection_link(
                 &mut expanded,
-                &mut session.context,
+                &mut session.inspections,
                 pane,
                 info,
             );
         } else {
             expanded = false;
         }
-        self.context_ui.expanded = expanded;
+        self.tool_dock.expanded = expanded;
     }
 
     pub(super) fn apply_reveal_hunk(

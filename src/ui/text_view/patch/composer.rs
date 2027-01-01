@@ -38,9 +38,9 @@ impl PrThreadState {
         let comment = self.comments.get(self.threads.jump.take()?)?;
         Some(super::Jump {
             pane: if comment.source_side.is_before() {
-                super::ContextPane::Before
+                super::InspectionSource::Before
             } else {
-                super::ContextPane::Current
+                super::InspectionSource::After
             },
             line: comment.start_line,
             span: None,

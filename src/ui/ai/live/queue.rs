@@ -1,6 +1,6 @@
 //! Keep source snapshots in the window. Restarting never sends queued work.
 use super::{Context, RequestStatus, Source, State};
-use crate::ui::context::Document;
+use crate::ui::ai::Document;
 use reviewable_ai::provider::Turn;
 use std::sync::Arc;
 
@@ -14,13 +14,13 @@ pub(super) struct Waiting {
 }
 
 impl super::Live {
-    pub(in crate::ui::context) fn queued(&self, chat: usize) -> bool {
+    pub(in crate::ui::ai) fn queued(&self, chat: usize) -> bool {
         self.queue.iter().any(|w| w.chat == chat)
     }
 }
 
 impl State {
-    pub(in crate::ui::context) fn enqueue(&mut self, ctx: &Context, id: u64) {
+    pub(in crate::ui::ai) fn enqueue(&mut self, ctx: &Context, id: u64) {
         let Some(chat) = self.chat_and_notes.tool_tabs.active_chat_index else {
             return;
         };
@@ -53,7 +53,7 @@ impl State {
         ctx.request_repaint();
     }
 
-    pub(in crate::ui::context) fn advance_queue(&mut self, ctx: &Context) {
+    pub(in crate::ui::ai) fn advance_queue(&mut self, ctx: &Context) {
         // Skip blocked chats so an edit or a slow answer cannot stall another tab.
         while !self.live.busy() {
             let Some(index) = self.live.queue.iter().position(|waiting| {
@@ -77,7 +77,7 @@ impl State {
         }
     }
 
-    pub(in crate::ui::context) fn cancel_queued(&mut self, id: u64) {
+    pub(in crate::ui::ai) fn cancel_queued(&mut self, id: u64) {
         if let Some(i) = self.live.queue.iter().position(|w| w.id == id) {
             let waiting = self.live.queue.remove(i);
             let turns = &mut self.chat_and_notes.tool_tabs.chats[waiting.chat].turns;

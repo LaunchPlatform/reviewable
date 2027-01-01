@@ -16,7 +16,7 @@ pub(super) struct Header<'a> {
     pub document: Option<Document>,
     pub wrap: bool,
     pub sidebar: bool,
-    pub context: Option<bool>,
+    pub tool_panels: Option<bool>,
     pub review: bool,
     pub nav: super::NavMode,
 }
@@ -466,7 +466,7 @@ pub(super) enum View {
     Linked,
     Wrap,
     Sidebar,
-    Context,
+    ToolPanels,
 }
 
 impl View {
@@ -480,7 +480,7 @@ impl View {
             Self::Linked => (Key::Num4, "Alt+4"),
             Self::Wrap => (Key::W, "Alt+W"),
             Self::Sidebar => (Key::S, "Alt+S"),
-            Self::Context => (Key::C, "Alt+C"),
+            Self::ToolPanels => (Key::C, "Alt+C"),
         }
     }
 
@@ -493,7 +493,7 @@ impl View {
             Self::Linked,
             Self::Wrap,
             Self::Sidebar,
-            Self::Context,
+            Self::ToolPanels,
         ];
         ctx.input_mut(|i| {
             let mut action = None;
@@ -710,11 +710,11 @@ fn view(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
             true,
         ),
         (
-            View::Context,
+            View::ToolPanels,
             "sidebar",
-            "Show context",
-            props.context == Some(true),
-            props.context.is_some(),
+            "Show tool panels",
+            props.tool_panels == Some(true),
+            props.tool_panels.is_some(),
         ),
     ] {
         if action == View::Linked && !enabled {
@@ -830,7 +830,7 @@ mod tests {
                             document: None,
                             wrap: false,
                             sidebar: true,
-                            context: None,
+                            tool_panels: None,
                             review: false,
                             nav: crate::ui::NavMode::Off,
                         },

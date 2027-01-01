@@ -1289,9 +1289,9 @@ mod tests {
     use super::{Arc, AtomicBool, Range, Source, SourceSide};
     #[test]
     fn mixed_quote_revisions_do_not_guess_the_first_file_revision() {
-        use crate::ui::context::{quotes, with};
+        use crate::ui::ai::{quotes, with};
         let ctx = egui::Context::default();
-        let mut doc = crate::ui::context::tests::document();
+        let mut doc = crate::ui::ai::tests::document();
         doc.view = crate::ui::pulls::State::sample().snapshot().unwrap();
         doc.view.kind = crate::shell::ViewKind::PullDiff(248);
         doc.view.requested_head = "c".repeat(40);
@@ -1337,7 +1337,7 @@ mod tests {
     }
     #[test]
     fn pending_reply_keeps_thinking_without_cancel_or_streamed_text() {
-        use super::super::{ComposerDraft, dock::Tool, header, panel::ContextUiState, with};
+        use super::super::{ComposerDraft, dock::DockTool, dock::ToolDockState, header, with};
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let delta = Arc::new(super::Mutex::new(super::stream::Delta::default()));
@@ -1366,7 +1366,12 @@ mod tests {
             delta.lock().unwrap().raw.push_str(chunk);
             with(&ctx, super::State::poll_live);
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                header(ui, ContextUiState::default(), Some(Tool::Ai), &mut vec![]);
+                header(
+                    ui,
+                    ToolDockState::default(),
+                    Some(DockTool::Ai),
+                    &mut vec![],
+                );
             });
             out.textures_delta.clear();
             let labels: Vec<_> = out
@@ -1452,7 +1457,7 @@ mod tests {
     }
 
     #[test]
-    fn deletion_request_does_not_read_the_new_side_or_missing_lines() {
+    fn deletion_request_does_not_read_the_after_side_or_missing_lines() {
         let diff = Source::Diff(Arc::new(crate::diff::parse_unified(
             "@@ -5,2 +5,2 @@\n-original\n+replacement\n same\n",
         )));

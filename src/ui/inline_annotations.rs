@@ -195,7 +195,7 @@ pub(super) struct InlineAnnotationUi<'a> {
 
 // Saved comments use their index. Give in-flight comments a stable slot
 // below the context note range even after navigation frees the editor.
-const FIRST_SEND: u64 = super::context::FIRST / 2;
+const FIRST_SEND: u64 = super::ai::FIRST / 2;
 
 fn visible_drafts<'a>(
     draft: Option<&'a InlineDraft>,
@@ -286,7 +286,7 @@ pub(super) enum Action {
 const LAST_MODE: &str = "last-annotation-mode";
 
 pub(super) fn initial_mode(ctx: &egui::Context) -> ComposerMode {
-    if super::context::has_available_model(ctx) {
+    if super::ai::has_available_model(ctx) {
         ctx.data(|d| d.get_temp(egui::Id::unique(LAST_MODE)))
             .unwrap_or(ComposerMode::AskAi)
     } else {
@@ -457,7 +457,7 @@ pub(super) fn composer(
                     return None;
                 }
                 if ask {
-                    if super::context::ask(ui, draft, submit.map(|_| ())) {
+                    if super::ai::ask(ui, draft, submit.map(|_| ())) {
                         return Some(Action::Asked);
                     }
                     return None;
@@ -494,7 +494,7 @@ pub(super) fn composer(
             )
             || (opening
                 && draft.source == crate::shell::DraftSource::Zen
-                && super::context::has_available_model(ui.ctx())))
+                && super::ai::has_available_model(ui.ctx())))
     {
         ui.data_mut(|d| d.insert_temp(egui::Id::unique(LAST_MODE), draft.mode));
     }
@@ -528,8 +528,8 @@ pub(super) fn paint_inline_block(
     // The two-point accent straddles the left edge of the frame.
     child.set_clip_rect(rect.expand2(egui::vec2(1., 0.)).intersect(ui.clip_rect()));
     let mut animating = false;
-    if super::context::is_note(key) {
-        animating = super::context::inline(&mut child, key, state);
+    if super::ai::is_note(key) {
+        animating = super::ai::inline(&mut child, key, state);
     } else if key == DRAFT_KEY {
         if let Some(draft) = state.draft.as_ref() {
             draft_kind(draft.mode).show(&mut child, |ui| edit(ui, state));
@@ -1375,7 +1375,7 @@ mod tests {
         use super::{Delivery, RangeStatus};
 
         let ctx = egui::Context::default();
-        crate::ui::context::select_fixture_model(&ctx);
+        crate::ui::ai::select_fixture_model(&ctx);
         let mut draft = InlineDraft::from_lines("f", 8, 5, SourceSide::Before);
         draft.delivery = Delivery::Ready;
         draft.body = "A question".into();
@@ -1890,7 +1890,7 @@ fn linked_and_local_timestamps_use_the_same_ink() {
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
         for url in ["https://github.com/o/r/pull/1#discussion_r42", ""] {
             if url.is_empty() {
-                super::context::widgets::style(ui);
+                super::ai::widgets::style(ui);
             }
             timestamp(
                 ui,

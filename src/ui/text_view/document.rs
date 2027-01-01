@@ -5,7 +5,7 @@ use super::wheel::CodeWheel;
 use super::wheel::toolbar_scroll_offset;
 use crate::ui::IdentHit;
 use crate::ui::JUMP_SECS;
-use crate::ui::context::motion;
+use crate::ui::ai::motion;
 
 pub(super) fn annotation_layout(
     center_id: u64,
@@ -196,7 +196,7 @@ pub(super) fn paint_block_strip(
         if focusing_reply && !*env.annotations.draft_focus {
             *env.annotations.draft_scroll = true;
         }
-        if !animating && crate::ui::context::is_note(key) {
+        if !animating && crate::ui::ai::is_note(key) {
             motion::resize(ui.ctx(), env.code, key, placed.height);
         }
         env.code.annotation_heights.insert(key, natural);

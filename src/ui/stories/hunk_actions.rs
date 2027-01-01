@@ -54,8 +54,8 @@ impl Example {
 impl StoryState for Example {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.label("Click line number 6 to ask about one line. Drag across 5–8 for a range, or hover for hunk actions. Try removed lines in Split.");
-        if !crate::ui::context::has_available_model(ui.ctx()) {
-            crate::ui::context::select_fixture_model(ui.ctx());
+        if !crate::ui::ai::has_available_model(ui.ctx()) {
+            crate::ui::ai::select_fixture_model(ui.ctx());
         }
         self.viewer.sync_navigation();
         self.viewer.poll(ui.ctx());

@@ -3,13 +3,15 @@
 //! Drawing lives in the submodules. Shared state stays here.
 
 mod about;
+mod ai;
 mod app;
 mod appearance;
 mod branch_mark;
 mod branch_picker;
 mod call_path;
-mod context;
-pub use context::{ChatAndNoteStore, shutdown_cli_providers};
+mod inspection;
+mod tool_dock;
+pub use ai::{ChatAndNoteStore, shutdown_cli_providers};
 mod cli_install;
 mod command_panel;
 mod commit_graph;
@@ -71,7 +73,7 @@ pub struct ReviewApp {
     pulls: pulls::State,
     sidebar_tab: SidebarTab,
     diff_mode: DiffMode,
-    context_ui: context::panel::ContextUiState,
+    tool_dock: tool_dock::ToolDockState,
     jump: Option<JumpMotion>,
     picker: Option<PickerState>,
     picker_wait: Option<PickerWait>,
@@ -113,7 +115,7 @@ pub struct ReviewApp {
     split_path: String,
 
     left_handle_x: f32,
-    context_handle_x: Option<f32>,
+    dock_boundary_x: Option<f32>,
     /// Character columns of a call expression the next jump should select.
     jump_span: Option<(usize, usize)>,
     /// Edge cycle for the current-commit graph.
@@ -694,14 +696,14 @@ struct HighlightDone {
     before_oid: String,
     after_oid: String,
     file_lines: Option<std::sync::Arc<[String]>>,
-    new_side: Option<std::sync::Arc<Highlighted>>,
-    old_side: Option<std::sync::Arc<Highlighted>>,
+    after_highlights: Option<std::sync::Arc<Highlighted>>,
+    before_highlights: Option<std::sync::Arc<Highlighted>>,
 }
 
 struct FileHighlights {
     path: String,
-    new_side: Option<std::sync::Arc<Highlighted>>,
-    old_side: Option<std::sync::Arc<Highlighted>>,
+    after_highlights: Option<std::sync::Arc<Highlighted>>,
+    before_highlights: Option<std::sync::Arc<Highlighted>>,
 }
 
 type ScopeWait = worker::Worker<Option<ScopeDone>>;
@@ -755,8 +757,8 @@ enum MinimapSourceKey {
     Diff {
         parsed: std::sync::Arc<ParsedDiff>,
         layout: crate::diff::DiffLayout,
-        new_side: Option<std::sync::Arc<Highlighted>>,
-        old_side: Option<std::sync::Arc<Highlighted>>,
+        after_highlights: Option<std::sync::Arc<Highlighted>>,
+        before_highlights: Option<std::sync::Arc<Highlighted>>,
         shade: appearance::Shade,
     },
     File {
@@ -787,15 +789,15 @@ impl MinimapSourceKey {
                 Self::Diff {
                     parsed: p1,
                     layout: _,
-                    new_side: n1,
-                    old_side: o1,
+                    after_highlights: n1,
+                    before_highlights: o1,
                     shade: s1,
                 },
                 Self::Diff {
                     parsed: p2,
                     layout: _,
-                    new_side: n2,
-                    old_side: o2,
+                    after_highlights: n2,
+                    before_highlights: o2,
                     shade: s2,
                 },
             ) => {
@@ -979,7 +981,7 @@ struct RepositorySession {
     swift_package: trust::SwiftPackage,
     swift_build_description: trust::SwiftBuildDescription,
     center: SourceDocument,
-    context: context::panel::ContextPanes,
+    inspections: inspection::InspectionPanes,
     highlights: Option<FileHighlights>,
     scope_cache: Option<ScopeCache>,
     highlight_line: Option<u32>,
@@ -1286,7 +1288,7 @@ struct Hover {
     column: Option<u32>,
     role: NameRole,
     /// Diff side this toolbar belongs to. Absent on a plain file.
-    context_pane: Option<context::panel::ContextPane>,
+    inspection_source: Option<inspection::InspectionSource>,
 }
 
 struct IdentHit {
@@ -1306,7 +1308,7 @@ struct IdentHit {
     new_tab: bool,
     role: NameRole,
     /// Diff side this pointer belongs to. Absent on a plain file.
-    context_pane: Option<context::panel::ContextPane>,
+    inspection_source: Option<inspection::InspectionSource>,
     /// Text of a removed diff line. The review index does not contain this revision.
     removed_line: Option<String>,
 }
@@ -1412,7 +1414,7 @@ struct MenuIdent {
     line: Option<u32>,
     column: Option<u32>,
     role: NameRole,
-    context_pane: Option<context::panel::ContextPane>,
+    inspection_source: Option<inspection::InspectionSource>,
     /// The removed diff line, when the name sits on one.
     removed_line: Option<String>,
 }
@@ -1424,7 +1426,7 @@ enum MenuPick {
         line: Option<u32>,
         column: Option<u32>,
         role: NameRole,
-        context_pane: Option<context::panel::ContextPane>,
+        inspection_source: Option<inspection::InspectionSource>,
     },
     References {
         name: String,
@@ -1432,7 +1434,7 @@ enum MenuPick {
         line: Option<u32>,
         column: Option<u32>,
         role: NameRole,
-        context_pane: Option<context::panel::ContextPane>,
+        inspection_source: Option<inspection::InspectionSource>,
     },
     Open {
         name: String,
@@ -1441,7 +1443,7 @@ enum MenuPick {
         column: Option<u32>,
         new_tab: bool,
         role: NameRole,
-        context_pane: Option<context::panel::ContextPane>,
+        inspection_source: Option<inspection::InspectionSource>,
     },
     /// Keep every use of this symbol marked after the pointer leaves.
     Pin {
@@ -1465,7 +1467,7 @@ struct SymbolPin {
 
 /// Uses of one pinned symbol in the file that is open.
 struct PinWash {
-    pane: context::panel::ContextPane,
+    pane: inspection::InspectionSource,
     color: PinColor,
     marks: Vec<crate::symbols::SymbolMark>,
 }
@@ -1576,8 +1578,8 @@ struct CodeState {
     hunk_action: Option<(GutterDrag, crate::shell::ComposerMode)>,
     preview: pulls::file_preview::Preview,
     ai_annotations: Vec<viewer::LineAttachment>,
-    source_flash: Option<context::SourceFlash>,
-    annotation_motion: std::collections::HashMap<u64, context::motion::Motion>,
+    source_flash: Option<ai::SourceFlash>,
+    annotation_motion: std::collections::HashMap<u64, ai::motion::Motion>,
     asked_deleted: Option<(u32, u32)>,
     type_hover: Option<type_hover::Pending>,
     split_dividers: Vec<egui::Rect>,
@@ -1600,7 +1602,7 @@ struct CodeState {
     frame: CodeFrameFlags,
     /// Set by the right-click Copy item. Handled after the menu closes.
     copy_menu: bool,
-    quote_menu: Option<(CodeSelection, context::quotes::Action)>,
+    quote_menu: Option<(CodeSelection, ai::quotes::Action)>,
     menu_ident: Option<MenuIdent>,
     menu_pick: Option<MenuPick>,
     annotation_heights: std::collections::HashMap<u64, f32>,
@@ -1776,7 +1778,7 @@ enum Cmd {
         column: Option<u32>,
         role: NameRole,
         /// Diff side. Absent on a plain file, which updates the current pane.
-        context_pane: Option<context::panel::ContextPane>,
+        inspection_source: Option<inspection::InspectionSource>,
     },
     Goto {
         name: String,
@@ -1786,7 +1788,7 @@ enum Cmd {
         from_diff: bool,
         new_tab: bool,
         role: NameRole,
-        context_pane: Option<context::panel::ContextPane>,
+        inspection_source: Option<inspection::InspectionSource>,
     },
     CallPath {
         name: String,
@@ -1795,7 +1797,7 @@ enum Cmd {
         column: Option<u32>,
         role: NameRole,
         /// Diff side. Absent on a plain file, which fills the current pane.
-        context_pane: Option<context::panel::ContextPane>,
+        inspection_source: Option<inspection::InspectionSource>,
     },
     /// List uses of this name. Does not move the editor.
     References {
@@ -1804,11 +1806,11 @@ enum Cmd {
         line: Option<u32>,
         column: Option<u32>,
         role: NameRole,
-        context_pane: Option<context::panel::ContextPane>,
+        inspection_source: Option<inspection::InspectionSource>,
     },
     /// Jump to one use and select the name. `start` and `end` are char columns.
     OpenReference {
-        pane: context::panel::ContextPane,
+        pane: inspection::InspectionSource,
         path: String,
         line: u32,
         name: String,
@@ -1822,7 +1824,7 @@ enum Cmd {
         address: String,
         /// Pane the link was drawn in. Expanded mode closes and this pane
         /// receives the target.
-        pane: context::panel::ContextPane,
+        pane: inspection::InspectionSource,
     },
     Picker(PickerAction),
     ToggleAbout,
@@ -1833,12 +1835,12 @@ enum Cmd {
     RefreshCallPath,
     RetargetCallPath {
         address: String,
-        pane: context::panel::ContextPane,
+        pane: inspection::InspectionSource,
     },
     CycleEdge {
         from: String,
         to: String,
-        pane: context::panel::ContextPane,
+        pane: inspection::InspectionSource,
     },
     Change {
         path: String,

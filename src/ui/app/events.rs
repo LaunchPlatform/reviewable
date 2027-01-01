@@ -22,10 +22,6 @@ use crate::ui::about::VersionBadgeEvent;
 use crate::ui::cli_install::CliInstallEvent;
 use crate::ui::cli_install::CliInstallProps;
 use crate::ui::cli_install::CliProgressView;
-use crate::ui::context::panel::ContextEvent;
-use crate::ui::context::panel::ContextProps;
-use crate::ui::context::panel::ContextRepo;
-use crate::ui::context::panel::ContextUiState;
 use crate::ui::drop_overlay::DropOverlayProps;
 use crate::ui::drop_overlay::DropPreview;
 use crate::ui::folder_picker::FolderPickerEvent;
@@ -34,6 +30,9 @@ use crate::ui::folder_picker::FolderPickerLoading;
 use crate::ui::folder_picker::FolderPickerProps;
 use crate::ui::hover_toolbar::HoverToolbarEvent;
 use crate::ui::hover_toolbar::HoverToolbarProps;
+use crate::ui::inspection::InspectionEvent;
+use crate::ui::inspection::InspectionProps;
+use crate::ui::inspection::InspectionRepo;
 use crate::ui::minimap::MinimapEvent;
 use crate::ui::minimap::MinimapProps;
 use crate::ui::minimap::MinimapTextureCache;
@@ -45,6 +44,7 @@ use crate::ui::project_search::ProjectSearchEvent;
 use crate::ui::project_search::ProjectSearchProps;
 use crate::ui::project_search::ProjectSearchRepo;
 use crate::ui::project_search::SearchProgressView;
+use crate::ui::tool_dock::ToolDockState;
 
 use crate::ui::sidebar::SidebarEvent;
 use crate::ui::sidebar::SidebarProps;
@@ -104,7 +104,7 @@ pub(in crate::ui) fn hover_toolbar(
             }
         }
         Some(HoverToolbarEvent::Explain(target)) => {
-            crate::ui::context::explain(ui.ctx(), hover, target);
+            crate::ui::ai::explain(ui.ctx(), hover, target);
         }
         Some(HoverToolbarEvent::CallPath) => cmds.push(Cmd::CallPath {
             name: hover.name.clone(),
@@ -112,7 +112,7 @@ pub(in crate::ui) fn hover_toolbar(
             line: hover.line,
             column: hover.column,
             role: hover.role,
-            context_pane: hover.context_pane,
+            inspection_source: hover.inspection_source,
         }),
         Some(HoverToolbarEvent::References) => cmds.push(Cmd::References {
             name: hover.name.clone(),
@@ -120,17 +120,17 @@ pub(in crate::ui) fn hover_toolbar(
             line: hover.line,
             column: hover.column,
             role: hover.role,
-            context_pane: hover.context_pane,
+            inspection_source: hover.inspection_source,
         }),
         Some(HoverToolbarEvent::Definition) => cmds.push(Cmd::Goto {
             name: hover.name.clone(),
             file: hover.file.clone(),
             line: hover.line,
             column: hover.column,
-            from_diff: hover.context_pane.is_some(),
+            from_diff: hover.inspection_source.is_some(),
             new_tab: false,
             role: hover.role,
-            context_pane: hover.context_pane,
+            inspection_source: hover.inspection_source,
         }),
         Some(HoverToolbarEvent::Retry) | None => {}
     }
@@ -482,20 +482,20 @@ fn project_search_event_to_cmd(event: ProjectSearchEvent) -> ProjectSearchCmd {
     }
 }
 
-/// Draws the Context panel. Its own events apply to `state` at once, so the rest
+/// Draws the Inspection panel. Its own events apply to `state` at once, so the rest
 /// of the frame lays out with them. Returns the graph node under the pointer.
-pub(in crate::ui) fn show_context(
+pub(in crate::ui) fn show_tool_dock(
     ui: &mut egui::Ui,
-    state: &mut ContextUiState,
+    state: &mut ToolDockState,
     indexing: Option<&super::super::IndexWait>,
     processing_paths: crate::ui::kit::Toggle,
     session: Option<&RepositorySession>,
     editor_symbol: Option<&str>,
     cmds: &mut Vec<Cmd>,
 ) -> Option<String> {
-    let props = ContextProps {
-        repo: session.map(|session| ContextRepo {
-            panes: &session.context,
+    let props = InspectionProps {
+        repo: session.map(|session| InspectionRepo {
+            panes: &session.inspections,
             index: &session.index,
             index_ready: session.index_ready,
             before_index: session.before_index.as_deref(),
@@ -510,13 +510,16 @@ pub(in crate::ui) fn show_context(
         }),
         editor_symbol,
     };
-    let report = crate::ui::context::panel::show(ui, *state, &props);
+    let report = crate::ui::inspection::show(ui, *state, &props);
+    if let Some(action) = report.dock_event {
+        state.on_event(&action);
+    }
     for event in report.events {
-        if state.on_event(&event) {
+        if state.apply_inspection(&event) {
             continue;
         }
         match event {
-            ContextEvent::OpenSymbol {
+            InspectionEvent::OpenSymbol {
                 path,
                 line,
                 name,
@@ -529,14 +532,14 @@ pub(in crate::ui) fn show_context(
                 address,
                 pane,
             }),
-            ContextEvent::RefreshPath => cmds.push(Cmd::RefreshCallPath),
-            ContextEvent::Retarget { address, pane } => {
+            InspectionEvent::RefreshPath => cmds.push(Cmd::RefreshCallPath),
+            InspectionEvent::Retarget { address, pane } => {
                 cmds.push(Cmd::RetargetCallPath { address, pane });
             }
-            ContextEvent::CycleEdge { from, to, pane } => {
+            InspectionEvent::CycleEdge { from, to, pane } => {
                 cmds.push(Cmd::CycleEdge { from, to, pane });
             }
-            ContextEvent::OpenReference {
+            InspectionEvent::OpenReference {
                 pane,
                 path,
                 line,
@@ -551,15 +554,7 @@ pub(in crate::ui) fn show_context(
                 start,
                 end,
             }),
-            ContextEvent::Hide
-            | ContextEvent::PopOut(_)
-            | ContextEvent::DockBack(_)
-            | ContextEvent::Show(_)
-            | ContextEvent::Stack(_)
-            | ContextEvent::DockRatio(_)
-            | ContextEvent::Expand(_)
-            | ContextEvent::Restore
-            | ContextEvent::StackRatio(_) => {}
+            InspectionEvent::AfterInspectionHeightShare(_) => {}
         }
     }
     report.node_hover
@@ -854,9 +849,9 @@ impl crate::ui::ReviewApp {
             }
             Event::View(View::Wrap) => cmds.push(Cmd::Palette(CommandId::WrapLines)),
             Event::View(View::Sidebar) => self.sidebar_hidden = !self.sidebar_hidden,
-            Event::View(View::Context) => {
-                if let Some(open) = self.menu_context() {
-                    self.context_ui.open = !open;
+            Event::View(View::ToolPanels) => {
+                if let Some(open) = self.menu_tool_panels() {
+                    self.tool_dock.open = !open;
                 }
             }
             Event::Next
@@ -994,7 +989,7 @@ pub(super) fn internal_page(
             crate::ui::type_hover::source_page(ui, id, &app.tabs.active().view);
         }
         crate::shell::InternalPage::ShellCommand => cli_install(ui, app, cmds),
-        crate::shell::InternalPage::AiModels => crate::ui::context::models::page(ui),
+        crate::shell::InternalPage::AiModels => crate::ui::ai::models::page(ui),
         crate::shell::InternalPage::Settings => settings_page(ui, &app.preferences, cmds),
         crate::shell::InternalPage::PullRequest(n) => {
             if app.pulls.number() == Some(n) {
@@ -1032,13 +1027,13 @@ pub(super) fn preview(ctx: &egui::Context, action: crate::ui::pulls::file_previe
 }
 
 impl crate::ui::ReviewApp {
-    pub(super) fn menu_context(&self) -> Option<bool> {
+    pub(super) fn menu_tool_panels(&self) -> Option<bool> {
         (!matches!(
-            self.context_ui.windows,
-            crate::ui::context::dock::Windows::Both { .. }
+            self.tool_dock.windows,
+            crate::ui::tool_dock::DetachedTools::Both { .. }
         ) && (self.internal_page().is_none()
-            || self.in_review() && self.pulls.has_review_context()))
-        .then_some(self.context_ui.open)
+            || self.in_review() && self.pulls.has_review_source()))
+        .then_some(self.tool_dock.open)
     }
 
     pub(super) fn menu_document(&self) -> Option<crate::ui::project_menu::Document> {
@@ -1078,7 +1073,7 @@ impl crate::ui::ReviewApp {
         if self.picker.is_some()
             || self.command_panel.is_open()
             || egui::Popup::is_any_open(ctx)
-            || self.context_ui.expanded
+            || self.tool_dock.expanded
             || self.about != crate::ui::AboutState::Closed
         {
             return;

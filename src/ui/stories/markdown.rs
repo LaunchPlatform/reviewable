@@ -2,7 +2,7 @@
 use super::{Story, StoryState};
 use crate::ui::{
     DiffMode,
-    context::widgets,
+    ai::widgets,
     pulls::file_preview::{Preview, Version},
 };
 

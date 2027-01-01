@@ -49,8 +49,8 @@ use crate::ui::PinColor;
 use crate::ui::RowGeom;
 use crate::ui::SymbolPin;
 use crate::ui::TextLoc;
-use crate::ui::context::panel::ContextPane;
 use crate::ui::hover_toolbar::ExplainTarget;
+use crate::ui::inspection::InspectionSource;
 use crate::ui::kit;
 use std::sync::Arc;
 
@@ -273,25 +273,25 @@ fn span_column(span_count: usize, index: usize) -> super::wrap::WrapSpan {
     }
 }
 
-fn span_pane(ctx: &SpanContext<'_>, span: &Span<'_>) -> Option<ContextPane> {
+fn span_pane(ctx: &SpanContext<'_>, span: &Span<'_>) -> Option<InspectionSource> {
     let layout = if ctx.display_pane.is_split() {
         crate::diff::DiffLayout::Split
     } else {
         crate::diff::DiffLayout::Unified
     };
-    crate::ui::context::panel::context_pane_for_span(layout, ctx.display_pane.index(), span.kind)
+    crate::ui::inspection::inspection_source_for_span(layout, ctx.display_pane.index(), span.kind)
 }
 
 impl<'a> PaintEnv<'a> {
     fn source<'b>(
         &self,
-        pane: Option<ContextPane>,
+        pane: Option<InspectionSource>,
         path: &'b str,
     ) -> (Option<&'a SymbolIndex>, &'b str)
     where
         'a: 'b,
     {
-        if pane == Some(ContextPane::Before) {
+        if pane == Some(InspectionSource::Before) {
             (self.before_index, self.before_path.unwrap_or(path))
         } else {
             (self.index, path)
@@ -502,7 +502,7 @@ fn paint_symbol_washes(
     let pane = span_pane(ctx, span);
     let (index, file) = env.source(pane, ctx.file);
     for wash in env.pin_washes {
-        if wash.pane != pane.unwrap_or(ContextPane::Current) {
+        if wash.pane != pane.unwrap_or(InspectionSource::After) {
             continue;
         }
         for (start, end) in pin_ranges(index, file, &wash.marks, span, &[]) {
@@ -601,8 +601,8 @@ fn inspect_span_ident(
     if !ctx.span_rect.contains(pos) || pos.x < ctx.text_left {
         return None;
     }
-    let context_pane = span_pane(ctx, span);
-    let (index, file) = env.source(context_pane, ctx.file);
+    let inspection_source = span_pane(ctx, span);
+    let (index, file) = env.source(inspection_source, ctx.file);
     if let (Some(index), Some(line)) = (index, span.nav_line)
         && index
             .line_text(file, line)
@@ -661,7 +661,7 @@ fn inspect_span_ident(
             line: span.nav_line,
             column,
             role,
-            context_pane,
+            inspection_source,
             removed_line: (span.kind == Some(LineKind::Removed)).then(|| span.text.to_owned()),
         });
         *saw_secondary_ident = true;
@@ -682,7 +682,7 @@ fn inspect_span_ident(
         side: ctx.display_pane.index(),
         token,
         role,
-        context_pane,
+        inspection_source,
         definition,
         jump: response.clicked()
             && activation == SymbolActivation::LocalJump
@@ -702,7 +702,7 @@ fn selection_menu(ui: &mut egui::Ui, code: &mut crate::ui::CodeState) {
         code.copy_menu = true;
         ui.close();
     }
-    if can_copy && let Some(action) = crate::ui::context::quotes::actions(ui) {
+    if can_copy && let Some(action) = crate::ui::ai::quotes::actions(ui) {
         code.quote_menu = code.selection.map(|selection| (selection, action));
     }
 }
@@ -723,7 +723,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
         {
             // Queries use the pane path. Queued commands retain the displayed
             // diff path and translate it once when applied.
-            let (index, file) = env.source(ident.context_pane, &ident.file);
+            let (index, file) = env.source(ident.inspection_source, &ident.file);
             if menu_offers_call_path(index, file, &ident)
                 && kit::menu_button(ui, "path", "Call path to here").clicked()
             {
@@ -733,7 +733,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
                     line: ident.line,
                     column: ident.column,
                     role: ident.role,
-                    context_pane: ident.context_pane,
+                    inspection_source: ident.inspection_source,
                 });
                 ui.close();
             }
@@ -746,7 +746,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
                     line: ident.line,
                     column: ident.column,
                     role: ident.role,
-                    context_pane: ident.context_pane,
+                    inspection_source: ident.inspection_source,
                 });
                 ui.close();
             }
@@ -758,7 +758,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
                     column: ident.column,
                     new_tab: false,
                     role: ident.role,
-                    context_pane: ident.context_pane,
+                    inspection_source: ident.inspection_source,
                 });
                 ui.close();
             }
@@ -770,7 +770,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
                     column: ident.column,
                     new_tab: true,
                     role: ident.role,
-                    context_pane: ident.context_pane,
+                    inspection_source: ident.inspection_source,
                 });
                 ui.close();
             }
@@ -1131,7 +1131,7 @@ fn menu_offers_call_path(index: Option<&SymbolIndex>, file: &str, ident: &MenuId
     {
         // The menu has this line, not the rest of the diff. A definition on
         // the line, or a function the index still knows, is enough.
-        return super::super::context::panel::removed_line_offers_toolbar(
+        return super::super::inspection::removed_line_offers_toolbar(
             index,
             file,
             &ident.name,

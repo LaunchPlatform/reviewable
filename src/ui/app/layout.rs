@@ -6,7 +6,7 @@ pub(super) const SIDEBAR_MIN: f32 = 180.0;
 pub(super) const SIDEBAR_MAX: f32 = 520.0;
 pub(super) const DOCUMENT_MIN: f32 = 360.0;
 pub(super) const TOOL_DOCK_MIN: f32 = 240.0 + TOOL_RAIL_WIDTH;
-pub(super) const TOOL_RAIL_WIDTH: f32 = crate::ui::context::dock::WIDTH;
+pub(super) const TOOL_RAIL_WIDTH: f32 = crate::ui::tool_dock::WIDTH;
 
 #[derive(Clone, Copy)]
 pub(super) struct WorkspaceWidths {

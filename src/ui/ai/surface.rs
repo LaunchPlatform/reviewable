@@ -405,9 +405,9 @@ fn response_body(
 }
 pub(in crate::ui) fn header(
     ui: &mut Ui,
-    layout: crate::ui::context::panel::ContextUiState,
-    tool: Option<super::dock::Tool>,
-    events: &mut Vec<crate::ui::context::panel::ContextEvent>,
+    layout: crate::ui::tool_dock::ToolDockState,
+    tool: Option<super::dock::DockTool>,
+    events: &mut Vec<crate::ui::tool_dock::ToolDockEvent>,
 ) -> ToolTab {
     with(&ui.ctx().clone(), |s| {
         let tool_tabs = &mut s.chat_and_notes.tool_tabs;

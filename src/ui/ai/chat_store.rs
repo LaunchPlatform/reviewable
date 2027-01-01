@@ -239,7 +239,7 @@ impl ChatAndNoteStore {
 #[cfg(test)]
 mod tests {
     use super::{ChatAndNoteState, ChatAndNoteStore, Context, HISTORY_FILE, load, with, write};
-    use crate::ui::context::{ComposerDraft, ModelSelection, RequestStatus};
+    use crate::ui::ai::{ComposerDraft, ModelSelection, RequestStatus};
 
     #[test]
     fn cli_draft_has_one_stable_model_identity_on_disk() {
@@ -355,7 +355,7 @@ mod tests {
         let ctx = Context::default();
         window.install(&ctx);
         crate::ui::kit::install_fonts(&ctx);
-        let (mut models, id) = crate::ui::context::models::ModelRegistry::example();
+        let (mut models, id) = crate::ui::ai::models::ModelRegistry::example();
         let mut other = models.api_models[0].clone();
         other.provider_model_id = "other".into();
         other.display_name = "Other".into();
@@ -470,7 +470,7 @@ mod tests {
     fn model_preferences_survive_a_second_project_window_without_sharing_chat_writes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(HISTORY_FILE);
-        let (mut models, id) = crate::ui::context::models::ModelRegistry::example();
+        let (mut models, id) = crate::ui::ai::models::ModelRegistry::example();
         models.default_api_model_id = id;
         std::fs::write(
             dir.path().join("model-registry.json"),
@@ -532,7 +532,7 @@ mod tests {
     fn missing_registry_prevents_reuse_of_api_ids_for_drafts_and_retries() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(HISTORY_FILE);
-        let (models, id) = crate::ui::context::models::ModelRegistry::example();
+        let (models, id) = crate::ui::ai::models::ModelRegistry::example();
         let mut chat_and_notes = ChatAndNoteState {
             models,
             ..ChatAndNoteState::default()
@@ -672,7 +672,7 @@ mod tests {
 
     #[test]
     fn reopened_chat_keeps_its_local_note_and_draft_while_references_has_focus() {
-        use crate::ui::context::{Location, ToolTab};
+        use crate::ui::ai::{Location, ToolTab};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(HISTORY_FILE);
         let mut state = ChatAndNoteState::default();

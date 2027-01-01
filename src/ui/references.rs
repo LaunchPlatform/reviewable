@@ -9,7 +9,7 @@ use crate::symbols::ReferenceAccess;
 use crate::symbols::ReferenceList;
 use crate::symbols::ReferenceLookup;
 use crate::symbols::ReferenceSite;
-use crate::ui::context::panel::ContextPane;
+use crate::ui::inspection::InspectionSource;
 use crate::ui::tabs::JumpSource;
 use crate::ui::tabs::TabTarget;
 
@@ -65,7 +65,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &ReferenceProps<'_>) -> Refe
         }
     });
     let mode = access_mode(ui, list);
-    let visibility = super::context::widgets::test_visibility(ui);
+    let visibility = super::ai::widgets::test_visibility(ui);
     let sites = list.visible_sites(visibility);
     if list.tracks_access() {
         let (reads, writes) = access_counts(sites.clone().map(|(_, site)| site));
@@ -428,7 +428,7 @@ fn access_mark(ui: &mut egui::Ui, access: ReferenceAccess) {
 }
 
 impl super::ReviewApp {
-    /// Fill the context pane for this name. The editor stays where it is.
+    /// Fill the inspection pane for this name. The editor stays where it is.
     pub(super) fn store_references(
         &mut self,
         name: &str,
@@ -436,9 +436,9 @@ impl super::ReviewApp {
         line: Option<u32>,
         column: Option<u32>,
         role: crate::symbols::NameRole,
-        context_pane: Option<super::context::panel::ContextPane>,
+        inspection_source: Option<super::inspection::InspectionSource>,
     ) {
-        let pane = context_pane.unwrap_or(ContextPane::Current);
+        let pane = inspection_source.unwrap_or(InspectionSource::After);
         let outcome = self.session.as_ref().map(|session| {
             let Some(index) = session.index_for(pane) else {
                 return Err(
@@ -465,10 +465,10 @@ impl super::ReviewApp {
         match outcome {
             Some(Ok(list)) => {
                 if let Some(session) = &mut self.session {
-                    super::context::panel::place_references(&mut session.context, pane, list);
+                    super::inspection::place_references(&mut session.inspections, pane, list);
                 }
-                self.context_ui
-                    .reveal(crate::ui::context::dock::Tool::Context);
+                self.tool_dock
+                    .reveal(crate::ui::tool_dock::DockTool::Inspection);
                 self.error = None;
             }
             Some(Err(message)) => self.error = Some(message),
@@ -484,12 +484,12 @@ impl super::ReviewApp {
         name: &str,
         start: usize,
         end: usize,
-        pane: ContextPane,
+        pane: InspectionSource,
     ) {
         let Some(session) = self.session.as_ref() else {
             return;
         };
-        let site = super::context::panel::refs_in(&session.context, pane)
+        let site = super::inspection::refs_in(&session.inspections, pane)
             .filter(|list| list.name == name)
             .and_then(|list| {
                 list.sites.iter().find(|site| {
@@ -515,7 +515,7 @@ impl super::ReviewApp {
 
 pub(super) fn reference_target(
     session: &super::RepositorySession,
-    pane: ContextPane,
+    pane: InspectionSource,
     path: &str,
     line: u32,
     span: (usize, usize),
@@ -536,14 +536,14 @@ pub(super) fn reference_target(
 /// A caret at column zero, guarded by the same source check as a token.
 pub(super) fn line_target(
     session: &super::RepositorySession,
-    pane: ContextPane,
+    pane: InspectionSource,
     path: &str,
 ) -> Option<crate::shell::ReferenceTarget> {
     let source = match session.center {
         super::SourceDocument::Diff { .. } => {
             let oid = match pane {
-                ContextPane::Before => session.before_oid()?,
-                ContextPane::Current => &session.head_oid,
+                InspectionSource::Before => session.before_oid()?,
+                InspectionSource::After | InspectionSource::File => &session.head_oid,
             };
             crate::shell::ReferenceSource::Commit(oid.to_owned())
         }
@@ -725,14 +725,14 @@ fn target() {}
             line: Some(field.start_line),
             column: Some(column),
             role: crate::symbols::NameRole::Field,
-            context_pane: None,
+            inspection_source: None,
         });
         assert_eq!(app.tabs.active().view.path, view.path);
         assert_eq!(app.tabs.active().view.line, view.line);
         assert_eq!(app.tabs.active().view.name, view.name);
         assert_eq!(app.tabs.earlier().len(), earlier);
         let (path, line, name, start, end, saw_read) = {
-            let panes = &app.session.as_ref().unwrap().context;
+            let panes = &app.session.as_ref().unwrap().inspections;
             let list = panes.current_refs.as_ref().expect("references");
             let site = &list.sites[0];
             (
@@ -747,11 +747,18 @@ fn target() {}
             )
         };
         assert!(saw_read);
-        assert!(app.session.as_ref().unwrap().context.current_path.is_none());
+        assert!(
+            app.session
+                .as_ref()
+                .unwrap()
+                .inspections
+                .current_path
+                .is_none()
+        );
         assert!(app.error.is_none());
 
         app.apply(super::super::Cmd::OpenReference {
-            pane: super::ContextPane::Current,
+            pane: super::InspectionSource::After,
             path: path.clone(),
             line,
             name: name.clone(),
@@ -769,9 +776,9 @@ fn target() {}
             line: Some(3),
             column: None,
             role: crate::symbols::NameRole::Value,
-            context_pane: None,
+            inspection_source: None,
         });
-        let panes = &app.session.as_ref().unwrap().context;
+        let panes = &app.session.as_ref().unwrap().inspections;
         assert!(panes.current_refs.is_some());
         assert!(panes.current_path.is_some());
     }

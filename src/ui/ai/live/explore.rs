@@ -4,7 +4,7 @@ use crate::ui::pulls::tree::Tree;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-pub(in crate::ui::context) struct ReviewFiles {
+pub(in crate::ui::ai) struct ReviewFiles {
     pub scope: String,
     pub source: Source,
     pub tree: Option<Arc<Tree>>,
@@ -91,7 +91,7 @@ impl ReviewFiles {
             .as_ref()
     }
 
-    pub(in crate::ui::context) fn read(
+    pub(in crate::ui::ai) fn read(
         &self,
         path: &str,
         start: u64,
@@ -136,11 +136,7 @@ impl ReviewFiles {
         Ok(out)
     }
 
-    pub(in crate::ui::context) fn search(
-        &self,
-        query: &str,
-        cancel: &AtomicBool,
-    ) -> Result<String> {
+    pub(in crate::ui::ai) fn search(&self, query: &str, cancel: &AtomicBool) -> Result<String> {
         let mut out = String::new();
         let active = self.source.extract(None, self.side, cancel).ok();
         let files = active.as_ref().map(|s| (&self.path, s)).into_iter().chain(
@@ -179,7 +175,7 @@ mod tests {
     #[test]
     fn file_access_names_the_displayed_file_source() {
         let scope = |doc| ReviewFiles::capture(doc, Source::File(Arc::default()), None, None).scope;
-        let mut doc = crate::ui::context::tests::document();
+        let mut doc = crate::ui::ai::tests::document();
         doc.view.kind = crate::shell::ViewKind::File;
         doc.view.endpoints = None;
         doc.view.requested_head = "unrelated-review-branch".into();

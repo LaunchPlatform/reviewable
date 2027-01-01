@@ -140,7 +140,7 @@ impl StoryState for Fixture {
         if current.path.is_empty() {
             history.page(ui);
         } else {
-            use crate::ui::context::widgets;
+            use crate::ui::ai::widgets;
             widgets::document_header(
                 ui,
                 &widgets::Title {

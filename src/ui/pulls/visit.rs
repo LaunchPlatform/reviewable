@@ -3,7 +3,7 @@
 use super::{CommitSelection, Event, PrTab, State};
 use crate::git::CompareKind;
 use crate::shell::{InternalPage, PullVisit, ViewKind, ViewSnapshot};
-use crate::ui::context::panel::ContextPane;
+use crate::ui::inspection::InspectionSource;
 use crate::ui::text_view::PatchNavigation;
 use reviewable_model::address::encode_path;
 
@@ -158,7 +158,7 @@ impl State {
 
     pub(in crate::ui) fn patch_location(
         &self,
-        pane: ContextPane,
+        pane: InspectionSource,
         line: u32,
         span: Option<(usize, usize)>,
     ) -> Option<ViewSnapshot> {
@@ -239,7 +239,7 @@ impl State {
         };
         if self.snapshot().is_some_and(|v| v.requested_head == oid) && self.visit.pending.is_none()
         {
-            return Some((self.jump_view(ContextPane::Current, file)?, end));
+            return Some((self.jump_view(InspectionSource::After, file)?, end));
         }
         if let Some(changes) = self.changes()
             && changes.revisions.before_oid == oid
@@ -248,7 +248,7 @@ impl State {
                 .iter()
                 .position(|f| f.old_path.as_ref().unwrap_or(&f.path) == &file.path)
         {
-            return Some((self.diff_at(i, ContextPane::Before, line, None)?, end));
+            return Some((self.diff_at(i, InspectionSource::Before, line, None)?, end));
         }
         // The user may have switched tabs since the answer arrived.
         let pull = self.list.iter().find(|p| p.head_oid == oid)?;
@@ -263,13 +263,13 @@ impl State {
     fn diff_at(
         &self,
         index: usize,
-        pane: ContextPane,
+        pane: InspectionSource,
         line: u32,
         span: Option<(usize, usize)>,
     ) -> Option<ViewSnapshot> {
         let mut view = self.snapshot_at(Some(index), None)?;
-        view.split |= pane == ContextPane::Before;
-        view.highlight_source = Some(if pane == ContextPane::Before {
+        view.split |= pane == InspectionSource::Before;
+        view.highlight_source = Some(if pane == InspectionSource::Before {
             crate::diff::SourceSide::Before
         } else {
             crate::diff::SourceSide::After
@@ -281,10 +281,10 @@ impl State {
 
     pub(in crate::ui) fn jump_view(
         &self,
-        pane: ContextPane,
+        pane: InspectionSource,
         file: crate::shell::PullFile,
     ) -> Option<ViewSnapshot> {
-        let before = pane == ContextPane::Before;
+        let before = pane == InspectionSource::Before;
         // Before symbols come from this file's old blob. Use its comparison
         // path even if the PR renamed it. Head symbols may be in another file.
         let changed = if before {
@@ -334,7 +334,7 @@ impl State {
         // Switching files resets the patch viewer. Only the current side has
         // project-wide inspections that can follow a jump into another file.
         let inspection = if continuing && same_review && self.same_comparison(view) {
-            self.viewer.get_mut().take_jump_context(view)
+            self.viewer.get_mut().take_jump_inspections(view)
         } else {
             None
         };
@@ -399,7 +399,7 @@ impl State {
             self.restore_file();
         }
         if let Some((panes, edge)) = inspection {
-            self.viewer.get_mut().restore_jump_context(panes, edge);
+            self.viewer.get_mut().restore_jump_inspections(panes, edge);
         }
     }
 
@@ -445,7 +445,7 @@ impl State {
             let Some(i) = self.change_index(&file.path) else {
                 return;
             };
-            let Some(view) = self.diff_at(i, ContextPane::Current, file.line, file.span) else {
+            let Some(view) = self.diff_at(i, InspectionSource::After, file.line, file.span) else {
                 return;
             };
             (i, view)
@@ -471,9 +471,9 @@ impl State {
                 Some(crate::ui::CodePane::split_index(side)),
             );
             viewer.initial_pane = Some(if side.is_before() {
-                ContextPane::Before
+                InspectionSource::Before
             } else {
-                ContextPane::Current
+                InspectionSource::After
             });
         }
         self.visit.changed = true;
@@ -556,7 +556,7 @@ fn before_definition_restores_its_line_in_the_reviewed_diff() {
     assert_eq!(state.viewer.get_mut().initial_line, Some((2, None)));
     assert_eq!(
         state.viewer.get_mut().initial_pane,
-        Some(ContextPane::Before)
+        Some(InspectionSource::Before)
     );
 }
 
@@ -567,10 +567,10 @@ fn definition_tabs_keep_the_comparison_and_leave_the_original_untouched() {
     state.select_file(0);
     let original = state.snapshot().unwrap();
     for (pane, path) in [
-        (ContextPane::Before, "renamed.rs"),
-        (ContextPane::Current, "src/nav.rs"),
-        (ContextPane::Current, "src/diff.rs"),
-        (ContextPane::Current, "helper.rs"),
+        (InspectionSource::Before, "renamed.rs"),
+        (InspectionSource::After, "src/nav.rs"),
+        (InspectionSource::After, "src/diff.rs"),
+        (InspectionSource::After, "helper.rs"),
     ] {
         let view = state
             .jump_view(
@@ -588,7 +588,7 @@ fn definition_tabs_keep_the_comparison_and_leave_the_original_untouched() {
             assert_eq!(view.pull.unwrap().file.unwrap().path, path);
             assert!(view.address.ends_with("/tree/reviewed-head/helper.rs#L2"));
         } else {
-            let target = if pane == ContextPane::Before {
+            let target = if pane == InspectionSource::Before {
                 "src/nav.rs"
             } else {
                 path
@@ -600,7 +600,7 @@ fn definition_tabs_keep_the_comparison_and_leave_the_original_untouched() {
             );
             assert_eq!(
                 view.highlight_source,
-                Some(if pane == ContextPane::Before {
+                Some(if pane == InspectionSource::Before {
                     crate::diff::SourceSide::Before
                 } else {
                     crate::diff::SourceSide::After
@@ -714,7 +714,7 @@ fn pr_reference_history_distinguishes_two_uses_on_the_same_line() {
         app.apply(cmd);
         app.poll_background(&ctx);
         let viewer = app.pulls.viewer.borrow();
-        assert_eq!(viewer.initial_pane, Some(ContextPane::Before));
+        assert_eq!(viewer.initial_pane, Some(InspectionSource::Before));
         assert_eq!(viewer.initial_line, Some((1, Some(span))));
     }
 }
@@ -738,7 +738,7 @@ fn patch_navigation_new_tab_wins_without_changing_the_source_or_replaying_other_
         let original = app.tabs.active().clone();
         let viewer = app.pulls.viewer.get_mut();
         let new_tab = PatchNavigation::DefinitionTab(
-            ContextPane::Current,
+            InspectionSource::After,
             crate::shell::PullFile {
                 path: "src/nav.rs".into(),
                 line: 2,
@@ -840,7 +840,7 @@ fn prefer_diff_after_unchanged_file_and_for_search() {
         line: 3,
         span: Some((0, 4)),
     };
-    let dest = s.jump_view(ContextPane::Current, hit.clone()).unwrap();
+    let dest = s.jump_view(InspectionSource::After, hit.clone()).unwrap();
     assert!(
         dest.address.ends_with("/files/src/diff.rs"),
         "{}",
@@ -903,7 +903,7 @@ fn ai_github_link_opens_the_reviewed_diff_instead_of_the_browser() {
     let doc = super::markdown::Markdown::parse(&format!(
         "[target](https://github.com/acme/reviewable/blob/{head}/src/diff.rs#L2-L3)"
     ));
-    app.prepare_context(&ctx);
+    app.prepare_ai(&ctx);
     let frame = |events| {
         let mut output = ctx.run_ui(
             RawInput {
@@ -934,7 +934,7 @@ fn ai_github_link_opens_the_reviewed_diff_instead_of_the_browser() {
         modifiers: egui::Modifiers::NONE,
     };
     let result = frame(vec![Input::PointerMoved(pos), button(true), button(false)]);
-    app.finish_context(&ctx);
+    app.finish_ai(&ctx);
     assert!(
         !result
             .platform_output
@@ -1013,7 +1013,7 @@ fn files_citation_waits_for_the_target_pr_comparison() {
 
 #[test]
 fn github_highlight_follows_a_tree_visit_promoted_to_a_diff() {
-    use crate::ui::{ReviewApp, context, fixtures};
+    use crate::ui::{ReviewApp, ai, fixtures};
     let ctx = egui::Context::default();
     let mut app = ReviewApp::new(None);
     let _ = app.repaint_ctx.set(ctx.clone());
@@ -1030,16 +1030,16 @@ fn github_highlight_follows_a_tree_visit_promoted_to_a_diff() {
     app.pulls = State::sample();
     app.pulls.selected = None;
     app.pulls.list[0].head_oid.clone_from(&head);
-    context::follow_github(
+    ai::follow_github(
         &ctx,
         &format!("https://github.com/acme/reviewable/blob/{head}/src/nav.rs#L1-L3"),
         crate::ui::tabs::TabTarget::Current,
     );
-    app.finish_context(&ctx);
+    app.finish_ai(&ctx);
     app.pulls = loaded;
-    app.prepare_context(&ctx);
+    app.prepare_ai(&ctx);
     let mut code = crate::ui::CodeState::default();
-    context::blocks(&ctx, "src/nav.rs", &mut code);
+    ai::blocks(&ctx, "src/nav.rs", &mut code);
     let flash = code.source_flash.expect("promoted diff lost its highlight");
     assert_eq!(flash.columns(3, 1, 6), Some(0..6));
     assert_eq!(flash.columns(4, 1, 6), None);

@@ -13,7 +13,7 @@ struct Selection {
     secondary_press: Option<(egui::Event, f64)>,
     restore: Option<Highlight>,
     text: Option<Arc<str>>,
-    origin: super::context::quotes::Origin,
+    origin: super::ai::quotes::Origin,
 }
 
 enum Highlight {
@@ -368,7 +368,7 @@ pub(super) fn show(ctx: &Context) {
         state.nested = ctx.pointer_interact_pos();
     }
     if !open {
-        state.origin = super::context::quotes::Origin::at(ctx, &response);
+        state.origin = super::ai::quotes::Origin::at(ctx, &response);
     }
     let origin = state.origin;
     let nested = state.nested;
@@ -384,7 +384,7 @@ pub(super) fn show(ctx: &Context) {
             ui.ctx().copy_text(text.to_string());
             ui.close();
         }
-        super::context::quotes::menu(ui, &text, origin);
+        super::ai::quotes::menu(ui, &text, origin);
         clicked
     });
     if nested.is_some() {

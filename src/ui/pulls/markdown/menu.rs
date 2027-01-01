@@ -76,7 +76,7 @@ impl Selection {
             ui.close();
         }
         if let Some(text) = selected {
-            crate::ui::context::quotes::menu(ui, text, crate::ui::context::quotes::Origin::Page);
+            crate::ui::ai::quotes::menu(ui, text, crate::ui::ai::quotes::Origin::Page);
         }
     }
 

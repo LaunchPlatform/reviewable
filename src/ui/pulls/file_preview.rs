@@ -406,7 +406,7 @@ impl Preview {
                 s.head_oid.clone(),
                 match &s.center {
                     SourceDocument::Diff { path, .. } => Some(
-                        s.source_path(crate::ui::context::panel::ContextPane::Before, path)
+                        s.source_path(crate::ui::inspection::InspectionSource::Before, path)
                             .to_owned(),
                     ),
                     _ => None,
@@ -673,7 +673,7 @@ impl Preview {
                 });
             });
         });
-        crate::ui::context::quotes::preview_position(ui.ctx(), scroll.state.clamped_offset().y);
+        crate::ui::ai::quotes::preview_position(ui.ctx(), scroll.state.clamped_offset().y);
         self.selection.menu(
             ui,
             scroll.inner_rect,

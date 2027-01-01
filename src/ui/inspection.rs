@@ -1,8 +1,4 @@
-//! Context panel. Independent source inspections for both sides of a comparison.
-use super::{
-    dock::{self, Tool},
-    widgets::ToolTab,
-};
+//! Inspection panel. Independent source inspections for both sides of a comparison.
 use crate::diff::DiffLine;
 use crate::diff::LineKind;
 use crate::symbols::ReferenceList;
@@ -15,23 +11,40 @@ use crate::ui::kit;
 use crate::ui::references::ReferenceEvent;
 use crate::ui::references::ReferenceProps;
 use crate::ui::worker::{Priority, Worker};
+use crate::ui::{
+    ai::widgets::ToolTab,
+    tool_dock::{self as dock, DockTool, ToolDockEvent, ToolDockState},
+};
 use std::sync::{Arc, Weak};
 
-/// Padding inside the context frame, in points. Body text stays off the edge.
-pub(in crate::ui) const CONTEXT_PAD: i8 = 16;
+/// Padding inside the inspection frame, in points. Body text stays off the edge.
+pub(in crate::ui) const PANEL_PAD: i8 = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::ui) struct InspectionLayoutState {
+    pub after_inspection_height_share: f32,
+}
+impl Default for InspectionLayoutState {
+    fn default() -> Self {
+        Self {
+            after_inspection_height_share: 0.5,
+        }
+    }
+}
 
 /// Which inspection a click or a link belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::ui) enum ContextPane {
+pub(in crate::ui) enum InspectionSource {
     /// Current commit. Upper pane, or the right column when expanded.
-    Current,
+    After,
+    File,
     /// Structure before the commit. Lower pane, or the left column when expanded.
     Before,
 }
 
 /// Where a pane is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::ui) enum ContextRegion {
+pub(in crate::ui) enum InspectionRegion {
     Upper,
     Lower,
     Left,
@@ -40,11 +53,11 @@ pub(in crate::ui) enum ContextRegion {
 
 /// Stacked panes, or the expanded before | current columns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::ui) enum ContextLayout {
+pub(in crate::ui) enum InspectionLayout {
     /// Current commit above the structure before the commit.
     Stacked,
     /// Structure before the commit on the left, current commit on the right.
-    Vertical,
+    SideBySide,
 }
 
 /// How a commit changed a symbol. The hue is applied to the symbol name.
@@ -70,7 +83,7 @@ pub(in crate::ui) enum SymbolTone {
 }
 
 #[derive(Default)]
-pub(in crate::ui) struct ContextPanes {
+pub(in crate::ui) struct InspectionPanes {
     pub(in crate::ui) refresh: Option<Worker<Inspection>>,
     pub(in crate::ui) refreshing_path: Option<u64>,
     pub(in crate::ui) requested: std::cell::Cell<Option<ToolTab>>,
@@ -90,82 +103,22 @@ pub(in crate::ui) struct ContextPanes {
 
 /// The symbol a link selected, after expanded mode has been left.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::ui) struct ContextTarget {
-    pub(in crate::ui) pane: ContextPane,
+pub(in crate::ui) struct InspectionTarget {
+    pub(in crate::ui) pane: InspectionSource,
     pub(in crate::ui) name: String,
     pub(in crate::ui) path: String,
     pub(in crate::ui) line: u32,
 }
 
-/// Window state for the panel, kept by the host across frames.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(in crate::ui) struct ContextUiState {
-    pub open: bool,
-    /// Kept for the life of the window. Collapse returns to the side column.
-    pub expanded: bool,
-    /// Share of the stacked height given to the current commit.
-    pub stack_ratio: f32,
-    /// None shows only the selected tool. Otherwise both tools are visible.
-    pub top: Option<Tool>,
-    pub dock_ratio: f32,
-    pub windows: dock::Windows,
-}
-
-impl Default for ContextUiState {
-    fn default() -> Self {
-        Self {
-            open: true,
-            expanded: false,
-            stack_ratio: 0.5,
-            top: None,
-            dock_ratio: 0.5,
-            windows: dock::Windows::None,
-        }
-    }
-}
-
-impl ContextUiState {
-    /// Applies the panel's own events. Returns `false` for an event the host handles.
-    pub(in crate::ui) fn on_event(&mut self, event: &ContextEvent) -> bool {
-        match event {
-            ContextEvent::Hide => {
-                self.open = false;
-                self.expanded = false;
-            }
-            ContextEvent::Show(_) => {
-                self.open = true;
-                self.expanded = false;
-                self.top = None;
-            }
-            ContextEvent::Stack(top) => self.top = Some(*top),
-            ContextEvent::DockRatio(ratio) => self.dock_ratio = *ratio,
-            ContextEvent::PopOut(tool) => self.pop_out(*tool),
-            ContextEvent::DockBack(tool) => self.dock_back(*tool),
-            ContextEvent::Expand(_) => self.expanded = true,
-            ContextEvent::Restore => self.expanded = false,
-            ContextEvent::StackRatio(ratio) => self.stack_ratio = *ratio,
-            ContextEvent::CycleEdge { .. } => {
-                self.expanded = false;
-                return false;
-            }
-            ContextEvent::OpenSymbol { .. }
-            | ContextEvent::RefreshPath
-            | ContextEvent::Retarget { .. }
-            | ContextEvent::OpenReference { .. } => return false,
-        }
-        true
-    }
-}
-
-pub(in crate::ui) struct ContextProps<'a> {
+pub(in crate::ui) struct InspectionProps<'a> {
     /// Absent until a repository is open.
-    pub repo: Option<ContextRepo<'a>>,
+    pub repo: Option<InspectionRepo<'a>>,
     /// Symbol address under the pointer in the code view. Its graph box is outlined.
     pub editor_symbol: Option<&'a str>,
 }
 
-pub(in crate::ui) struct ContextRepo<'a> {
-    pub panes: &'a ContextPanes,
+pub(in crate::ui) struct InspectionRepo<'a> {
+    pub panes: &'a InspectionPanes,
     pub index: &'a SymbolIndex,
     /// The index finished building. Until then the status line says so.
     pub index_ready: bool,
@@ -177,37 +130,29 @@ pub(in crate::ui) struct ContextRepo<'a> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(in crate::ui) enum ContextEvent {
-    Hide,
-    PopOut(Tool),
-    DockBack(Tool),
-    Show(Tool),
-    Stack(Tool),
-    DockRatio(f32),
-    Expand(Tool),
-    Restore,
+pub(in crate::ui) enum InspectionEvent {
     /// The stacked divider moved. The share already holds both pane minimums.
-    StackRatio(f32),
+    AfterInspectionHeightShare(f32),
     OpenSymbol {
         path: String,
         line: u32,
         name: String,
         address: String,
-        pane: ContextPane,
+        pane: InspectionSource,
     },
     RefreshPath,
     Retarget {
         address: String,
-        pane: ContextPane,
+        pane: InspectionSource,
     },
     CycleEdge {
         from: String,
         to: String,
-        pane: ContextPane,
+        pane: InspectionSource,
     },
     /// A row in the references list. `start` and `end` are char columns.
     OpenReference {
-        pane: ContextPane,
+        pane: InspectionSource,
         path: String,
         line: u32,
         name: String,
@@ -217,9 +162,10 @@ pub(in crate::ui) enum ContextEvent {
 }
 
 #[derive(Default)]
-pub(in crate::ui) struct ContextReport {
+pub(in crate::ui) struct ToolDockReport {
+    pub dock_event: Option<ToolDockEvent>,
     pub tab: ToolTab,
-    pub events: Vec<ContextEvent>,
+    pub events: Vec<InspectionEvent>,
     /// Graph node under the pointer, so the code view can mark its occurrences.
     pub node_hover: Option<String>,
 }
@@ -242,76 +188,76 @@ pub(in crate::ui) enum ColorMode {
     Dark,
 }
 
-pub(in crate::ui) fn context_layout(expansion: PanelExpansion) -> ContextLayout {
+pub(in crate::ui) fn inspection_layout(expansion: PanelExpansion) -> InspectionLayout {
     match expansion {
-        PanelExpansion::Expanded => ContextLayout::Vertical,
-        PanelExpansion::Normal => ContextLayout::Stacked,
+        PanelExpansion::Expanded => InspectionLayout::SideBySide,
+        PanelExpansion::Normal => InspectionLayout::Stacked,
     }
 }
 
 /// Region that draws `pane` for this layout. The other axis is unused.
 pub(in crate::ui) fn pane_in_region(
-    layout: ContextLayout,
-    region: ContextRegion,
-) -> Option<ContextPane> {
+    layout: InspectionLayout,
+    region: InspectionRegion,
+) -> Option<InspectionSource> {
     match (layout, region) {
-        (ContextLayout::Stacked, ContextRegion::Upper)
-        | (ContextLayout::Vertical, ContextRegion::Right) => Some(ContextPane::Current),
-        (ContextLayout::Stacked, ContextRegion::Lower)
-        | (ContextLayout::Vertical, ContextRegion::Left) => Some(ContextPane::Before),
-        (ContextLayout::Stacked, ContextRegion::Left | ContextRegion::Right)
-        | (ContextLayout::Vertical, ContextRegion::Upper | ContextRegion::Lower) => None,
+        (InspectionLayout::Stacked, InspectionRegion::Upper)
+        | (InspectionLayout::SideBySide, InspectionRegion::Right) => Some(InspectionSource::After),
+        (InspectionLayout::Stacked, InspectionRegion::Lower)
+        | (InspectionLayout::SideBySide, InspectionRegion::Left) => Some(InspectionSource::Before),
+        (InspectionLayout::Stacked, InspectionRegion::Left | InspectionRegion::Right)
+        | (InspectionLayout::SideBySide, InspectionRegion::Upper | InspectionRegion::Lower) => None,
     }
 }
 
 /// Pane a diff click should fill. `layout` distinguishes side-by-side from unified view.
 /// `side` 0 is the left pane. A context line updates the current commit only.
-pub(in crate::ui) fn context_pane_for_span(
+pub(in crate::ui) fn inspection_source_for_span(
     layout: crate::diff::DiffLayout,
     side: u8,
     kind: Option<LineKind>,
-) -> Option<ContextPane> {
+) -> Option<InspectionSource> {
     if layout == crate::diff::DiffLayout::Split {
         return match side {
-            0 => Some(ContextPane::Before),
-            1 => Some(ContextPane::Current),
+            0 => Some(InspectionSource::Before),
+            1 => Some(InspectionSource::After),
             _ => None,
         };
     }
     match kind {
-        Some(LineKind::Added | LineKind::Context) => Some(ContextPane::Current),
-        Some(LineKind::Removed) => Some(ContextPane::Before),
+        Some(LineKind::Added | LineKind::Context) => Some(InspectionSource::After),
+        Some(LineKind::Removed) => Some(InspectionSource::Before),
         Some(LineKind::HunkHeader) | None => None,
     }
 }
 
 /// Write one pane. The other pane is left as it was.
-pub(in crate::ui) fn place_context_click(
-    panes: &mut ContextPanes,
-    pane: ContextPane,
+pub(in crate::ui) fn place_inspection_click(
+    panes: &mut InspectionPanes,
+    pane: InspectionSource,
     info: CursorInfo,
 ) {
     match pane {
-        ContextPane::Current => panes.current = Some(info),
-        ContextPane::Before => panes.before = Some(info),
+        InspectionSource::After | InspectionSource::File => panes.current = Some(info),
+        InspectionSource::Before => panes.before = Some(info),
     }
 }
 
-pub(in crate::ui) fn place_context_focus(
-    panes: &mut ContextPanes,
-    pane: Option<ContextPane>,
+pub(in crate::ui) fn place_inspection_focus(
+    panes: &mut InspectionPanes,
+    pane: Option<InspectionSource>,
     info: CursorInfo,
 ) {
-    place_context_click(panes, pane.unwrap_or(ContextPane::Current), info);
+    place_inspection_click(panes, pane.unwrap_or(InspectionSource::After), info);
 }
 
 pub(in crate::ui) fn place_indexed_path(
-    panes: &mut ContextPanes,
-    pane: ContextPane,
+    panes: &mut InspectionPanes,
+    pane: InspectionSource,
     mut view: CallPathView,
     current: &Arc<SymbolIndex>,
 ) {
-    if pane == ContextPane::Current {
+    if pane != InspectionSource::Before {
         view.source = Some(Arc::clone(current));
     }
     place_call_path(panes, pane, view);
@@ -319,25 +265,25 @@ pub(in crate::ui) fn place_indexed_path(
 
 /// Explicit inspections select a tab without replacing the other result.
 pub(in crate::ui) fn place_call_path(
-    panes: &mut ContextPanes,
-    pane: ContextPane,
+    panes: &mut InspectionPanes,
+    pane: InspectionSource,
     path: CallPathView,
 ) {
     panes.requested.set(Some(ToolTab::CallPaths));
     match pane {
-        ContextPane::Current => panes.current_path = Some(path),
-        ContextPane::Before => panes.before_path = Some(path),
+        InspectionSource::After | InspectionSource::File => panes.current_path = Some(path),
+        InspectionSource::Before => panes.before_path = Some(path),
     }
 }
 pub(in crate::ui) fn place_references(
-    panes: &mut ContextPanes,
-    pane: ContextPane,
+    panes: &mut InspectionPanes,
+    pane: InspectionSource,
     list: ReferenceList,
 ) {
     panes.requested.set(Some(ToolTab::References));
     match pane {
-        ContextPane::Current => panes.current_refs = Some(list),
-        ContextPane::Before => panes.before_refs = Some(list),
+        InspectionSource::After | InspectionSource::File => panes.current_refs = Some(list),
+        InspectionSource::Before => panes.before_refs = Some(list),
     }
 }
 
@@ -347,10 +293,10 @@ pub(in crate::ui) struct Inspection {
     refs: Option<(String, Option<ReferenceList>)>,
 }
 
-impl ContextPanes {
+impl InspectionPanes {
     pub(in crate::ui) fn edge_index<'a>(
         &'a self,
-        pane: ContextPane,
+        pane: InspectionSource,
         index: &'a SymbolIndex,
     ) -> &'a SymbolIndex {
         call_path_in(self, pane)
@@ -434,8 +380,8 @@ impl ContextPanes {
 }
 
 /// Checkout-backed providers only enrich the current index. Preserve the
-/// independent inspection of the original side.
-pub(in crate::ui) fn refresh_current(panes: &mut ContextPanes, index: &Arc<SymbolIndex>) {
+/// independent inspection of the Before side.
+pub(in crate::ui) fn refresh_current(panes: &mut InspectionPanes, index: &Arc<SymbolIndex>) {
     panes.refresh = None;
     // CursorInfo stores resolved declarations, but not the original query
     // coordinates needed to recompute them under different provider links.
@@ -454,27 +400,31 @@ pub(in crate::ui) fn refresh_current(panes: &mut ContextPanes, index: &Arc<Symbo
 }
 
 pub(in crate::ui) fn call_path_in(
-    panes: &ContextPanes,
-    pane: ContextPane,
+    panes: &InspectionPanes,
+    pane: InspectionSource,
 ) -> Option<&CallPathView> {
     match pane {
-        ContextPane::Current => panes.current_path.as_ref(),
-        ContextPane::Before => panes.before_path.as_ref(),
+        InspectionSource::After | InspectionSource::File => panes.current_path.as_ref(),
+        InspectionSource::Before => panes.before_path.as_ref(),
     }
 }
 
-pub(in crate::ui) fn refs_in(panes: &ContextPanes, pane: ContextPane) -> Option<&ReferenceList> {
+pub(in crate::ui) fn refs_in(
+    panes: &InspectionPanes,
+    pane: InspectionSource,
+) -> Option<&ReferenceList> {
     match pane {
-        ContextPane::Current => panes.current_refs.as_ref(),
-        ContextPane::Before => panes.before_refs.as_ref(),
+        InspectionSource::After | InspectionSource::File => panes.current_refs.as_ref(),
+        InspectionSource::Before => panes.before_refs.as_ref(),
     }
 }
 
 /// Salt for a pane's widgets, so two graphs of the same function can both be clicked.
-pub(in crate::ui) fn pane_salt(pane: ContextPane) -> &'static str {
+pub(in crate::ui) fn pane_salt(pane: InspectionSource) -> &'static str {
     match pane {
-        ContextPane::Current => "current",
-        ContextPane::Before => "before",
+        // Keep the pinned graph when a jump opens a file outside the diff.
+        InspectionSource::After | InspectionSource::File => "primary",
+        InspectionSource::Before => "before",
     }
 }
 
@@ -482,7 +432,7 @@ pub(in crate::ui) fn pane_salt(pane: ContextPane) -> &'static str {
 const STACK_PANE_MIN: f32 = 96.0;
 /// Height of the draggable divider between the stacked panes.
 const STACK_GAP: f32 = 12.0;
-const STACK_DIVIDER_ID: &str = "context-stack-divider";
+const STACK_DIVIDER_ID: &str = "inspection-divider";
 
 /// Upper pane height for `ratio` of `total`, the height both panes share.
 ///
@@ -523,7 +473,7 @@ fn stacked_rects(area: egui::Rect, ratio: f32) -> [egui::Rect; 3] {
 ///
 /// The result is what the panes show, so it already holds both minimums. A
 /// panel too short to honor them keeps `current`.
-fn dragged_stack_ratio(area: egui::Rect, pointer_y: f32, current: f32) -> f32 {
+fn dragged_after_inspection_height_share(area: egui::Rect, pointer_y: f32, current: f32) -> f32 {
     let total = area.height() - STACK_GAP;
     if total < 2.0 * STACK_PANE_MIN {
         return current;
@@ -533,14 +483,14 @@ fn dragged_stack_ratio(area: egui::Rect, pointer_y: f32, current: f32) -> f32 {
 }
 
 /// Leave the vertical split and select `info` in the pane the link was drawn in.
-pub(in crate::ui) fn activate_context_link(
+pub(in crate::ui) fn activate_inspection_link(
     expanded: &mut bool,
-    panes: &mut ContextPanes,
-    pane: ContextPane,
+    panes: &mut InspectionPanes,
+    pane: InspectionSource,
     info: CursorInfo,
-) -> ContextTarget {
+) -> InspectionTarget {
     *expanded = false;
-    let target = ContextTarget {
+    let target = InspectionTarget {
         pane,
         name: info
             .best
@@ -552,7 +502,7 @@ pub(in crate::ui) fn activate_context_link(
             .map_or_else(|| info.from_file.clone(), |symbol| symbol.path.clone()),
         line: info.best.as_ref().map_or(0, |symbol| symbol.start_line),
     };
-    place_context_click(panes, pane, info);
+    place_inspection_click(panes, pane, info);
     target
 }
 
@@ -879,8 +829,8 @@ fn is_def_keyword(word: &str) -> bool {
     )
 }
 
-impl ContextEvent {
-    fn from_call_path(pane: ContextPane, event: CallPathEvent) -> Self {
+impl InspectionEvent {
+    fn from_call_path(pane: InspectionSource, event: CallPathEvent) -> Self {
         match event {
             CallPathEvent::Open {
                 path,
@@ -899,7 +849,7 @@ impl ContextEvent {
         }
     }
 
-    fn from_reference(pane: ContextPane, event: ReferenceEvent) -> Self {
+    fn from_reference(pane: InspectionSource, event: ReferenceEvent) -> Self {
         match event {
             ReferenceEvent::OpenDefinition {
                 path,
@@ -936,9 +886,9 @@ fn show_call_path(
     ui: &mut egui::Ui,
     view: &CallPathView,
     processing: crate::ui::kit::Toggle,
-    pane: ContextPane,
+    pane: InspectionSource,
     editor_symbol: Option<&str>,
-    events: &mut Vec<ContextEvent>,
+    events: &mut Vec<InspectionEvent>,
 ) -> Option<String> {
     let props = CallPathProps {
         view,
@@ -960,13 +910,13 @@ fn show_call_path(
         })
         .inner;
     if report.refresh {
-        events.push(ContextEvent::RefreshPath);
+        events.push(InspectionEvent::RefreshPath);
     }
     events.extend(
         report
             .events
             .into_iter()
-            .map(|event| ContextEvent::from_call_path(pane, event)),
+            .map(|event| InspectionEvent::from_call_path(pane, event)),
     );
     report.node_hover
 }
@@ -974,8 +924,8 @@ fn show_call_path(
 fn show_references(
     ui: &mut egui::Ui,
     list: &ReferenceList,
-    pane: ContextPane,
-    events: &mut Vec<ContextEvent>,
+    pane: InspectionSource,
+    events: &mut Vec<InspectionEvent>,
 ) {
     let props = ReferenceProps { list };
     let report = ui
@@ -987,31 +937,32 @@ fn show_references(
         report
             .events
             .into_iter()
-            .map(|event| ContextEvent::from_reference(pane, event)),
+            .map(|event| InspectionEvent::from_reference(pane, event)),
     );
 }
 
-fn pane_title(pane: ContextPane) -> &'static str {
+fn pane_title(pane: InspectionSource) -> &'static str {
     match pane {
-        ContextPane::Current => "Current commit",
-        ContextPane::Before => "Before this commit",
+        InspectionSource::After => "After",
+        InspectionSource::File => "File",
+        InspectionSource::Before => "Before",
     }
 }
 
-fn cursor_in(panes: &ContextPanes, pane: ContextPane) -> Option<&CursorInfo> {
+fn cursor_in(panes: &InspectionPanes, pane: InspectionSource) -> Option<&CursorInfo> {
     match pane {
-        ContextPane::Current => panes.current.as_ref(),
-        ContextPane::Before => panes.before.as_ref(),
+        InspectionSource::After | InspectionSource::File => panes.current.as_ref(),
+        InspectionSource::Before => panes.before.as_ref(),
     }
 }
 
 pub(in crate::ui) fn show_cursor(
     ui: &mut egui::Ui,
     cursor: &CursorInfo,
-    pane: ContextPane,
+    pane: InspectionSource,
     file: &str,
     lines: &[DiffLine],
-    events: &mut Vec<ContextEvent>,
+    events: &mut Vec<InspectionEvent>,
 ) {
     if cursor.pending_index {
         ui.weak("Indexing…");
@@ -1038,7 +989,7 @@ pub(in crate::ui) fn show_cursor(
             ui.label(format!("Inside {enclosing}"));
         }
         if ui.add(kit::button("Open definition")).clicked() {
-            events.push(ContextEvent::OpenSymbol {
+            events.push(InspectionEvent::OpenSymbol {
                 path: best.path.clone(),
                 line: best.start_line,
                 name: best.name.clone(),
@@ -1060,7 +1011,7 @@ pub(in crate::ui) fn show_cursor(
                 enclosing.name, enclosing.path, enclosing.start_line
             ));
             if ui.add(kit::button("Open enclosing function")).clicked() {
-                events.push(ContextEvent::OpenSymbol {
+                events.push(InspectionEvent::OpenSymbol {
                     path: enclosing.path.clone(),
                     line: enclosing.start_line,
                     name: enclosing.name.clone(),
@@ -1078,7 +1029,7 @@ pub(in crate::ui) fn show_cursor(
                 alt.kind, alt.name, alt.path, alt.start_line
             );
             if ui.add(kit::button(label)).clicked() {
-                events.push(ContextEvent::OpenSymbol {
+                events.push(InspectionEvent::OpenSymbol {
                     path: alt.path.clone(),
                     line: alt.start_line,
                     name: alt.name.clone(),
@@ -1090,15 +1041,20 @@ pub(in crate::ui) fn show_cursor(
     }
 }
 
-struct ContextPaint<'a> {
+struct InspectionPaint<'a> {
     processing_paths: bool,
-    panes: &'a ContextPanes,
+    panes: &'a InspectionPanes,
     tab: ToolTab,
     editor_symbol: Option<&'a str>,
 }
-impl ContextPaint<'_> {
-    fn path_progress(&self, ui: &egui::Ui, pane: ContextPane, path: &CallPathView) -> kit::Toggle {
-        if pane == ContextPane::Before {
+impl InspectionPaint<'_> {
+    fn path_progress(
+        &self,
+        ui: &egui::Ui,
+        pane: InspectionSource,
+        path: &CallPathView,
+    ) -> kit::Toggle {
+        if pane == InspectionSource::Before {
             return kit::Toggle::Off;
         }
         let key = ui.make_persistent_id("path-progress");
@@ -1136,18 +1092,18 @@ impl ContextPaint<'_> {
 
 fn paint_pane(
     ui: &mut egui::Ui,
-    pane: ContextPane,
-    paint: &ContextPaint<'_>,
-    events: &mut Vec<ContextEvent>,
+    pane: InspectionSource,
+    paint: &InspectionPaint<'_>,
+    events: &mut Vec<InspectionEvent>,
 ) -> Option<String> {
     ui.strong(pane_title(pane));
     paint_result(ui, pane, paint, events)
 }
 fn paint_result(
     ui: &mut egui::Ui,
-    pane: ContextPane,
-    paint: &ContextPaint<'_>,
-    events: &mut Vec<ContextEvent>,
+    pane: InspectionSource,
+    paint: &InspectionPaint<'_>,
+    events: &mut Vec<InspectionEvent>,
 ) -> Option<String> {
     if paint.tab == ToolTab::CallPaths {
         if let Some(path) = call_path_in(paint.panes, pane) {
@@ -1169,18 +1125,18 @@ fn paint_result(
 }
 fn paint_paired(
     ui: &mut egui::Ui,
-    layout: ContextLayout,
-    paint: &ContextPaint<'_>,
-    stack_ratio: f32,
-    events: &mut Vec<ContextEvent>,
+    layout: InspectionLayout,
+    paint: &InspectionPaint<'_>,
+    after_inspection_height_share: f32,
+    events: &mut Vec<InspectionEvent>,
 ) -> Option<String> {
     let regions = match layout {
-        ContextLayout::Vertical => [ContextRegion::Left, ContextRegion::Right],
-        ContextLayout::Stacked => [ContextRegion::Upper, ContextRegion::Lower],
+        InspectionLayout::SideBySide => [InspectionRegion::Left, InspectionRegion::Right],
+        InspectionLayout::Stacked => [InspectionRegion::Upper, InspectionRegion::Lower],
     };
     let gap = 12.0;
     let mut node_hover = None;
-    if layout == ContextLayout::Vertical {
+    if layout == InspectionLayout::SideBySide {
         let height = ui.available_height().max(1.0);
         let width = ((ui.available_width() - gap) * 0.5).max(1.0);
         ui.horizontal(|ui| {
@@ -1205,10 +1161,10 @@ fn paint_paired(
         return node_hover;
     }
     let area = ui.available_rect_before_wrap();
-    let [upper, divider, lower] = stacked_rects(area, stack_ratio);
+    let [upper, divider, lower] = stacked_rects(area, after_inspection_height_share);
     for (region, rect, salt) in [
-        (regions[0], upper, "context-upper"),
-        (regions[1], lower, "context-lower"),
+        (regions[0], upper, "inspection-upper"),
+        (regions[1], lower, "inspection-lower"),
     ] {
         let Some(pane) = pane_in_region(layout, region) else {
             continue;
@@ -1228,11 +1184,9 @@ fn paint_paired(
         divider,
         egui::CursorIcon::ResizeVertical,
     ) {
-        events.push(ContextEvent::StackRatio(dragged_stack_ratio(
-            area,
-            pos.y,
-            stack_ratio,
-        )));
+        events.push(InspectionEvent::AfterInspectionHeightShare(
+            dragged_after_inspection_height_share(area, pos.y, after_inspection_height_share),
+        ));
     }
     ui.advance_cursor_after_rect(area);
     node_hover
@@ -1241,62 +1195,47 @@ fn paint_paired(
 /// The panel: header buttons, the index status, and one or two inspections.
 pub(in crate::ui) fn show(
     ui: &mut egui::Ui,
-    state: ContextUiState,
-    props: &ContextProps<'_>,
-) -> ContextReport {
-    super::widgets::style(ui);
-    let mut report = ContextReport::default();
-    let selected = super::with(ui.ctx(), |s| {
-        if (state.open || state.windows.contains(Tool::Context))
-            && let Some(tab) = props.repo.as_ref().and_then(|r| r.panes.requested.take())
-        {
-            s.chat_and_notes.tool_tabs.select(tab);
-            if state.windows.contains(Tool::Context) {
-                Tool::Context.focus(ui.ctx());
-            }
-        }
-        s.chat_and_notes.tool_tabs.tool()
+    state: ToolDockState,
+    props: &InspectionProps<'_>,
+) -> ToolDockReport {
+    crate::ui::ai::widgets::style(ui);
+    let mut report = ToolDockReport::default();
+    let selected = crate::ui::ai::selected_tool(ui.ctx(), state, || {
+        props.repo.as_ref().and_then(|r| r.panes.requested.take())
     });
     let event = dock::show(ui, state, selected, |ui, tool| {
         let mut actions = Vec::new();
-        let tab = super::header(ui, state, Some(tool), &mut actions);
-        if tool == Tool::Context
-            || ((state.top.is_none() || state.expanded) && state.windows == dock::Windows::None)
+        let tab = crate::ui::ai::header(ui, state, Some(tool), &mut actions);
+        if tool == DockTool::Inspection
+            || ((state.top.is_none() || state.expanded)
+                && state.windows == dock::DetachedTools::None)
         {
             report.tab = tab;
         }
-        if tool == Tool::Context {
+        if tool == DockTool::Inspection {
             let mut inspection = state;
-            inspection.expanded &= !state.windows.contains(Tool::Context);
+            inspection.expanded &= !state.windows.contains(DockTool::Inspection);
             report.node_hover = show_frame(ui, inspection, props, &mut report);
         } else if !matches!(tab, ToolTab::Chat(_)) && state.top.is_some() {
-            return Some(ContextEvent::Hide);
+            return Some(ToolDockEvent::Hide);
         }
         actions.pop()
     });
     if let Some(event) = event {
         if matches!(
             event,
-            ContextEvent::Expand(_)
-                | ContextEvent::Show(_)
-                | ContextEvent::Stack(_)
-                | ContextEvent::DockBack(_)
+            ToolDockEvent::Expand(_)
+                | ToolDockEvent::Show(_)
+                | ToolDockEvent::Stack(_)
+                | ToolDockEvent::DockBack(_)
         ) {
-            super::with(ui.ctx(), |s| {
-                let tool_tabs = &mut s.chat_and_notes.tool_tabs;
-                let first = tool_tabs.chats.len();
-                tool_tabs.dock_event(&event);
-                if let Some(chat) = tool_tabs.chats.get_mut(first) {
-                    chat.input.model = s.chat_and_notes.models.new_chat_model();
-                }
-                s.dirty = true;
-            });
+            crate::ui::ai::apply_tool_selection(ui.ctx(), &event);
         }
-        report.events.push(event);
+        report.dock_event = Some(event);
     }
     if state.open
         && state.expanded
-        && !state.windows.contains(Tool::Context)
+        && !state.windows.contains(DockTool::Inspection)
         && report.tab == ToolTab::CallPaths
         && let Some(repo) = &props.repo
     {
@@ -1310,17 +1249,17 @@ struct PendingCall {
     frame: u64,
     generation: u64,
     deadline: f64,
-    event: ContextEvent,
+    event: InspectionEvent,
 }
 
-// Leaving expanded Context moves the call row out from under the pointer.
+// Leaving expanded Inspection moves the call row out from under the pointer.
 // Pin immediately, but let a second press cancel navigation and zoom instead.
-fn defer_map_jump(ui: &egui::Ui, panes: &ContextPanes, events: &mut Vec<ContextEvent>) {
+fn defer_map_jump(ui: &egui::Ui, panes: &InspectionPanes, events: &mut Vec<InspectionEvent>) {
     let key = ui.make_persistent_id("expanded-call-jump");
     let frame = ui.ctx().cumulative_frame_nr();
     let now = ui.input(|i| i.time);
     let pending = ui.data_mut(|d| d.remove_temp::<Option<PendingCall>>(key).flatten());
-    let jump = if let [ContextEvent::CycleEdge { pane, .. }] = events.as_slice()
+    let jump = if let [InspectionEvent::CycleEdge { pane, .. }] = events.as_slice()
         && let Some(view) = call_path_in(panes, *pane)
     {
         PendingCall {
@@ -1330,7 +1269,7 @@ fn defer_map_jump(ui: &egui::Ui, panes: &ContextPanes, events: &mut Vec<ContextE
             event: events.remove(0),
         }
     } else if let Some(jump) = pending
-        && let ContextEvent::CycleEdge { pane, .. } = &jump.event
+        && let InspectionEvent::CycleEdge { pane, .. } = &jump.event
         && call_path_in(panes, *pane).is_some_and(|v| v.generation == jump.generation)
         && frame <= jump.frame + 1
         && events.is_empty()
@@ -1351,9 +1290,9 @@ fn defer_map_jump(ui: &egui::Ui, panes: &ContextPanes, events: &mut Vec<ContextE
 
 fn show_frame(
     ui: &mut egui::Ui,
-    state: ContextUiState,
-    props: &ContextProps<'_>,
-    report: &mut ContextReport,
+    state: ToolDockState,
+    props: &InspectionProps<'_>,
+    report: &mut ToolDockReport,
 ) -> Option<String> {
     let events = &mut report.events;
     ui.set_width(ui.available_width());
@@ -1365,7 +1304,7 @@ fn show_frame(
         return None;
     };
     let panes = repo.panes;
-    let paint = ContextPaint {
+    let paint = InspectionPaint {
         processing_paths: repo.processing_paths,
         panes,
         tab,
@@ -1378,20 +1317,25 @@ fn show_frame(
             refs_in(panes, pane).is_some()
         }
     };
-    match (has(ContextPane::Current), has(ContextPane::Before)) {
+    let primary = if repo.diff.is_some() {
+        InspectionSource::After
+    } else {
+        InspectionSource::File
+    };
+    match (has(primary), has(InspectionSource::Before)) {
         (true, true) => paint_paired(
             ui,
-            context_layout(if state.expanded {
+            inspection_layout(if state.expanded {
                 PanelExpansion::Expanded
             } else {
                 PanelExpansion::Normal
             }),
             &paint,
-            state.stack_ratio,
+            state.inspection.after_inspection_height_share,
             events,
         ),
-        (true, false) => paint_result(ui, ContextPane::Current, &paint, events),
-        (false, true) => paint_pane(ui, ContextPane::Before, &paint, events),
+        (true, false) => paint_result(ui, primary, &paint, events),
+        (false, true) => paint_pane(ui, InspectionSource::Before, &paint, events),
         _ => {
             egui::ScrollArea::vertical()
                 .id_salt("symbol-details")
@@ -1406,7 +1350,7 @@ fn show_frame(
                         crate::ui::shortcut::CommandKey::current(ui.ctx()).hold_to_jump(),
                     );
                     let (file, lines) = repo.diff.unwrap_or(("", &[]));
-                    for pane in [ContextPane::Current, ContextPane::Before] {
+                    for pane in [primary, InspectionSource::Before] {
                         if let Some(cursor) = cursor_in(panes, pane) {
                             ui.separator();
                             show_cursor(ui, cursor, pane, file, lines, events);
@@ -1417,7 +1361,7 @@ fn show_frame(
         }
     }
 }
-fn paint_index_status(ui: &mut egui::Ui, repo: &ContextRepo<'_>) -> bool {
+fn paint_index_status(ui: &mut egui::Ui, repo: &InspectionRepo<'_>) -> bool {
     let partial = |index: &SymbolIndex| index.truncated || index.files_skipped > 0;
     let message = if !repo.index_ready {
         if repo.indexing {
@@ -1444,21 +1388,21 @@ fn paint_index_status(ui: &mut egui::Ui, repo: &ContextRepo<'_>) -> bool {
 mod tests {
 
     use super::ColorMode;
-    use super::ContextLayout;
-    use super::ContextPane;
-    use super::ContextRegion;
+    use super::InspectionLayout;
+    use super::InspectionRegion;
+    use super::InspectionSource;
     use super::PanelExpansion;
     use super::SymbolChange;
     use super::SymbolTone;
-    use super::activate_context_link;
+    use super::activate_inspection_link;
     use super::call_path_in;
     use super::classify_cursor;
     use super::classify_symbol;
-    use super::context_layout;
-    use super::context_pane_for_span;
+    use super::inspection_layout;
+    use super::inspection_source_for_span;
     use super::pane_in_region;
     use super::place_call_path;
-    use super::place_context_click;
+    use super::place_inspection_click;
     use super::symbol_tone;
     use super::tone_rgb;
     use crate::diff::DiffLayout;
@@ -1470,72 +1414,75 @@ mod tests {
 
     #[test]
     fn current_click_fills_the_upper_pane_and_before_click_fills_the_lower() {
-        let mut panes = super::ContextPanes::default();
-        let right = context_pane_for_span(DiffLayout::Split, 1, Some(LineKind::Context)).unwrap();
-        let left = context_pane_for_span(DiffLayout::Split, 0, Some(LineKind::Removed)).unwrap();
-        place_context_click(&mut panes, right, cursor_named("right_fn"));
-        place_context_click(&mut panes, left, cursor_named("left_fn"));
+        let mut panes = super::InspectionPanes::default();
+        let right =
+            inspection_source_for_span(DiffLayout::Split, 1, Some(LineKind::Context)).unwrap();
+        let left =
+            inspection_source_for_span(DiffLayout::Split, 0, Some(LineKind::Removed)).unwrap();
+        place_inspection_click(&mut panes, right, cursor_named("right_fn"));
+        place_inspection_click(&mut panes, left, cursor_named("left_fn"));
 
-        let stacked = context_layout(PanelExpansion::Normal);
-        assert_eq!(stacked, ContextLayout::Stacked);
+        let stacked = inspection_layout(PanelExpansion::Normal);
+        assert_eq!(stacked, InspectionLayout::Stacked);
         assert_eq!(
-            pane_in_region(stacked, ContextRegion::Upper),
-            Some(ContextPane::Current)
+            pane_in_region(stacked, InspectionRegion::Upper),
+            Some(InspectionSource::After)
         );
         assert_eq!(
-            pane_in_region(stacked, ContextRegion::Lower),
-            Some(ContextPane::Before)
+            pane_in_region(stacked, InspectionRegion::Lower),
+            Some(InspectionSource::Before)
         );
         assert_eq!(panes.current.as_ref().unwrap().query, "right_fn");
         assert_eq!(panes.before.as_ref().unwrap().query, "left_fn");
 
-        let added = context_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Added)).unwrap();
-        place_context_click(&mut panes, added, cursor_named("added_line"));
-        assert_eq!(added, ContextPane::Current);
+        let added =
+            inspection_source_for_span(DiffLayout::Unified, 0, Some(LineKind::Added)).unwrap();
+        place_inspection_click(&mut panes, added, cursor_named("added_line"));
+        assert_eq!(added, InspectionSource::After);
         assert_eq!(panes.current.as_ref().unwrap().query, "added_line");
         assert_eq!(panes.before.as_ref().unwrap().query, "left_fn");
 
         let context =
-            context_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Context)).unwrap();
-        place_context_click(&mut panes, context, cursor_named("context_line"));
+            inspection_source_for_span(DiffLayout::Unified, 0, Some(LineKind::Context)).unwrap();
+        place_inspection_click(&mut panes, context, cursor_named("context_line"));
         assert_eq!(panes.current.as_ref().unwrap().query, "context_line");
         assert_eq!(panes.before.as_ref().unwrap().query, "left_fn");
 
         let removed =
-            context_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Removed)).unwrap();
-        place_context_click(&mut panes, removed, cursor_named("deleted_line"));
-        assert_eq!(removed, ContextPane::Before);
+            inspection_source_for_span(DiffLayout::Unified, 0, Some(LineKind::Removed)).unwrap();
+        place_inspection_click(&mut panes, removed, cursor_named("deleted_line"));
+        assert_eq!(removed, InspectionSource::Before);
         assert_eq!(panes.before.as_ref().unwrap().query, "deleted_line");
         assert_eq!(panes.current.as_ref().unwrap().query, "context_line");
     }
 
     #[test]
     fn expand_switches_to_a_vertical_before_current_layout() {
-        let stacked = context_layout(PanelExpansion::Normal);
+        let stacked = inspection_layout(PanelExpansion::Normal);
         assert_eq!(
-            pane_in_region(stacked, ContextRegion::Upper),
-            Some(ContextPane::Current)
+            pane_in_region(stacked, InspectionRegion::Upper),
+            Some(InspectionSource::After)
         );
         assert_eq!(
-            pane_in_region(stacked, ContextRegion::Lower),
-            Some(ContextPane::Before)
+            pane_in_region(stacked, InspectionRegion::Lower),
+            Some(InspectionSource::Before)
         );
-        assert!(pane_in_region(stacked, ContextRegion::Left).is_none());
+        assert!(pane_in_region(stacked, InspectionRegion::Left).is_none());
 
-        let expanded = context_layout(PanelExpansion::Expanded);
-        assert_eq!(expanded, ContextLayout::Vertical);
+        let expanded = inspection_layout(PanelExpansion::Expanded);
+        assert_eq!(expanded, InspectionLayout::SideBySide);
         assert_eq!(
-            pane_in_region(expanded, ContextRegion::Left),
-            Some(ContextPane::Before)
+            pane_in_region(expanded, InspectionRegion::Left),
+            Some(InspectionSource::Before)
         );
         assert_eq!(
-            pane_in_region(expanded, ContextRegion::Right),
-            Some(ContextPane::Current)
+            pane_in_region(expanded, InspectionRegion::Right),
+            Some(InspectionSource::After)
         );
-        assert!(pane_in_region(expanded, ContextRegion::Upper).is_none());
+        assert!(pane_in_region(expanded, InspectionRegion::Upper).is_none());
         assert_ne!(
-            pane_in_region(expanded, ContextRegion::Left),
-            pane_in_region(expanded, ContextRegion::Right)
+            pane_in_region(expanded, InspectionRegion::Left),
+            pane_in_region(expanded, InspectionRegion::Right)
         );
     }
 
@@ -1623,28 +1570,28 @@ mod tests {
     #[test]
     fn a_link_while_expanded_leaves_the_split_and_selects_that_target() {
         let mut expanded = true;
-        let mut panes = super::ContextPanes {
+        let mut panes = super::InspectionPanes {
             current: Some(cursor_named("current_fn")),
             before: Some(cursor_named("before_fn")),
             ..Default::default()
         };
         let parse = symbol("parse", "src/lib.rs", 40, 48);
-        let selected = activate_context_link(
+        let selected = activate_inspection_link(
             &mut expanded,
             &mut panes,
-            ContextPane::Current,
+            InspectionSource::After,
             cursor_symbol(parse),
         );
         assert!(!expanded);
-        let layout = context_layout(PanelExpansion::Normal);
-        assert_eq!(layout, ContextLayout::Stacked);
+        let layout = inspection_layout(PanelExpansion::Normal);
+        assert_eq!(layout, InspectionLayout::Stacked);
         assert_eq!(selected.name, "parse");
         assert_eq!(selected.path, "src/lib.rs");
         assert_eq!(selected.line, 40);
-        assert_eq!(selected.pane, ContextPane::Current);
+        assert_eq!(selected.pane, InspectionSource::After);
         assert_eq!(
-            pane_in_region(layout, ContextRegion::Upper),
-            Some(ContextPane::Current)
+            pane_in_region(layout, InspectionRegion::Upper),
+            Some(InspectionSource::After)
         );
         let current = panes.current.as_ref().unwrap();
         assert_eq!(current.best.as_ref().unwrap().name, "parse");
@@ -1654,18 +1601,21 @@ mod tests {
 
         expanded = true;
         let old = symbol("old_parse", "src/lib.rs", 10, 18);
-        let selected = activate_context_link(
+        let selected = activate_inspection_link(
             &mut expanded,
             &mut panes,
-            ContextPane::Before,
+            InspectionSource::Before,
             cursor_symbol(old),
         );
         assert!(!expanded);
         assert_eq!(selected.name, "old_parse");
         assert_eq!(selected.line, 10);
         assert_eq!(
-            pane_in_region(context_layout(PanelExpansion::Normal), ContextRegion::Lower),
-            Some(ContextPane::Before)
+            pane_in_region(
+                inspection_layout(PanelExpansion::Normal),
+                InspectionRegion::Lower
+            ),
+            Some(InspectionSource::Before)
         );
         assert_eq!(
             panes.before.as_ref().unwrap().best.as_ref().unwrap().name,
@@ -1690,8 +1640,8 @@ mod tests {
         let index = crate::symbols::index_repo(&dir);
         let target = index.symbol_at("lib.rs", 1, "target").unwrap();
         let view = super::CallPathView::retarget(&index, &target.address).unwrap();
-        let mut panes = super::ContextPanes::default();
-        place_call_path(&mut panes, ContextPane::Current, view);
+        let mut panes = super::InspectionPanes::default();
+        place_call_path(&mut panes, InspectionSource::After, view);
         dir.write("lib.rs", "fn target() {}\nfn caller() { target(); }\n");
         let updated = std::sync::Arc::new(crate::symbols::index_repo(&dir));
         assert_eq!(
@@ -1714,17 +1664,17 @@ mod tests {
 
     #[test]
     fn expanded_map_stays_open_after_single_and_double_curve_clicks() {
-        use super::{ContextEvent, ContextProps, ContextRepo, ContextUiState};
+        use super::{InspectionEvent, InspectionProps, InspectionRepo, ToolDockState};
         use egui::{Event, PointerButton};
         let ctx = egui::Context::default();
-        let mut panes = super::ContextPanes::default();
+        let mut panes = super::InspectionPanes::default();
         place_call_path(
             &mut panes,
-            super::ContextPane::Current,
+            super::InspectionSource::After,
             crate::ui::fixtures::shared_edge_view(),
         );
         let index = crate::symbols::SymbolIndex::default();
-        let mut state = ContextUiState {
+        let mut state = ToolDockState {
             expanded: true,
             ..Default::default()
         };
@@ -1744,8 +1694,8 @@ mod tests {
                     let report = super::show(
                         ui,
                         state,
-                        &ContextProps {
-                            repo: Some(ContextRepo {
+                        &InspectionProps {
+                            repo: Some(InspectionRepo {
                                 panes: &panes,
                                 index: &index,
                                 index_ready: true,
@@ -1757,9 +1707,12 @@ mod tests {
                             editor_symbol: None,
                         },
                     );
+                    if let Some(action) = report.dock_event {
+                        state.on_event(&action);
+                    }
                     for event in report.events {
-                        if !state.on_event(&event)
-                            && matches!(event, ContextEvent::CycleEdge { .. })
+                        if !state.apply_inspection(&event)
+                            && matches!(event, InspectionEvent::CycleEdge { .. })
                         {
                             jumps += 1;
                         }
@@ -1839,7 +1792,7 @@ mod tests {
                         ui,
                         &view,
                         crate::ui::kit::Toggle::Off,
-                        super::ContextPane::Current,
+                        super::InspectionSource::After,
                         None,
                         &mut Vec::new(),
                     );
@@ -1865,15 +1818,17 @@ mod tests {
 
     #[test]
     fn call_path_from_each_side_keeps_its_own_graph() {
-        let mut panes = super::ContextPanes::default();
-        let before = context_pane_for_span(DiffLayout::Split, 0, Some(LineKind::Removed)).unwrap();
-        let current = context_pane_for_span(DiffLayout::Split, 1, Some(LineKind::Context)).unwrap();
+        let mut panes = super::InspectionPanes::default();
+        let before =
+            inspection_source_for_span(DiffLayout::Split, 0, Some(LineKind::Removed)).unwrap();
+        let current =
+            inspection_source_for_span(DiffLayout::Split, 1, Some(LineKind::Context)).unwrap();
         place_call_path(&mut panes, before, path_for("resolve_role", "from_left"));
         place_call_path(&mut panes, current, path_for("resolve_role", "from_right"));
 
-        let stacked = context_layout(PanelExpansion::Normal);
-        let upper = pane_in_region(stacked, ContextRegion::Upper).unwrap();
-        let lower = pane_in_region(stacked, ContextRegion::Lower).unwrap();
+        let stacked = inspection_layout(PanelExpansion::Normal);
+        let upper = pane_in_region(stacked, InspectionRegion::Upper).unwrap();
+        let lower = pane_in_region(stacked, InspectionRegion::Lower).unwrap();
         let upper_path = call_path_in(&panes, upper).unwrap();
         let lower_path = call_path_in(&panes, lower).unwrap();
         assert_eq!(upper_path.path.target, "resolve_role");
@@ -1884,48 +1839,49 @@ mod tests {
 
         place_call_path(&mut panes, current, path_for("resolve_role", "later_right"));
         assert_eq!(
-            caller_name(call_path_in(&panes, ContextPane::Current).unwrap()),
+            caller_name(call_path_in(&panes, InspectionSource::After).unwrap()),
             "later_right"
         );
         assert_eq!(
-            caller_name(call_path_in(&panes, ContextPane::Before).unwrap()),
+            caller_name(call_path_in(&panes, InspectionSource::Before).unwrap()),
             "from_left"
         );
 
-        let mut panes = super::ContextPanes::default();
-        let added = context_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Added)).unwrap();
+        let mut panes = super::InspectionPanes::default();
+        let added =
+            inspection_source_for_span(DiffLayout::Unified, 0, Some(LineKind::Added)).unwrap();
         place_call_path(&mut panes, added, path_for("resolve_role", "from_added"));
         let removed =
-            context_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Removed)).unwrap();
+            inspection_source_for_span(DiffLayout::Unified, 0, Some(LineKind::Removed)).unwrap();
         place_call_path(
             &mut panes,
             removed,
             path_for("resolve_role", "from_deleted"),
         );
-        assert_eq!(added, ContextPane::Current);
-        assert_eq!(removed, ContextPane::Before);
+        assert_eq!(added, InspectionSource::After);
+        assert_eq!(removed, InspectionSource::Before);
         assert_eq!(
-            caller_name(call_path_in(&panes, ContextPane::Current).unwrap()),
+            caller_name(call_path_in(&panes, InspectionSource::After).unwrap()),
             "from_added"
         );
         assert_eq!(
-            caller_name(call_path_in(&panes, ContextPane::Before).unwrap()),
+            caller_name(call_path_in(&panes, InspectionSource::Before).unwrap()),
             "from_deleted"
         );
 
         place_call_path(&mut panes, before, path_for("resolve_role", "later_left"));
         assert_eq!(
-            caller_name(call_path_in(&panes, ContextPane::Before).unwrap()),
+            caller_name(call_path_in(&panes, InspectionSource::Before).unwrap()),
             "later_left"
         );
         assert_eq!(
-            caller_name(call_path_in(&panes, ContextPane::Current).unwrap()),
+            caller_name(call_path_in(&panes, InspectionSource::After).unwrap()),
             "from_added"
         );
 
-        let expanded = context_layout(PanelExpansion::Expanded);
-        let left = pane_in_region(expanded, ContextRegion::Left).unwrap();
-        let right = pane_in_region(expanded, ContextRegion::Right).unwrap();
+        let expanded = inspection_layout(PanelExpansion::Expanded);
+        let left = pane_in_region(expanded, InspectionRegion::Left).unwrap();
+        let right = pane_in_region(expanded, InspectionRegion::Right).unwrap();
         assert_eq!(
             caller_name(call_path_in(&panes, left).unwrap()),
             "later_left"
@@ -1971,7 +1927,7 @@ mod tests {
         let tall = area(800.0);
         let total = tall.height() - super::STACK_GAP;
         let pointer = tall.top() + total * 0.7 + super::STACK_GAP * 0.5;
-        let ratio = super::dragged_stack_ratio(tall, pointer, 0.5);
+        let ratio = super::dragged_after_inspection_height_share(tall, pointer, 0.5);
         assert!((ratio - 0.7).abs() < 0.001, "got {ratio}");
         for height in [500.0, 800.0, 1600.0] {
             let [upper, _, lower] = super::stacked_rects(area(height), ratio);
@@ -1982,10 +1938,10 @@ mod tests {
             );
         }
 
-        let bottom = super::dragged_stack_ratio(tall, tall.bottom() + 400.0, 0.5);
+        let bottom = super::dragged_after_inspection_height_share(tall, tall.bottom() + 400.0, 0.5);
         let [_, _, lower] = super::stacked_rects(tall, bottom);
         assert!((lower.height() - super::STACK_PANE_MIN).abs() < 0.01);
-        let top = super::dragged_stack_ratio(tall, tall.top() - 400.0, 0.5);
+        let top = super::dragged_after_inspection_height_share(tall, tall.top() - 400.0, 0.5);
         let [upper, _, _] = super::stacked_rects(tall, top);
         assert!((upper.height() - super::STACK_PANE_MIN).abs() < 0.01);
         // Once the window grows, the dragged-down share gives the lower pane more than its minimum.
@@ -1994,7 +1950,8 @@ mod tests {
 
         let short = area(150.0);
         assert!(
-            (super::dragged_stack_ratio(short, short.bottom(), 0.4) - 0.4).abs() < f32::EPSILON
+            (super::dragged_after_inspection_height_share(short, short.bottom(), 0.4) - 0.4).abs()
+                < f32::EPSILON
         );
     }
 
@@ -2027,20 +1984,20 @@ mod tests {
             events,
             ..Default::default()
         };
-        let panes = super::ContextPanes::default();
+        let panes = super::InspectionPanes::default();
         let mut area = egui::Rect::NOTHING;
         let output = ctx.run_ui(input, |ui| {
             area = ui.available_rect_before_wrap();
-            let paint = super::ContextPaint {
+            let paint = super::InspectionPaint {
                 processing_paths: false,
                 panes: &panes,
                 tab: super::ToolTab::CallPaths,
                 editor_symbol: None,
             };
             let mut events = Vec::new();
-            let _ = super::paint_paired(ui, ContextLayout::Stacked, &paint, *ratio, &mut events);
+            let _ = super::paint_paired(ui, InspectionLayout::Stacked, &paint, *ratio, &mut events);
             for event in &events {
-                if let super::ContextEvent::StackRatio(next) = event {
+                if let super::InspectionEvent::AfterInspectionHeightShare(next) = event {
                     *ratio = *next;
                 }
             }
