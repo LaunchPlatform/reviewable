@@ -1,5 +1,5 @@
 use super::{CANCELLED, FRAME, INVALID, LAUNCH, LIMIT, Process, STOPPED, TIMEOUT};
-use crate::Agent;
+use crate::CliProvider;
 use serde_json::json;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -34,7 +34,8 @@ echo '{{"method":"ready"}}'
     .expect("write fake CLI");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("mark executable");
     let cancel = AtomicBool::new(false);
-    let mut child = Process::launch(Agent::Codex, &path, &repo, &cancel).expect("start fixture");
+    let mut child =
+        Process::launch(CliProvider::Codex, &path, &repo, &cancel).expect("start fixture");
     child.deadline = Instant::now() + Duration::from_secs(5);
     // Keep the script on disk until its interpreter has opened it.
     child
@@ -68,7 +69,7 @@ fn refuses_repo_entry_points_and_symlink_targets() {
     symlink(&repo, &alias).unwrap();
     for path in [file.as_path(), &link, Path::new("fake"), &alias.join("out")] {
         assert_eq!(
-            Process::launch(Agent::Codex, path, &repo, &AtomicBool::new(false)).unwrap_err(),
+            Process::launch(CliProvider::Codex, path, &repo, &AtomicBool::new(false)).unwrap_err(),
             LAUNCH
         );
     }
@@ -114,7 +115,7 @@ fn malformed_oversized_partial_and_crashed_sessions_fail_closed() {
 }
 
 #[test]
-fn hung_agent_times_out_during_read_and_write() {
+fn hung_cli_times_out_during_read_and_write() {
     for write in [false, true] {
         let mut child = fake("sleep 30");
         child.deadline = Instant::now() + Duration::from_millis(100);
@@ -177,7 +178,7 @@ fn cancellation_preempts_partial_reads_and_late_events() {
 }
 
 #[test]
-fn fatal_errors_reap_the_agent_before_returning() {
+fn fatal_errors_reap_the_cli_before_returning() {
     let cancel = AtomicBool::new(false);
     for (script, expected) in [("echo invalid; sleep 30", INVALID), ("sleep 30", TIMEOUT)] {
         let mut child = fake(script);
@@ -185,10 +186,7 @@ fn fatal_errors_reap_the_agent_before_returning() {
             child.deadline = Instant::now() + Duration::from_millis(100);
         }
         assert_eq!(child.receive(&cancel), Err(expected));
-        assert!(
-            child.child.id().is_none(),
-            "agent retained after {expected}"
-        );
+        assert!(child.child.id().is_none(), "CLI retained after {expected}");
         assert_eq!(child.receive(&cancel), Err(expected));
     }
 }
@@ -214,9 +212,9 @@ fn isolated_protocol_checks_do_not_send_prompts() {
     let repo = dir.path().join("repo");
     fs::create_dir(&repo).expect("checkout");
     let cancel = AtomicBool::new(false);
-    for (agent, args, result) in [
+    for (provider, args, result) in [
         (
-            Agent::Codex,
+            CliProvider::Codex,
             "app-server",
             format!(
                 r#"{{"codexHome":"$HOME","userAgent":"reviewable/{} (test)"}}"#,
@@ -224,7 +222,7 @@ fn isolated_protocol_checks_do_not_send_prompts() {
             ),
         ),
         (
-            Agent::GrokBuild,
+            CliProvider::GrokBuild,
             "agent --no-leader --agent-profile reviewable.md stdio",
             r#"{"protocolVersion":1,"agentCapabilities":{}}"#.to_owned(),
         ),
@@ -246,11 +244,13 @@ read -r next
         );
         fs::write(&path, script).expect("fixture");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("execute");
-        let child = Process::launch(agent, &path, &repo, &cancel).expect("launch");
+        let child = Process::launch(provider, &path, &repo, &cancel).expect("launch");
         let home = child.directory().to_owned();
-        match agent {
-            Agent::Codex => drop(crate::codex::Codex::probe(child, &cancel).expect("App Server")),
-            Agent::GrokBuild => crate::grok::probe(child, &cancel).expect("ACP"),
+        match provider {
+            CliProvider::Codex => {
+                drop(crate::codex::Codex::probe(child, &cancel).expect("App Server"))
+            }
+            CliProvider::GrokBuild => crate::grok::probe(child, &cancel).expect("ACP"),
         }
         assert!(!home.exists());
     }

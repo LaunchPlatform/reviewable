@@ -1,6 +1,6 @@
-//! Synthetic ACP v1 frames. Fake proof is independent of all agent messages.
+//! Synthetic ACP v1 frames. Fake proof is independent of all provider messages.
 use super::{Grok, Proof, Result, Transport};
-use crate::{Agent, Backend, Billing, Choice, subscription};
+use crate::{Backend, Billing, CliModelChoice, CliProvider, cli_backend};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::path::Path;
@@ -33,9 +33,9 @@ impl Transport for Fake<'_> {
     }
 }
 
-fn choice() -> Choice {
-    Choice {
-        agent: Agent::GrokBuild,
+fn choice() -> CliModelChoice {
+    CliModelChoice {
+        provider: CliProvider::GrokBuild,
         account: "test".into(),
         model: "requested".into(),
     }
@@ -82,7 +82,7 @@ fn fixture(sent: &mut Vec<Value>) -> Grok<Fake<'_>> {
 fn selects_verified_model_and_forwards_only_answer_text() {
     let mut sent = Vec::new();
     let mut chunks = Vec::new();
-    let answer = subscription(&choice(), fixture(&mut sent))
+    let answer = cli_backend(&choice(), fixture(&mut sent))
         .answer("approved excerpt", &AtomicBool::new(false), |s| {
             chunks.push(s.to_owned());
         })
@@ -135,7 +135,7 @@ fn refuses_unverified_billing_and_changed_account_before_prompt() {
         grok.io.proofs.truncate(1);
         grok.io.proofs.extend(proof);
         assert!(
-            subscription(&choice(), grok)
+            cli_backend(&choice(), grok)
                 .answer("sensitive", &AtomicBool::new(false), |_| panic!(
                     "unexpected output"
                 ))
@@ -161,7 +161,7 @@ fn missing_capabilities_or_model_fallback_block_disclosure() {
         let mut grok = fixture(&mut sent);
         grok.io.frames[i]["result"][key] = replacement;
         assert!(
-            subscription(&choice(), grok)
+            cli_backend(&choice(), grok)
                 .answer("sensitive", &AtomicBool::new(false), |_| panic!(
                     "unexpected output"
                 ))
@@ -181,7 +181,7 @@ fn stops_on_tools_and_wrong_session() {
         let mut grok = fixture(&mut sent);
         *grok.io.frames[4].pointer_mut(pointer).unwrap() = json!(replacement);
         assert!(
-            subscription(&choice(), grok)
+            cli_backend(&choice(), grok)
                 .answer("approved", &AtomicBool::new(false), |_| panic!(
                     "untrusted event"
                 ))
@@ -196,7 +196,7 @@ fn interrupt_has_no_request_id_or_prompt() {
     let mut sent = Vec::new();
     let cancel = AtomicBool::new(false);
     let mut chunks = Vec::new();
-    let answer = subscription(&choice(), fixture(&mut sent)).answer("approved", &cancel, |s| {
+    let answer = cli_backend(&choice(), fixture(&mut sent)).answer("approved", &cancel, |s| {
         chunks.push(s.to_owned());
         cancel.store(true, Ordering::Relaxed);
     });
@@ -213,7 +213,7 @@ fn acp_metadata_cannot_establish_subscription() {
     let mut sent = Vec::new();
     let mut grok = fixture(&mut sent);
     grok.io.proofs.clear();
-    let answer = subscription(&choice(), grok).answer("sensitive", &AtomicBool::new(false), |_| {
+    let answer = cli_backend(&choice(), grok).answer("sensitive", &AtomicBool::new(false), |_| {
         panic!("unexpected answer")
     });
     assert_eq!(answer, Err("Sign-in expired."));
@@ -232,7 +232,7 @@ fn partial_output_requires_a_matching_successful_terminal_event() {
         let mut grok = fixture(&mut sent);
         *grok.io.frames.back_mut().unwrap() = terminal;
         let result =
-            subscription(&choice(), grok).answer("approved", &AtomicBool::new(false), |_| {});
+            cli_backend(&choice(), grok).answer("approved", &AtomicBool::new(false), |_| {});
         assert!(!result.unwrap_err().contains("private"));
     }
 }
@@ -257,7 +257,7 @@ fn setup_notices_can_interleave_without_becoming_answers() {
     grok.io.frames.insert(5, json!({"jsonrpc":"2.0","method":"session/update",
         "params":{"sessionId":"s","update":{"sessionUpdate":"available_commands_update","availableCommands":[]}}}));
     let mut text = String::new();
-    let answer = subscription(&choice(), grok)
+    let answer = cli_backend(&choice(), grok)
         .answer("approved", &AtomicBool::new(false), |s| text.push_str(s))
         .unwrap();
     assert_eq!(answer, "answer λ");
@@ -280,7 +280,7 @@ fn mismatched_or_excessive_setup_notices_block_prompts() {
             grok.io.frames.insert(index, event.clone());
         }
         let result =
-            subscription(&choice(), grok).answer("sensitive", &AtomicBool::new(false), |_| {
+            cli_backend(&choice(), grok).answer("sensitive", &AtomicBool::new(false), |_| {
                 panic!("unexpected answer")
             });
         assert!(result.is_err());
@@ -386,7 +386,7 @@ fn turn_metadata_must_belong_to_the_active_session() {
         let mut sent = Vec::new();
         let mut g = fixture(&mut sent);
         g.io.frames.insert(4,json!({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":id,"update":{"sessionUpdate":"turn_completed"}}}));
-        let result = subscription(&choice(), g).answer("question", &AtomicBool::new(false), |_| {});
+        let result = cli_backend(&choice(), g).answer("question", &AtomicBool::new(false), |_| {});
         assert_eq!(result.is_ok(), accepted);
     }
 }

@@ -8,7 +8,7 @@ use reviewable_ai::provider::{
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock, atomic::AtomicBool};
 
-const INVALID: &str = "Invalid review tool arguments. See Agent console.";
+const INVALID: &str = "Invalid review tool arguments. See AI request console.";
 const DENIED: &str = "Tool unavailable for this selection.";
 
 pub(super) struct Event {

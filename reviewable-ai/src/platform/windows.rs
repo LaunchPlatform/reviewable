@@ -1,5 +1,5 @@
 use crate::{
-    Agent,
+    CliProvider,
     worker::{LAUNCH, Result},
 };
 use std::fs::{File, Metadata};
@@ -12,10 +12,10 @@ pub(crate) fn extend_fallback_dirs(dirs: &mut Vec<PathBuf>, _home: Option<&Path>
     }
 }
 
-pub(crate) fn search_dirs(agent: Agent, dir: PathBuf) -> impl Iterator<Item = PathBuf> {
+pub(crate) fn search_dirs(provider: CliProvider, dir: PathBuf) -> impl Iterator<Item = PathBuf> {
     // npm exposes a shell shim. Look for its platform package directly
     // so approval and execution always refer to the native binary.
-    let package = (agent == Agent::Codex).then(|| {
+    let package = (provider == CliProvider::Codex).then(|| {
         let (platform, arch) = if cfg!(target_arch = "aarch64") {
             ("arm64", "aarch64")
         } else {
@@ -121,7 +121,7 @@ pub(crate) fn home_root() -> Result<PathBuf> {
 
 pub(crate) fn create_home(root: &Path) -> std::io::Result<tempfile::TempDir> {
     tempfile::Builder::new()
-        .prefix("reviewable-agent-")
+        .prefix("reviewable-cli-")
         .tempdir_in(root)
 }
 
@@ -129,7 +129,7 @@ pub(crate) type ProcessGroup = Option<win32job::Job>;
 
 pub(crate) fn spawn(
     mut command: Command,
-    _agent: Agent,
+    _provider: CliProvider,
     _binary: &Path,
     home: &Path,
     launch: impl FnOnce(&mut Command) -> Result<Child>,

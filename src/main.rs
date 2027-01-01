@@ -117,7 +117,7 @@ fn run_gui(path: Option<String>) -> ExitCode {
         if let Some(store) = history {
             store.finish(&ctx);
         }
-        reviewable::ui::finish_subscriptions(&ctx);
+        reviewable::ui::shutdown_cli_providers(&ctx);
     }
     reviewable::wait_for_pr_cleanup();
     match result {

@@ -140,5 +140,5 @@ objects and caches for that author and repository. **Review once** uses temporar
 Neither decision signs in to a model provider or grants AI tool permissions.
 
 For behavior and setup, see [the user guide](README.md), [GitHub](docs/github.md),
-[Ask AI](docs/ask-ai.md), [CLI providers](docs/subscription-agents.md) and
+[Ask AI](docs/ask-ai.md), [CLI providers](docs/cli-providers.md) and
 [language services](docs/language-services.md).

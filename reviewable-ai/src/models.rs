@@ -1,23 +1,23 @@
-//! Serializable direct model configuration and root-scoped credentials.
+//! Serializable API model configuration and root-scoped credentials.
 use super::provider::Result;
 use serde::{Deserialize, Serialize};
 
-/// Wire protocol for a saved direct model.
+/// Wire protocol for a saved API model.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+#[serde(rename_all = "snake_case")]
 pub enum Protocol {
     /// Chat Completions HTTP endpoint.
     #[default]
-    #[serde(alias = "Messages")]
-    Compatible,
+    ChatCompletions,
     /// AWS Bedrock Converse.
-    Bedrock,
+    BedrockConverse,
 }
 
 impl Protocol {
     /// Whether the linked provider was built with this protocol.
     pub fn supported(self) -> bool {
-        self != Self::Bedrock || cfg!(feature = "bedrock")
+        self != Self::BedrockConverse || cfg!(feature = "bedrock")
     }
 }
 
@@ -43,61 +43,59 @@ pub struct Access {
     pub web: Permission,
 }
 
-/// Serializable destination for direct inference. Credentials stay outside this record.
+/// Serializable destination for API inference. Credentials stay outside this record.
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub struct Target {
+pub struct ApiModelConfig {
     /// Access policy for this model.
-    #[serde(default)]
     pub access: Access,
-    #[serde(default)]
     /// AWS service region.
     pub region: String,
-    #[serde(default)]
     /// AWS profile selected by the reviewer.
     pub profile: String,
     /// Stable ID in the local model registry.
     pub id: usize,
     /// User-assigned name.
-    pub name: String,
+    pub display_name: String,
     /// API root, including any provider-specific path prefix.
-    pub root: String,
+    pub api_root: String,
     /// Provider model ID.
-    pub model: String,
+    pub provider_model_id: String,
     /// Request and response format.
     pub protocol: Protocol,
     /// Opaque keyring or session identifier scoped to the API root.
-    pub credential: Option<String>,
+    pub credential_id: Option<String>,
     /// Whether this model has been disabled by the user.
     pub disabled: bool,
-    #[serde(default)]
     /// Request incremental responses.
     pub stream: bool,
     /// Optional maximum output token count.
     pub limit: Option<u32>,
     /// Effective context size in tokens, including the response. None uses automatic detection.
-    #[serde(default)]
     pub context_tokens: Option<u32>,
     /// Optional sampling temperature.
     pub temperature: Option<f32>,
 }
 
-impl std::fmt::Debug for Target {
+impl std::fmt::Debug for ApiModelConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Target")
+        f.debug_struct("ApiModelConfig")
             .field("protocol", &self.protocol)
             .finish_non_exhaustive()
     }
 }
 
-impl Target {
+impl ApiModelConfig {
     /// Whether this build and the saved settings permit using the model.
     pub fn available(&self) -> bool {
         !self.disabled && self.protocol.supported()
     }
     /// Destination label for chat history.
     pub fn description(&self) -> String {
-        let mut label = format!("{} · {} · {}", self.name, self.model, self.root);
-        if self.protocol == Protocol::Bedrock {
+        let mut label = format!(
+            "{} · {} · {}",
+            self.display_name, self.provider_model_id, self.api_root
+        );
+        if self.protocol == Protocol::BedrockConverse {
             label.push_str(" · ");
             label.push_str(&self.profile);
         }
@@ -108,7 +106,7 @@ impl Target {
         if session.is_some() {
             return Ok(session);
         }
-        self.credential
+        self.credential_id
             .as_ref()
             .map(|id| {
                 self.entry(id)?
@@ -122,7 +120,7 @@ impl Target {
     /// # Errors
     /// Reject invalid identifiers, generation options, unsafe roots and unsupported AWS settings.
     pub fn validate(&mut self) -> Result<()> {
-        if let Some(id) = &self.credential {
+        if let Some(id) = &self.credential_id {
             check_credential_id(id)?;
         }
         if self.limit.is_some_and(|n| !(1..=65536).contains(&n))
@@ -130,23 +128,23 @@ impl Target {
         {
             return Err("Check the output token limit and temperature.");
         }
-        self.root = self.root.trim().trim_end_matches('/').to_owned();
-        self.name = self.name.trim().to_owned();
-        self.model = self.model.trim().to_owned();
-        if self.name.is_empty()
-            || self.model.is_empty()
-            || self.name.len() > 100
-            || self.model.len() > 512
+        self.api_root = self.api_root.trim().trim_end_matches('/').to_owned();
+        self.display_name = self.display_name.trim().to_owned();
+        self.provider_model_id = self.provider_model_id.trim().to_owned();
+        if self.display_name.is_empty()
+            || self.provider_model_id.is_empty()
+            || self.display_name.len() > 100
+            || self.provider_model_id.len() > 512
             || self
-                .name
+                .display_name
                 .chars()
-                .chain(self.model.chars())
+                .chain(self.provider_model_id.chars())
                 .any(char::is_control)
         {
             return Err("Enter a display name and provider model ID.");
         }
-        if self.protocol == Protocol::Bedrock {
-            if self.credential.is_some()
+        if self.protocol == Protocol::BedrockConverse {
+            if self.credential_id.is_some()
                 || self.region.len() > 40
                 || self.region.contains("-iso")
                 || ![
@@ -176,23 +174,23 @@ impl Target {
             } else {
                 "amazonaws.com"
             };
-            self.root = format!("https://bedrock-runtime.{}.{domain}", self.region);
+            self.api_root = format!("https://bedrock-runtime.{}.{domain}", self.region);
             return Ok(());
         }
-        let url = url::Url::parse(&self.root).map_err(|_| "Invalid API root.")?;
+        let url = url::Url::parse(&self.api_root).map_err(|_| "Invalid API root.")?;
         let local = matches!(url.host(),Some(url::Host::Ipv4(ip)) if ip.is_loopback())
             || matches!(url.host(),Some(url::Host::Ipv6(ip)) if ip.is_loopback());
         if !(url.scheme() == "https" || local && url.scheme() == "http")
             || url.host().is_none()
-            || self.root.contains(['@', '?', '#', '\\'])
-            || self.root.chars().any(char::is_whitespace)
-            || self.root.len() > 2048
+            || self.api_root.contains(['@', '?', '#', '\\'])
+            || self.api_root.chars().any(char::is_whitespace)
+            || self.api_root.len() > 2048
         {
             return Err(
                 "Use HTTPS or literal HTTP loopback, without credentials, query or fragment.",
             );
         }
-        self.root = url.as_str().trim_end_matches('/').into();
+        self.api_root = url.as_str().trim_end_matches('/').into();
         Ok(())
     }
 
@@ -202,7 +200,7 @@ impl Target {
     /// The OS keyring is unavailable or rejected the write.
     pub fn store_key(&self, key: &str) -> Result<()> {
         let id = self
-            .credential
+            .credential_id
             .as_deref()
             .ok_or("Missing credential identifier.")?;
         self.entry(id)?
@@ -215,7 +213,7 @@ impl Target {
     /// # Errors
     /// The OS keyring is unavailable or rejected the deletion.
     pub fn delete_key(&self) -> Result<()> {
-        if let Some(id) = &self.credential {
+        if let Some(id) = &self.credential_id {
             self.entry(id)?
                 .delete_credential()
                 .map_err(|_| "Cannot remove saved key.")?;
@@ -227,7 +225,7 @@ impl Target {
         check_credential_id(id)?;
         keyring::Entry::new(
             "com.launchplatform.reviewable.ai",
-            &format!("{id}:{}", self.root),
+            &format!("{id}:{}", self.api_root),
         )
         .map_err(|_| "Keyring unavailable. Try session only.")
     }
@@ -244,54 +242,50 @@ fn check_credential_id(id: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::Target;
+    use super::ApiModelConfig;
 
-    fn target() -> Target {
-        Target {
-            name: "Local".into(),
-            model: "example".into(),
-            root: "https://two.test".into(),
-            credential: Some("legacy-id".into()),
-            ..Target::default()
+    fn target() -> ApiModelConfig {
+        ApiModelConfig {
+            display_name: "Local".into(),
+            provider_model_id: "example".into(),
+            api_root: "https://two.test".into(),
+            credential_id: Some("legacy-id".into()),
+            ..ApiModelConfig::default()
         }
     }
 
     #[test]
-    fn old_profiles_drop_tool_preferences_and_use_chat_completions() {
-        let mut saved = serde_json::to_value(target()).unwrap();
-        saved["protocol"] = "Messages".into();
-        for mode in ["Off", "Json", "Native"] {
-            saved["mode"] = mode.into();
-            let model: Target = serde_json::from_value(saved.clone()).unwrap();
-            assert_eq!(model.protocol, super::Protocol::Compatible);
-            let updated = serde_json::to_value(model).unwrap();
-            assert!(updated.get("mode").is_none());
-            assert_eq!(updated["root"], saved["root"]);
-        }
+    fn api_config_round_trip_preserves_destination_and_credential_reference() {
+        let saved = serde_json::to_value(target()).unwrap();
+        assert_eq!(saved["protocol"], "chat_completions");
+        assert_eq!(saved["credential_id"], "legacy-id");
+        let model: ApiModelConfig = serde_json::from_value(saved).unwrap();
+        assert_eq!(model.api_root, "https://two.test");
+        assert_eq!(model.provider_model_id, "example");
     }
 
     #[test]
     fn credential_scope_cannot_be_shifted_into_the_identifier() {
         let mut original = target();
-        original.root = "https://one.test/:https://two.test".into();
+        original.api_root = "https://one.test/:https://two.test".into();
         original.validate().unwrap();
 
         let mut alias = target();
-        alias.credential = Some("legacy-id:https://one.test/".into());
+        alias.credential_id = Some("legacy-id:https://one.test/".into());
         assert!(alias.validate().is_err(), "ambiguous keyring account");
     }
 
     #[test]
     fn generation_options_are_checked_without_a_ui_registry() {
         for limit in [0, 65537, u32::MAX] {
-            let mut model = Target {
+            let mut model = ApiModelConfig {
                 limit: Some(limit),
                 ..target()
             };
             assert!(model.validate().is_err(), "accepted limit {limit}");
         }
         for temperature in [-0.1, 1.1, f32::NAN] {
-            let mut model = Target {
+            let mut model = ApiModelConfig {
                 temperature: Some(temperature),
                 ..target()
             };
@@ -300,7 +294,7 @@ mod tests {
                 "accepted temperature {temperature}"
             );
         }
-        let mut valid = Target {
+        let mut valid = ApiModelConfig {
             limit: Some(65536),
             temperature: Some(1.0),
             ..target()

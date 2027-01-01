@@ -39,10 +39,12 @@ impl Message {
     }
 }
 
-fn registry(ui: &Ui) -> std::sync::Arc<super::models::Registry> {
+fn registry(ui: &Ui) -> std::sync::Arc<super::models::ModelRegistry> {
     ui.ctx()
         .data(|d| {
-            d.get_temp::<std::sync::Arc<super::models::Registry>>(egui::Id::unique("ai-registry"))
+            d.get_temp::<std::sync::Arc<super::models::ModelRegistry>>(egui::Id::unique(
+                "ai-registry",
+            ))
         })
         .unwrap_or_default()
 }
@@ -52,7 +54,7 @@ pub(in crate::ui) fn model_actions(
     ui: &mut Ui,
     selected: &mut usize,
     ready: kit::Readiness,
-    models: &super::models::Registry,
+    models: &super::models::ModelRegistry,
 ) -> bool {
     actions(ui, selected, ready, models, None)
 }
@@ -61,7 +63,7 @@ fn actions(
     ui: &mut Ui,
     selected: &mut usize,
     ready: kit::Readiness,
-    models: &super::models::Registry,
+    models: &super::models::ModelRegistry,
     selection: Option<&super::ModelSelection>,
 ) -> bool {
     let effort = models.efforts.contains_key(selected);
@@ -69,7 +71,13 @@ fn actions(
     if width < if effort { 374. } else { 238. } {
         return ui
             .vertical(|ui| {
-                model_picker(ui, selected, models, &models.connected, selection);
+                model_picker(
+                    ui,
+                    selected,
+                    models,
+                    &models.connected_cli_models,
+                    selection,
+                );
                 ui.horizontal_wrapped(|ui| {
                     effort_picker(ui, *selected, models);
                     send_actions(ui, models.find(*selected), ready)
@@ -78,7 +86,13 @@ fn actions(
             })
             .inner;
     }
-    model_picker(ui, selected, models, &models.connected, selection);
+    model_picker(
+        ui,
+        selected,
+        models,
+        &models.connected_cli_models,
+        selection,
+    );
     if effort {
         effort_picker(ui, *selected, models);
     }
@@ -88,14 +102,18 @@ fn actions(
     .inner
 }
 
-pub(super) fn effort(ctx: &Context, id: usize, models: &super::models::Registry) -> Option<String> {
+pub(super) fn effort(
+    ctx: &Context,
+    id: usize,
+    models: &super::models::ModelRegistry,
+) -> Option<String> {
     let options = models.efforts.get(&id)?;
     ctx.data(|d| d.get_temp(egui::Id::unique(("ai-effort", id))))
         .filter(|level| options.levels.contains(level))
         .or_else(|| options.default.clone())
 }
 
-fn effort_picker(ui: &mut Ui, model: usize, models: &super::models::Registry) {
+fn effort_picker(ui: &mut Ui, model: usize, models: &super::models::ModelRegistry) {
     let Some(options) = models.efforts.get(&model) else {
         return;
     };
@@ -129,7 +147,7 @@ fn effort_picker(ui: &mut Ui, model: usize, models: &super::models::Registry) {
 
 fn send_actions(
     ui: &mut Ui,
-    target: Option<&super::models::Target>,
+    target: Option<super::models::ModelProvider>,
     ready: kit::Readiness,
 ) -> bool {
     kit::primary(
@@ -147,8 +165,8 @@ fn send_actions(
 pub(super) fn model_picker(
     ui: &mut Ui,
     selected: &mut usize,
-    models: &super::models::Registry,
-    agents: &[super::models::Target],
+    models: &super::models::ModelRegistry,
+    cli_models: &[super::models::ConnectedCliModel],
     selection: Option<&super::ModelSelection>,
 ) {
     let width = ui.available_width().min(if ui.available_width() < 284. {
@@ -169,8 +187,16 @@ pub(super) fn model_picker(
                 .width(width)
                 .truncate()
                 .show_ui(ui, |ui| {
-                    for m in agents.iter().chain(&models.items).filter(|m| m.available()) {
-                        ui.selectable_value(selected, m.id, models.picker_label(m))
+                    use super::models::ModelProvider;
+                    for m in cli_models.iter().cloned().map(ModelProvider::Cli).chain(
+                        models
+                            .api_models
+                            .iter()
+                            .filter(|m| m.available())
+                            .cloned()
+                            .map(ModelProvider::Api),
+                    ) {
+                        ui.selectable_value(selected, m.id(), models.picker_label(&m))
                             .on_hover_text(m.description());
                     }
                     ui.separator();
@@ -188,10 +214,11 @@ pub(super) fn model_picker(
                     }
                 })
                 .response
-                .on_hover_text(models.find(*selected).map_or_else(
-                    || "Agent model".to_owned(),
-                    super::models::Target::description,
-                ));
+                .on_hover_text(
+                    models
+                        .find(*selected)
+                        .map_or_else(|| "AI model".to_owned(), |m| m.description()),
+                );
         },
     );
 }
@@ -210,11 +237,11 @@ enum Destination {
 fn input(
     ui: &mut Ui,
     value: &mut ComposerDraft,
-    models: &mut super::models::Registry,
+    models: &mut super::models::ModelRegistry,
     destination: Destination,
     focus: Option<Focus>,
 ) -> (bool, bool, bool) {
-    let mut selected = models.model_id(value.model.as_ref());
+    let mut selected = models.resolve_registry_id(value.model.as_ref());
     let old = selected;
     let mut removed = false;
     let controls =
@@ -713,7 +740,7 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
         let mut model = ui
             .data(|d| d.get_temp(id))
             .or_else(|| s.book.annotation_model());
-        let mut selected = s.book.models.model_id(model.as_ref());
+        let mut selected = s.book.models.resolve_registry_id(model.as_ref());
         let old = selected;
         let ready = !draft.body.trim().is_empty() && s.document.is_some();
         let send = actions(
@@ -999,7 +1026,10 @@ mod tests {
         };
         let update = |name: &str| {
             with(&ctx, |s| {
-                let model = s.book.models.connect("Codex CLI", name);
+                let model = s
+                    .book
+                    .models
+                    .connect(reviewable_ai::CliProvider::Codex, name);
                 s.book.models.remember(model);
                 ctx.data_mut(|d| {
                     d.insert_temp(
@@ -1031,9 +1061,10 @@ mod tests {
             for modifiers in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::COMMAND] {
                 let ctx = Context::default();
                 kit::install_fonts(&ctx);
-                let (mut registry, model) = super::super::models::Registry::example();
+                let (mut registry, model) = super::super::models::ModelRegistry::example();
                 let mut value = ComposerDraft {
-                    model: configured.then_some(super::super::ModelSelection::Api(model)),
+                    model: configured
+                        .then_some(super::super::ModelSelection::Api { config_id: model }),
                     text: "question".into(),
                     quotes: vec![],
                 };

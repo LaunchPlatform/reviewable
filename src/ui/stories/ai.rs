@@ -1,8 +1,8 @@
 use super::{Story, StoryState};
-use crate::ui::context::models::{Registry, Removal, Settings};
+use crate::ui::context::models::{ModelRegistry, Removal, Settings};
 
 #[derive(Default)]
-pub(super) struct Example(Settings, Registry);
+pub(super) struct Example(Settings, ModelRegistry);
 impl StoryState for Example {
     fn ui(&mut self, ui: &mut egui::Ui) {
         Settings::example(ui, &mut self.1, &mut self.0);
@@ -15,7 +15,7 @@ struct ConsoleExample {
 }
 impl StoryState for ConsoleExample {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        if ui.button("Toggle agent console").clicked() {
+        if ui.button("Toggle AI request console").clicked() {
             self.open = !self.open;
         }
         self.console.example(ui, &mut self.open);
@@ -154,7 +154,7 @@ pub(super) fn stories() -> Vec<Story> {
             folder: "Components/Preferences",
             tags: &["ai", "diagnostics", "clipboard", "export"],
             group: "Settings",
-            name: "Agent console",
+            name: "AI request console",
             make: || {
                 Box::new(ConsoleExample {
                     console: Console::default(),
@@ -183,14 +183,24 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &["configuration", "ai", "providers"],
             group: "Settings",
             name: "Add model",
-            make: || Box::new(Example(Settings::chooser_example(), Registry::default())),
+            make: || {
+                Box::new(Example(
+                    Settings::chooser_example(),
+                    ModelRegistry::default(),
+                ))
+            },
         },
         Story {
             folder: "Components/Preferences",
             tags: &["ai", "codex", "windows", "custom path", "no checkout"],
             group: "Settings",
             name: "CLI setup without a repository",
-            make: || Box::new(Example(Settings::cli_setup_example(), Registry::default())),
+            make: || {
+                Box::new(Example(
+                    Settings::cli_setup_example(),
+                    ModelRegistry::default(),
+                ))
+            },
         },
         #[cfg(feature = "bedrock")]
         Story {
@@ -198,28 +208,38 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &["configuration", "ai"],
             group: "Settings",
             name: "Bedrock review tools",
-            make: || Box::new(Example(Settings::bedrock_example(), Registry::default())),
+            make: || {
+                Box::new(Example(
+                    Settings::bedrock_example(),
+                    ModelRegistry::default(),
+                ))
+            },
         },
         Story {
             folder: "Components/Preferences",
             tags: &["configuration", "ai", "scrolling"],
             group: "Settings",
             name: "Saved CLI models",
-            make: || Box::new(Example(Settings::saved_cli_example(), Registry::default())),
+            make: || {
+                Box::new(Example(
+                    Settings::saved_cli_example(),
+                    ModelRegistry::default(),
+                ))
+            },
         },
         Story {
             folder: "Components/Preferences",
             tags: &["configuration", "ai"],
             group: "Settings",
             name: "CLI models",
-            make: || Box::new(Example(Settings::cli_example(0), Registry::default())),
+            make: || Box::new(Example(Settings::cli_example(0), ModelRegistry::default())),
         },
         Story {
             folder: "Components/Preferences",
             tags: &["configuration", "ai"],
             group: "Settings",
             name: "Grok models",
-            make: || Box::new(Example(Settings::cli_example(1), Registry::default())),
+            make: || Box::new(Example(Settings::cli_example(1), ModelRegistry::default())),
         },
     ]
 }

@@ -82,7 +82,7 @@ In chat, **Thinking** shows the latest tool while the model works. Expand it
 to see calls in order and their status. The list stays available on that turn
 until you close the app. Saved chat history omits tool activity.
 
-Expand a tool row in **Agent console** to inspect its arguments, result or
+Expand a tool row in **AI request console** to inspect its arguments, result or
 rejection. These can contain private code. The request JSON shows the initial
 request. The byte counts describe the initial prompt and final answer, not
 provider billing. Copied diagnostic logs disclose only tool names and statuses.
@@ -118,11 +118,11 @@ A send processes up to eight parts in sequence. **Continue review** resumes
 at the next unsent byte after checking that the source still matches. This
 may make additional billable requests. Each part uses the same recent completed exchanges
 from this chat and repository, oldest first. The current request and tools
-take priority. Direct models receive user and assistant messages. CLI models
+take priority. API models receive user and assistant messages. CLI models
 receive the same history as untrusted JSON. Reviewable keeps the original
 single-part prompt in memory for prefix reuse. After restart and for multi-part
 reviews it uses the saved question and visible answer. Provider caching varies.
-Agent console groups the planned prompts and initial request bodies together.
+AI request console groups the planned prompts and initial request bodies together.
 A cancellation or provider failure can stop the group before all parts run.
 Raw requests keep their single-request limits.
 
@@ -233,9 +233,9 @@ models and quotas separately. No ListFoundationModels permission required.
    fragment and redirects. Allow HTTP only on literal loopback, bypass proxies
    there, require HTTPS with certificate checks elsewhere. No repository config,
    automatic endpoint discovery, arbitrary headers or ambient API keys.
-3. **Keep model IDs stable.** Load provider settings from `ai-models.json`.
+3. **Keep model IDs stable.** Load provider settings from `model-registry.json`.
    Reserve zero for an empty selection. Save chats and notes in
-   `context-v3.json` and ignore earlier histories. One window holds the
+   `chat-and-notes-provider.json` and ignore earlier histories. One window holds the
    history lock and other windows keep their chats in memory. Report corrupt
    current history without falling back. Preserve the display name on each
    message and mark pending messages cancelled on restart. Clear unsaved
@@ -315,9 +315,9 @@ compatibility contract.
 
 ## Review guide evaluation
 
-A standalone `?` in Ask AI requests a plain-language explanation. Ask AI uses a short prompt with read-only lookups for this shortcut. A structured reply fails with a retry option and the raw reply remains in Agent console. Explicit note revisions still use the revision instructions.
+A standalone `?` in Ask AI requests a plain-language explanation. Ask AI uses a short prompt with read-only lookups for this shortcut. A structured reply fails with a retry option and the raw reply remains in AI request console. Explicit note revisions still use the revision instructions.
 
-The default [system prompt](../reviewable-ai/src/review-guide.md) is shared by direct Ask AI and the console’s **Load review prompt**. The tool is a portable response format for text providers. Only a completed direct source request can produce interactive suggestions. A single final `reviewable` fence contains one JSON object per line, with exactly `quote` and `note` fields. The worker validates the entire batch against the submitted selection. No paths, revisions, commands or edits come from the model. Invalid batches stay visible as Markdown. Raw console output is always inert.
+The default [system prompt](../reviewable-ai/src/review-guide.md) is shared by Ask AI with an API provider and the console’s **Load review prompt**. The tool is a portable response format for text providers. Only a completed API request with source can produce interactive suggestions. A single final `reviewable` fence contains one JSON object per line, with exactly `quote` and `note` fields. The worker validates the entire batch against the submitted selection. No paths, revisions, commands or edits come from the model. Invalid batches stay visible as Markdown. Raw console output is always inert.
 
 A **Revise this note** reply has a separate contract. Only the selected note’s current text is included with the code and question by default. Earlier versions stay local. The final fence must contain a single object such as `{"replace":"Removes the last item and returns it."}`. A reply cannot choose a note ID or move its location. The app records the version when preparing the request. Applying a proposal requires the same thread, revision, model availability and note version. Accepting and restoring both append to local history, so a late proposal cannot overwrite a restoration. Ordinary replies and raw sends cannot replace notes.
 

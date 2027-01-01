@@ -1,5 +1,5 @@
 use crate::{
-    Agent,
+    CliProvider,
     worker::{LAUNCH, Result},
 };
 use std::fs::{File, Metadata};
@@ -32,7 +32,7 @@ pub(crate) fn extend_fallback_dirs(dirs: &mut Vec<PathBuf>, home: Option<&Path>)
     dirs.extend(["/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
 }
 
-pub(crate) fn search_dirs(_agent: Agent, dir: PathBuf) -> impl Iterator<Item = PathBuf> {
+pub(crate) fn search_dirs(_provider: CliProvider, dir: PathBuf) -> impl Iterator<Item = PathBuf> {
     std::iter::once(dir)
 }
 
@@ -118,16 +118,16 @@ pub(crate) fn create_home(root: &Path) -> std::io::Result<tempfile::TempDir> {
     use std::os::unix::fs::PermissionsExt;
     tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
-        .prefix("reviewable-agent-")
+        .prefix("reviewable-cli-")
         .tempdir_in(root)
 }
 
 // Codex checks for bwrap on PATH even when it ships its own copy.
 // Nix links the resource to a separate bubblewrap package. Follow that link
 // only within the store, without inheriting the caller's PATH.
-fn agent_path(agent: Agent, binary: &Path, store: &Path) -> std::ffi::OsString {
+fn cli_path(provider: CliProvider, binary: &Path, store: &Path) -> std::ffi::OsString {
     const BASE: &str = "/usr/bin:/bin";
-    if agent == Agent::Codex
+    if provider == CliProvider::Codex
         && let Some(package) = binary.parent().and_then(Path::parent)
         && package.parent() == Some(store)
         && binary == package.join("bin/codex")
@@ -153,14 +153,14 @@ pub(crate) struct ProcessGroup;
 
 pub(crate) fn spawn(
     mut command: Command,
-    agent: Agent,
+    provider: CliProvider,
     binary: &Path,
     _home: &Path,
     launch: impl FnOnce(&mut Command) -> Result<Child>,
 ) -> Result<(Child, ProcessGroup)> {
     command
         .process_group(0)
-        .env("PATH", agent_path(agent, binary, Path::new("/nix/store")));
+        .env("PATH", cli_path(provider, binary, Path::new("/nix/store")));
 
     Ok((launch(&mut command)?, ProcessGroup))
 }
@@ -189,16 +189,16 @@ mod tests {
         let resources = package.join("codex-resources");
         fs::create_dir_all(&resources).unwrap();
         let binary = package.join("bin/codex");
-        let path = |agent| super::agent_path(agent, &binary, store.path());
-        assert_eq!(path(Agent::Codex), "/usr/bin:/bin");
+        let path = |provider| super::cli_path(provider, &binary, store.path());
+        assert_eq!(path(CliProvider::Codex), "/usr/bin:/bin");
         fs::write(resources.join("bwrap"), b"fixture").unwrap();
         assert_eq!(
-            std::env::split_paths(&path(Agent::Codex)).collect::<Vec<_>>(),
+            std::env::split_paths(&path(CliProvider::Codex)).collect::<Vec<_>>(),
             [resources.clone(), "/usr/bin".into(), "/bin".into()]
         );
-        assert_eq!(path(Agent::GrokBuild), "/usr/bin:/bin");
+        assert_eq!(path(CliProvider::GrokBuild), "/usr/bin:/bin");
         assert_eq!(
-            super::agent_path(Agent::Codex, &binary, Path::new("/nix/store")),
+            super::cli_path(CliProvider::Codex, &binary, Path::new("/nix/store")),
             "/usr/bin:/bin"
         );
         fs::remove_file(resources.join("bwrap")).unwrap();
@@ -207,11 +207,11 @@ mod tests {
         fs::write(tools.join("bwrap"), b"fixture").unwrap();
         symlink(tools.join("bwrap"), resources.join("bwrap")).unwrap();
         assert_eq!(
-            std::env::split_paths(&path(Agent::Codex)).next(),
+            std::env::split_paths(&path(CliProvider::Codex)).next(),
             Some(tools)
         );
         fs::remove_file(resources.join("bwrap")).unwrap();
         symlink("/bin/sh", resources.join("bwrap")).unwrap();
-        assert_eq!(path(Agent::Codex), "/usr/bin:/bin");
+        assert_eq!(path(CliProvider::Codex), "/usr/bin:/bin");
     }
 }

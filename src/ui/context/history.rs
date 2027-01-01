@@ -4,7 +4,7 @@ use super::{AtomicBool, Book, Context, NO_MODEL, Status, render, with};
 use std::sync::{Arc, atomic::Ordering};
 use std::{io, path::PathBuf, sync::mpsc, thread};
 
-const HISTORY_FILE: &str = "context-v3.json";
+const HISTORY_FILE: &str = "chat-and-notes-provider.json";
 
 /// A local conversation store with a single ordered writer.
 pub struct History {
@@ -23,10 +23,10 @@ impl Store {
 }
 // A transient CLI or failed concurrent edit may reuse a numeric ID in a
 // later window. Keep the historical label, but never route a retry by that ID.
-fn clear_unavailable(book: &mut Book, saved: &super::models::Registry) {
-    let missing = |id| id != NO_MODEL && !saved.items.iter().any(|m| m.id == id);
+fn clear_unavailable(book: &mut Book, saved: &super::models::ModelRegistry) {
+    let missing = |id| id != NO_MODEL && !saved.api_models.iter().any(|m| m.id == id);
     let clear_input = |input: &mut super::ComposerDraft| {
-        if let Some(super::ModelSelection::Api(id)) = input.model
+        if let Some(super::ModelSelection::Api { config_id: id }) = input.model
             && missing(id)
         {
             input.model = None;
@@ -129,7 +129,7 @@ impl History {
             Book::default()
         };
         let mut preferences =
-            preferences::Preferences::open(path.with_file_name("ai-models.json"))?;
+            preferences::ModelPreferencesStore::open(path.with_file_name("model-registry.json"))?;
         clear_unavailable(&mut book, preferences.saved());
         book.models.clone_from(preferences.saved());
         let save_chats = lock.is_some();
@@ -215,7 +215,10 @@ mod tests {
         let mut history = History::at(path.clone()).unwrap();
         history.install(&ctx);
         with(&ctx, |s| {
-            let model = s.book.models.connect("Codex CLI", "large");
+            let model = s
+                .book
+                .models
+                .connect(reviewable_ai::CliProvider::Codex, "large");
             s.book.models.remember(model);
             s.book.note(super::super::Location {
                 document: super::super::tests::document(),
@@ -228,7 +231,7 @@ mod tests {
         assert_eq!(
             saved["notes"][0]["input"],
             serde_json::json!({
-                "draft": "", "model": {"provider":"Codex CLI","model":"large"}
+                "draft": "", "model": {"kind":"cli","provider_id":"codex","model_id":"large"}
             })
         );
     }
@@ -240,7 +243,10 @@ mod tests {
         let mut first = History::at(path.clone()).unwrap();
         first.install(&ctx);
         with(&ctx, |s| {
-            let model = s.book.models.connect("Codex CLI", "large");
+            let model = s
+                .book
+                .models
+                .connect(reviewable_ai::CliProvider::Codex, "large");
             s.book.models.remember(model);
             s.book.submit(
                 None,
@@ -249,14 +255,17 @@ mod tests {
                     ..ComposerDraft::default()
                 },
             );
-            s.book.models.connected.clear();
+            s.book.models.connected_cli_models.clear();
         });
         first.finish(&ctx);
         let mut restored = History::at(path).unwrap();
         let book = &mut restored.book;
-        book.models.connect("Grok Build", "large");
-        let id = book.models.connect("Codex CLI", "large");
-        assert_eq!(book.models.model_id(book.model().as_ref()), id);
+        book.models
+            .connect(reviewable_ai::CliProvider::GrokBuild, "large");
+        let id = book
+            .models
+            .connect(reviewable_ai::CliProvider::Codex, "large");
+        assert_eq!(book.models.resolve_registry_id(book.model().as_ref()), id);
         assert!(
             book.models
                 .find(book.sessions.chats[0].messages[0].model)
@@ -267,8 +276,12 @@ mod tests {
     #[test]
     fn fresh_annotation_follows_unsent_pick_without_changing_the_chat() {
         let mut book = Book::default();
-        let chat = book.models.connect("Codex CLI", "large");
-        let picked = book.models.connect("Codex CLI", "small");
+        let chat = book
+            .models
+            .connect(reviewable_ai::CliProvider::Codex, "large");
+        let picked = book
+            .models
+            .connect(reviewable_ai::CliProvider::Codex, "small");
         book.submit(
             None,
             ComposerDraft {
@@ -282,7 +295,7 @@ mod tests {
             lines: None,
         });
         assert_eq!(book.notes[0].input.model, book.models.selection(picked));
-        assert_eq!(book.models.model_id(book.model().as_ref()), chat);
+        assert_eq!(book.models.resolve_registry_id(book.model().as_ref()), chat);
     }
     #[test]
     fn picking_an_api_model_without_sending_persists_independently_of_history() {
@@ -293,12 +306,12 @@ mod tests {
         let ctx = Context::default();
         window.install(&ctx);
         crate::ui::kit::install_fonts(&ctx);
-        let (mut models, id) = crate::ui::context::models::Registry::example();
-        let mut other = models.items[0].clone();
-        other.model = "other".into();
-        other.name = "Other".into();
+        let (mut models, id) = crate::ui::context::models::ModelRegistry::example();
+        let mut other = models.api_models[0].clone();
+        other.provider_model_id = "other".into();
+        other.display_name = "Other".into();
         models.insert(other, None);
-        models.items.swap(0, 1);
+        models.api_models.swap(0, 1);
         with(&ctx, |s| {
             s.book.sessions.create();
             s.book.models = models.clone();
@@ -313,7 +326,10 @@ mod tests {
         owner.finish(&ctx);
         let restored = History::at(path).unwrap();
         assert!(restored.book.sessions.chats.is_empty());
-        assert_eq!(restored.book.model(), Some(ModelSelection::Api(id)));
+        assert_eq!(
+            restored.book.model(),
+            Some(ModelSelection::Api { config_id: id })
+        );
     }
     #[test]
     fn disconnected_cli_draft_distinguishes_an_unavailable_model_from_no_choice() {
@@ -322,8 +338,8 @@ mod tests {
         with(&ctx, |s| {
             let index = s.book.sessions.create();
             s.book.sessions.chats[index].input.model = Some(ModelSelection::Cli {
-                provider: "Codex CLI".into(),
-                model: "example-large".into(),
+                provider_id: reviewable_ai::CliProvider::Codex,
+                model_id: "example-large".into(),
             });
         });
         super::super::tests::click(&ctx, "Unavailable · select model");
@@ -338,7 +354,9 @@ mod tests {
         crate::ui::kit::install_fonts(&ctx);
         with(&ctx, |s| {
             s.book.sessions.create();
-            s.book.models.connect("Codex CLI", "example-large");
+            s.book
+                .models
+                .connect(reviewable_ai::CliProvider::Codex, "example-large");
             ctx.data_mut(|data| {
                 data.insert_temp(
                     egui::Id::unique("ai-registry"),
@@ -361,26 +379,36 @@ mod tests {
 
         let mut second = History::at(path).unwrap();
         let book = &mut second.book;
-        book.models.connect("Grok Build", "example-large");
-        book.models.connect("Codex CLI", "example-small");
+        book.models
+            .connect(reviewable_ai::CliProvider::GrokBuild, "example-large");
+        book.models
+            .connect(reviewable_ai::CliProvider::Codex, "example-small");
         assert!(
             book.models
-                .find(book.models.model_id(book.model().as_ref()))
+                .find(book.models.resolve_registry_id(book.model().as_ref()))
                 .is_none()
         );
-        let correct = book.models.connect("Codex CLI", "example-large");
-        assert_eq!(book.models.model_id(book.model().as_ref()), correct);
+        let correct = book
+            .models
+            .connect(reviewable_ai::CliProvider::Codex, "example-large");
+        assert_eq!(
+            book.models.resolve_registry_id(book.model().as_ref()),
+            correct
+        );
         book.sessions.close(0);
-        assert_eq!(book.models.model_id(book.model().as_ref()), correct);
+        assert_eq!(
+            book.models.resolve_registry_id(book.model().as_ref()),
+            correct
+        );
     }
     #[test]
     fn model_preferences_survive_a_second_project_window_without_sharing_chat_writes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(HISTORY_FILE);
-        let (mut models, id) = crate::ui::context::models::Registry::example();
-        models.default = id;
+        let (mut models, id) = crate::ui::context::models::ModelRegistry::example();
+        models.default_api_model_id = id;
         std::fs::write(
-            dir.path().join("ai-models.json"),
+            dir.path().join("model-registry.json"),
             serde_json::to_vec(&models).unwrap(),
         )
         .unwrap();
@@ -391,16 +419,22 @@ mod tests {
         let other = Context::default();
         secondary.install(&other);
         with(&other, |s| {
-            assert_eq!(s.book.models.label(s.book.models.default), "Local");
-            s.book.models.items[0].name = "Shared name".into();
+            assert_eq!(
+                s.book.models.label(s.book.models.default_api_model_id),
+                "Local"
+            );
+            s.book.models.api_models[0].display_name = "Shared name".into();
             s.book.sessions.create();
         });
         secondary.finish(&other);
         primary.install(&ctx);
         with(&ctx, |s| {
             // A connection and a conflicting edit must not prevent a chat save.
-            let id = s.book.models.connect("Codex", "fast");
-            s.book.models.items[0].name = "Stale edit".into();
+            let id = s
+                .book
+                .models
+                .connect(reviewable_ai::CliProvider::Codex, "fast");
+            s.book.models.api_models[0].display_name = "Stale edit".into();
             s.book.submit(
                 None,
                 ComposerDraft {
@@ -413,7 +447,10 @@ mod tests {
         primary.finish(&ctx);
         let restored = History::at(path).unwrap();
         assert_eq!(
-            restored.book.models.label(restored.book.models.default),
+            restored
+                .book
+                .models
+                .label(restored.book.models.default_api_model_id),
             "Shared name"
         );
         assert_eq!(restored.book.sessions.chats.len(), 1);
@@ -421,8 +458,52 @@ mod tests {
         assert_eq!(m.question, "Keep my question");
         assert_eq!(m.label, "Fast");
         let mut models = restored.book.models.clone();
-        models.connect("Codex", "different");
+        models.connect(reviewable_ai::CliProvider::Codex, "different");
         assert!(models.find(m.model).is_none());
+    }
+    #[test]
+    fn missing_registry_prevents_reuse_of_api_ids_for_drafts_and_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(HISTORY_FILE);
+        let (models, id) = crate::ui::context::models::ModelRegistry::example();
+        let mut book = Book {
+            models,
+            ..Book::default()
+        };
+        book.models.remember(id);
+        book.note(super::super::Location {
+            document: super::super::tests::document(),
+            lines: None,
+        });
+        let turn = book.submit(
+            None,
+            ComposerDraft {
+                text: "Keep this local".into(),
+                model: book.models.selection(id),
+                ..ComposerDraft::default()
+            },
+        );
+        assert_eq!(book.message(turn).unwrap().model, id);
+        write(&path, &book).unwrap();
+
+        // Restore only chat history. A newly configured endpoint can reuse
+        // the same number, but the old selection and retry must stay inert.
+        let mut restored = History::at(path).unwrap();
+        let book = &mut restored.book;
+        book.models.insert(
+            reviewable_ai::provider::ApiModelConfig {
+                display_name: "Other".into(),
+                provider_model_id: "unrelated".into(),
+                api_root: "https://other.test".into(),
+                ..Default::default()
+            },
+            None,
+        );
+        assert!(book.models.find(id).is_some());
+        assert!(book.model().is_none());
+        assert!(book.notes[0].input.model.is_none());
+        let retry = book.message(turn).unwrap().model;
+        assert!(book.models.selection(retry).is_none());
     }
     #[test]
     fn restoring_a_completed_answer_preserves_literal_thinking_tags() {
@@ -434,7 +515,7 @@ mod tests {
             ComposerDraft {
                 quotes: vec![],
                 text: "why?".into(),
-                model: Some(ModelSelection::Api(1)),
+                model: Some(ModelSelection::Api { config_id: 1 }),
             },
         );
         let message = book.message(id).unwrap();
@@ -462,7 +543,7 @@ mod tests {
                 ComposerDraft {
                     quotes: vec![],
                     text: "pending".into(),
-                    model: Some(ModelSelection::Api(1)),
+                    model: Some(ModelSelection::Api { config_id: 1 }),
                 },
             );
             s.book.sessions.chats[0].input.text = "resume".into();
@@ -492,19 +573,17 @@ mod tests {
     fn startup_ignores_previous_histories_and_rejects_corrupt_current_history() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(HISTORY_FILE);
-        std::fs::write(dir.path().join("context-v1.json"), b"broken").unwrap();
-        let mut old = Book::default();
-        old.submit(
-            None,
-            ComposerDraft {
-                text: "Do not import this chat".into(),
-                model: Some(ModelSelection::Api(1)),
-                ..ComposerDraft::default()
-            },
-        );
-        write(&dir.path().join("context-v2.json"), &old).unwrap();
+        let prior_files = ["context-v3.json", "ai-models.json", "ai-selection.json"];
+        for name in prior_files {
+            std::fs::write(dir.path().join(name), b"broken").unwrap();
+        }
         let mut history = History::at(path.clone()).unwrap();
         assert!(history.book.sessions.chats.is_empty());
+        assert!(history.book.models.api_models.is_empty());
+        assert!(history.book.models.last_selected.is_none());
+        for name in prior_files {
+            assert_eq!(std::fs::read(dir.path().join(name)).unwrap(), b"broken");
+        }
         let ctx = Context::default();
         history.install(&ctx);
         history.finish(&ctx);

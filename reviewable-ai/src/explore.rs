@@ -1,6 +1,6 @@
 //! Local exploration of explicitly selected source. Nothing here opens files,
 //! invokes tools or grants permission to transmit results.
-use crate::Choice;
+use crate::CliModelChoice;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
@@ -34,7 +34,7 @@ pub enum Revision {
     Frozen(u64),
 }
 
-/// Reconstruct from active state on each operation. Do not use an agent's
+/// Reconstruct from active state on each operation. Do not use an provider's
 /// description of the repository, revision or account.
 #[derive(PartialEq, Eq)]
 pub struct Scope {
@@ -44,8 +44,8 @@ pub struct Scope {
     pub revision: Revision,
     /// Diff side.
     pub side: Side,
-    /// Confirmed agent, account and model.
-    pub choice: Choice,
+    /// Confirmed provider, account and model.
+    pub choice: CliModelChoice,
 }
 
 impl fmt::Debug for Scope {

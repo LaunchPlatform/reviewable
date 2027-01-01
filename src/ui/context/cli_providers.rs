@@ -1,11 +1,11 @@
 //! Window-local CLI connections and the models exposed in Ask AI.
 mod choices;
-use super::{Worker, models::Registry};
+use super::{Worker, models::ModelRegistry};
 use crate::ui::kit;
 use egui::Ui;
 use reviewable_ai::connection::Connection;
 use reviewable_ai::installation::{self, Checkout, Installation, SavedLogin};
-use reviewable_ai::{Agent, Billing, Capabilities};
+use reviewable_ai::{Billing, Capabilities, CliProvider};
 use std::path::{Path, PathBuf};
 
 #[derive(PartialEq, Eq)]
@@ -21,7 +21,7 @@ enum Check {
 impl Check {
     fn run(
         self,
-        agent: Agent,
+        provider: CliProvider,
         cli: Option<Installation>,
         root: &Checkout,
         cancel: &std::sync::atomic::AtomicBool,
@@ -29,7 +29,7 @@ impl Check {
         let input = cli.ok_or("Check the installation again.");
         match self {
             Self::Locate(custom) => {
-                let result = installation::discover(agent, custom, root, cancel);
+                let result = installation::discover(provider, custom, root, cancel);
                 Outcome::Located(result.candidate.map(Candidate::Real), result.preferred)
             }
             Self::Remember => Outcome::Preference(
@@ -37,7 +37,9 @@ impl Check {
                     .and_then(|cli| installation::remember(&cli, root, cancel))
                     .map(|_| true),
             ),
-            Self::Forget => Outcome::Preference(installation::forget(agent, root).map(|()| false)),
+            Self::Forget => {
+                Outcome::Preference(installation::forget(provider, root).map(|()| false))
+            }
             Self::RememberAccount => Outcome::Connected(
                 input.and_then(|cli| installation::sign_in_remembered(&cli, root, cancel)),
             ),
@@ -109,7 +111,7 @@ struct Setup {
     // Preserve open composer destinations only for this exact login.
     inactive: std::collections::HashMap<String, usize>,
     pending: Option<Check>,
-    draft: Option<Preferences>,
+    draft: Option<CliProviderPreferences>,
     checking: Option<Worker<Outcome>>,
     // A disk change may have committed before the UI receives its result.
     // Retain it when the settings tab closes and serialize further choices.
@@ -124,30 +126,29 @@ struct Setup {
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-pub(super) struct Preferences {
+pub(super) struct CliProviderPreferences {
     // Model IDs for offline editing only. Live targets require a fresh account.
-    #[serde(default)]
     pub(super) catalog: Vec<String>,
-    pub(super) selected: Vec<String>,
-    pub(super) aliases: std::collections::BTreeMap<String, String>,
+    pub(super) selected_model_ids: Vec<String>,
+    pub(super) display_names: std::collections::BTreeMap<String, String>,
     access: reviewable_ai::provider::Access,
 }
 
-impl Default for Preferences {
+impl Default for CliProviderPreferences {
     fn default() -> Self {
         Self {
             catalog: Vec::new(),
-            selected: Vec::new(),
-            aliases: std::collections::BTreeMap::new(),
+            selected_model_ids: Vec::new(),
+            display_names: std::collections::BTreeMap::new(),
             access: super::models::new_access(),
         }
     }
 }
 
-impl Preferences {
+impl CliProviderPreferences {
     fn deselect(&mut self, model: &str) {
-        self.selected.retain(|id| id != model);
-        self.aliases.remove(model);
+        self.selected_model_ids.retain(|id| id != model);
+        self.display_names.remove(model);
     }
 
     fn edit(&mut self, ui: &mut Ui, live: Option<&[String]>) {
@@ -155,8 +156,13 @@ impl Preferences {
             choices::Catalog::Saved(&self.catalog),
             choices::Catalog::Live,
         );
-        match choices::show(ui, catalog, &self.selected, &mut self.aliases) {
-            Some(choices::Action::Select(model)) => self.selected.push(model),
+        match choices::show(
+            ui,
+            catalog,
+            &self.selected_model_ids,
+            &mut self.display_names,
+        ) {
+            Some(choices::Action::Select(model)) => self.selected_model_ids.push(model),
             Some(choices::Action::Remove(model)) => {
                 // Older settings only stored the selected IDs.
                 if live.is_none() && !self.catalog.contains(&model) {
@@ -169,21 +175,21 @@ impl Preferences {
     }
 }
 
-struct Preset {
-    agent: Agent,
+struct CliProviderPreset {
+    provider: CliProvider,
     title: &'static str,
     binary: &'static str,
     guide: &'static str,
 }
-const GROK: Preset = Preset {
-    agent: Agent::GrokBuild,
+const GROK: CliProviderPreset = CliProviderPreset {
+    provider: CliProvider::GrokBuild,
     title: "Grok Build",
     binary: "grok",
     guide: "https://x.ai/cli",
 };
 
-const CODEX: Preset = Preset {
-    agent: Agent::Codex,
+const CODEX: CliProviderPreset = CliProviderPreset {
+    provider: CliProvider::Codex,
     title: "Codex CLI",
     binary: "codex",
     guide: "https://developers.openai.com/codex/cli/",
@@ -251,19 +257,24 @@ fn refresh_controls(ui: &mut Ui, setup: &Setup) -> Option<Action> {
     action
 }
 
-fn panel(ui: &mut Ui, prefs: &Preferences, preset: &Preset, setup: &mut Setup) -> Option<Action> {
+fn panel(
+    ui: &mut Ui,
+    prefs: &CliProviderPreferences,
+    preset: &CliProviderPreset,
+    setup: &mut Setup,
+) -> Option<Action> {
     let mut action = None;
     let account = setup
         .account
         .as_ref()
-        .filter(|a| a.agent == preset.agent && a.billing == Billing::Subscription);
+        .filter(|a| a.provider == preset.provider && a.billing == Billing::Subscription);
     let stage = if setup.ready() {
         2
     } else {
         usize::from(setup.candidate.is_some())
     };
     ui.horizontal_wrapped(|ui| {
-        super::models::vendors::mark(ui, preset.title);
+        super::models::provider_options::mark(ui, preset.title);
         ui.strong(preset.title);
         if let Some(used) = setup.used {
             ui.weak(format!("{used}% of quota used"));
@@ -354,7 +365,7 @@ fn panel(ui: &mut Ui, prefs: &Preferences, preset: &Preset, setup: &mut Setup) -
                     kit::Readiness::Ready,
                 ) {
                     action = Some(Action::Run(
-                        if preset.agent == Agent::Codex && setup.preferred {
+                        if preset.provider == CliProvider::Codex && setup.preferred {
                             Check::RememberAccount
                         } else {
                             Check::Account
@@ -401,10 +412,9 @@ fn panel(ui: &mut Ui, prefs: &Preferences, preset: &Preset, setup: &mut Setup) -
 impl Setup {
     fn keyring_failed(&self) -> bool {
         self.preferred
-            && self
-                .connection
-                .as_ref()
-                .is_some_and(|c| c.capabilities().agent == Agent::Codex && !c.saved_login())
+            && self.connection.as_ref().is_some_and(|c| {
+                c.capabilities().provider == CliProvider::Codex && !c.saved_login()
+            })
     }
 
     fn ready(&self) -> bool {
@@ -523,11 +533,11 @@ impl Setup {
         }
     }
 
-    fn example_check(&mut self, check: Check, preset: &Preset) {
+    fn example_check(&mut self, check: Check, preset: &CliProviderPreset) {
         let result = match check {
             Check::Account | Check::RememberAccount => {
                 self.account = Some(Capabilities {
-                    agent: preset.agent,
+                    provider: preset.provider,
                     account: "example".into(),
                     billing: Billing::Subscription,
                     models: vec!["example-fast".into(), "example-large".into()],
@@ -565,7 +575,7 @@ impl Setup {
         self.finish(result);
     }
 
-    fn show(&mut self, ui: &mut Ui, preset: &Preset, prefs: &Preferences) {
+    fn show(&mut self, ui: &mut Ui, preset: &CliProviderPreset, prefs: &CliProviderPreferences) {
         ui.push_id(preset.binary, |ui| {
             let event = panel(ui, prefs, preset, self);
             let action = if let Some(check) = self.pending.take() {
@@ -602,7 +612,7 @@ impl Setup {
                         self.candidate = None;
                         self.custom = None;
                     }
-                    let agent = preset.agent;
+                    let provider = preset.provider;
                     if self.fixture {
                         self.example_check(check, preset);
                         return;
@@ -618,8 +628,8 @@ impl Setup {
                     } else {
                         &mut self.checking
                     };
-                    *slot = Worker::start("subscription-check", ui.ctx().clone(), move |cancel| {
-                        check.run(agent, cli, &root, cancel)
+                    *slot = Worker::start("cli-provider-check", ui.ctx().clone(), move |cancel| {
+                        check.run(provider, cli, &root, cancel)
                     })
                     .ok();
                     if slot.is_none() {
@@ -648,14 +658,14 @@ impl Setup {
 }
 
 #[derive(Default)]
-pub(in crate::ui) struct Subscriptions {
+pub(in crate::ui) struct CliProviders {
     started: bool,
     codex: Setup,
     grok: Setup,
     logged_models: Option<crate::diagnostics::capture::Models>,
 }
 
-impl Subscriptions {
+impl CliProviders {
     pub(super) fn shutdown(mut self) {
         // Closing the editor can cancel discovery, but removal must
         // finish even when the user immediately quits the application.
@@ -724,12 +734,12 @@ impl Subscriptions {
         }
     }
 
-    pub(super) fn configured(&self, index: usize, prefs: &Preferences) -> bool {
+    pub(super) fn configured(&self, index: usize, prefs: &CliProviderPreferences) -> bool {
         let setup = [&self.codex, &self.grok][index];
         setup.saved_login.is_some()
             || setup.account.is_some()
             || !prefs.catalog.is_empty()
-            || !prefs.selected.is_empty()
+            || !prefs.selected_model_ids.is_empty()
     }
 
     pub(super) fn restoring(&self, index: usize) -> bool {
@@ -743,13 +753,13 @@ impl Subscriptions {
         self.grok.fixture = true;
     }
 
-    pub(super) fn poll(&mut self, registry: &mut Registry) -> bool {
+    pub(super) fn poll(&mut self, registry: &mut ModelRegistry) -> bool {
         let mut changed = false;
         let mut cached = false;
-        for (setup, prefs) in [&mut self.codex, &mut self.grok]
-            .into_iter()
-            .zip(&mut registry.cli)
-        {
+        for (setup, prefs) in [&mut self.codex, &mut self.grok].into_iter().zip([
+            &mut registry.cli_providers.codex,
+            &mut registry.cli_providers.grok,
+        ]) {
             setup.poll();
             if let Some(account) = &setup.account
                 && setup.verification == Verification::Verified
@@ -766,7 +776,7 @@ impl Subscriptions {
     }
     pub(super) fn retire(
         &mut self,
-        registry: &mut Registry,
+        registry: &mut ModelRegistry,
         active: impl Fn(usize) -> bool,
     ) -> bool {
         let mut changed = false;
@@ -782,7 +792,7 @@ impl Subscriptions {
         if crate::diagnostics::capture::enabled() {
             let current = crate::diagnostics::capture::Models {
                 signed_in: self.codex.account.is_some(),
-                saved: registry.cli[0].selected.len(),
+                saved: registry.cli_providers.codex.selected_model_ids.len(),
                 active: self.codex.registered.len(),
             };
             if self.logged_models != Some(current) {
@@ -813,7 +823,7 @@ impl Subscriptions {
             .clone()
     }
 
-    fn setup(&mut self, index: usize) -> (&mut Setup, Preset) {
+    fn setup(&mut self, index: usize) -> (&mut Setup, CliProviderPreset) {
         [(&mut self.codex, CODEX), (&mut self.grok, GROK)]
             .into_iter()
             .nth(index)
@@ -826,20 +836,20 @@ impl Subscriptions {
 
     pub(super) fn begin_setup(&mut self, index: usize) {
         // Even unused slots in older registries have serialized permissions.
-        self.setup(index).0.draft = Some(Preferences::default());
+        self.setup(index).0.draft = Some(CliProviderPreferences::default());
     }
 
     pub(super) fn remove_provider(
         &mut self,
         ctx: &egui::Context,
-        registry: &mut Registry,
+        registry: &mut ModelRegistry,
         index: usize,
     ) {
         let (setup, preset) = self.setup(index);
         setup.draft = None;
         // An empty saved_login is conclusive only after the startup lookup.
         if installation::SUPPORTED
-            && preset.agent == Agent::Codex
+            && preset.provider == CliProvider::Codex
             && !setup.fixture
             && !setup.login_checked
             && setup.account.is_none()
@@ -848,16 +858,16 @@ impl Subscriptions {
             return;
         }
         setup.sign_out(ctx);
-        registry.cli[index] = Preferences::default();
+        *registry.cli_providers.get_mut(index) = CliProviderPreferences::default();
         self.sync_models(registry);
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, prefs: &Preferences, index: usize) {
+    pub(super) fn show(&mut self, ui: &mut Ui, prefs: &CliProviderPreferences, index: usize) {
         let (setup, preset) = self.setup(index);
         setup.show(ui, &preset, prefs);
     }
 
-    pub(super) fn edit_saved(&mut self, ui: &mut Ui, prefs: &Preferences, index: usize) {
+    pub(super) fn edit_saved(&mut self, ui: &mut Ui, prefs: &CliProviderPreferences, index: usize) {
         let draft = self
             .setup(index)
             .0
@@ -867,25 +877,25 @@ impl Subscriptions {
         super::models::permissions(ui, &mut draft.access);
     }
 
-    pub(super) fn save(&mut self, registry: &mut Registry, index: usize) {
+    pub(super) fn save(&mut self, registry: &mut ModelRegistry, index: usize) {
         let setup = self.setup(index).0;
         if let Some(mut draft) = setup.draft.take() {
             // A refresh or reconnect may have replaced the catalog during editing.
             if let Some(account) = &setup.account {
                 draft.catalog.clone_from(&account.models);
             }
-            registry.cli[index] = draft;
+            *registry.cli_providers.get_mut(index) = draft;
             self.sync_models(registry);
         }
     }
 
-    fn sync_models(&mut self, registry: &mut Registry) -> bool {
+    fn sync_models(&mut self, registry: &mut ModelRegistry) -> bool {
         let mut dirty = false;
         for (index, (setup, preset)) in [(&mut self.codex, CODEX), (&mut self.grok, GROK)]
             .into_iter()
             .enumerate()
         {
-            let prefs = &registry.cli[index];
+            let prefs = registry.cli_providers.get(index);
             let available = |model: &String| {
                 setup
                     .account
@@ -893,47 +903,49 @@ impl Subscriptions {
                     .is_some_and(|a| a.models.contains(model))
             };
             let models = prefs
-                .selected
+                .selected_model_ids
                 .iter()
                 .filter(|model| available(model))
                 .cloned()
                 .collect::<Vec<_>>();
             setup.registered.retain(|id| {
-                if let Some(target) = registry.find(*id) {
-                    if models.contains(&target.model) {
+                if let Some(target) = registry.connected_cli_models.iter().find(|m| m.id == *id) {
+                    if models.contains(&target.provider_model_id) {
                         return true;
                     }
                     if setup.account.is_some() {
-                        setup.inactive.insert(target.model.clone(), *id);
+                        setup.inactive.insert(target.provider_model_id.clone(), *id);
                     }
                 }
-                registry.connected.retain(|t| t.id != *id);
+                registry.connected_cli_models.retain(|t| t.id != *id);
                 registry.efforts.remove(id);
                 dirty = true;
                 false
             });
             for model in &models {
-                if setup
-                    .registered
-                    .iter()
-                    .any(|id| registry.find(*id).is_some_and(|t| t.model == *model))
-                {
+                if setup.registered.iter().any(|id| {
+                    registry
+                        .connected_cli_models
+                        .iter()
+                        .find(|m| m.id == *id)
+                        .is_some_and(|t| t.provider_model_id == *model)
+                }) {
                     continue;
                 }
                 let id = if let Some(id) = setup.inactive.remove(model) {
-                    registry.register(id, preset.title, model);
+                    registry.register(id, preset.provider, model);
                     id
                 } else {
-                    registry.connect(preset.title, model)
+                    registry.connect(preset.provider, model)
                 };
                 setup.registered.push(id);
                 dirty = true;
             }
-            for target in &mut registry.connected {
+            for target in &mut registry.connected_cli_models {
                 if !setup.registered.contains(&target.id) {
                     continue;
                 }
-                let options = if setup.fixture && preset.agent == Agent::Codex {
+                let options = if setup.fixture && preset.provider == CliProvider::Codex {
                     Some(&reviewable_ai::connection::ReasoningEfforts {
                         levels: vec!["low".into(), "medium".into(), "high".into()],
                         default: Some("medium".into()),
@@ -942,7 +954,7 @@ impl Subscriptions {
                     setup
                         .connection
                         .as_ref()
-                        .and_then(|c| c.reasoning_efforts(&target.model))
+                        .and_then(|c| c.reasoning_efforts(&target.provider_model_id))
                 };
                 if let Some(options) = options {
                     if registry.efforts.get(&target.id) != Some(options) {
@@ -952,15 +964,15 @@ impl Subscriptions {
                 } else {
                     dirty |= registry.efforts.remove(&target.id).is_some();
                 }
-                let prefs = &registry.cli[index];
+                let prefs = registry.cli_providers.get(index);
                 let name = prefs
-                    .aliases
-                    .get(&target.model)
+                    .display_names
+                    .get(&target.provider_model_id)
                     .map(|s| s.trim())
                     .filter(|s| !s.is_empty())
-                    .map_or_else(|| short_name(&target.model), str::to_owned);
-                if target.access != prefs.access || target.name != name {
-                    target.name = name;
+                    .map_or_else(|| short_name(&target.provider_model_id), str::to_owned);
+                if target.access != prefs.access || target.display_name != name {
+                    target.display_name = name;
                     target.access = prefs.access;
                     dirty = true;
                 }
@@ -984,7 +996,7 @@ mod tests {
     #[test]
     fn startup_without_checkout_restores_once_across_repository_changes() {
         let ctx = egui::Context::default();
-        let mut settings = Subscriptions::default();
+        let mut settings = CliProviders::default();
         let (tx, rx) = std::sync::mpsc::channel();
         settings.startup(&ctx, None, move |_| {
             tx.send(()).unwrap();
@@ -999,20 +1011,24 @@ mod tests {
             settings.startup(&ctx, root, |_| None);
         }
         assert!(tx.send(Outcome::Restored(None)).is_ok());
-        settings.poll(&mut Registry::default());
+        settings.poll(&mut ModelRegistry::default());
         settings.startup(&ctx, Some(Path::new("/third")), |_| None);
         assert!(!settings.restoring(0));
     }
 
     #[test]
     fn composer_uses_provider_effort_until_overridden() {
-        let mut registry = Registry::default();
-        let mut settings = Subscriptions::default();
+        let mut registry = ModelRegistry::default();
+        let mut settings = CliProviders::default();
         settings.codex.fixture = true;
         settings.codex.example_check(Check::Account, &CODEX);
-        registry.cli[0].selected.push("example-large".into());
+        registry
+            .cli_providers
+            .codex
+            .selected_model_ids
+            .push("example-large".into());
         settings.sync_models(&mut registry);
-        let id = registry.connected[0].id;
+        let id = registry.connected_cli_models[0].id;
         let ctx = egui::Context::default();
         let selected = || super::super::surface::effort(&ctx, id, &registry);
         assert_eq!(selected().as_deref(), Some("medium"));
@@ -1025,23 +1041,27 @@ mod tests {
 
     #[test]
     fn restoration_survives_closed_settings_and_keeps_signed_out_models_offline() {
-        let mut settings = Subscriptions::default();
+        let mut settings = CliProviders::default();
         let (tx, rx) = std::sync::mpsc::channel();
         settings.codex.restoring = Some(Worker::fixture(std::sync::Arc::default(), rx));
-        let mut registry = Registry::default();
-        registry.cli[0].selected.push("example".into());
+        let mut registry = ModelRegistry::default();
+        registry
+            .cli_providers
+            .codex
+            .selected_model_ids
+            .push("example".into());
         settings.leave();
         assert!(tx.send(Outcome::Restored(None)).is_ok());
         settings.poll(&mut registry);
         assert!(!settings.restoring(0));
-        assert!(registry.connected.is_empty());
-        assert_eq!(registry.cli[0].selected, ["example"]);
-        assert!(settings.configured(0, &registry.cli[0]));
+        assert!(registry.connected_cli_models.is_empty());
+        assert_eq!(registry.cli_providers.codex.selected_model_ids, ["example"]);
+        assert!(settings.configured(0, &registry.cli_providers.codex));
     }
 
     #[test]
     fn leaving_the_editor_keeps_refresh_but_disconnect_cancels_it() {
-        let mut settings = Subscriptions::default();
+        let mut settings = CliProviders::default();
         settings.codex.example_check(Check::Account, &CODEX);
         let (send, receive) = std::sync::mpsc::channel();
         settings.codex.checking = Some(Worker::fixture(std::sync::Arc::default(), receive));
@@ -1053,7 +1073,7 @@ mod tests {
             send.send(Outcome::Connected(Err("Busy"))).is_ok(),
             "refresh result lost"
         );
-        let mut registry = Registry::default();
+        let mut registry = ModelRegistry::default();
         settings.poll(&mut registry);
         assert_eq!(settings.codex.status, "Busy");
         let (late, receive) = std::sync::mpsc::channel();
@@ -1064,18 +1084,24 @@ mod tests {
 
     #[test]
     fn login_caches_unselected_models_without_saving_account_or_connection() {
-        let mut settings = Subscriptions::default();
-        let mut registry = Registry::default();
+        let mut settings = CliProviders::default();
+        let mut registry = ModelRegistry::default();
         settings.codex.example_check(Check::Account, &CODEX);
         settings.codex.account.as_mut().unwrap().account = "private-account".into();
         settings.codex.verification = Verification::Verified;
         assert!(settings.poll(&mut registry));
         let json = serde_json::to_string(&registry).unwrap();
         assert!(!json.contains("private-account"));
-        let restored: Registry = serde_json::from_str(&json).unwrap();
-        assert_eq!(restored.cli[0].catalog, ["example-fast", "example-large"]);
-        assert!(restored.connected.is_empty());
-        assert_eq!(restored.cli[0].selected, Vec::<String>::new());
+        let restored: ModelRegistry = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            restored.cli_providers.codex.catalog,
+            ["example-fast", "example-large"]
+        );
+        assert!(restored.connected_cli_models.is_empty());
+        assert_eq!(
+            restored.cli_providers.codex.selected_model_ids,
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -1084,7 +1110,8 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         with(&ctx, |s| {
-            s.book.models.cli[0].selected = vec!["gpt-6.3-astra".into(), "gpt-6.2-sol".into()];
+            s.book.models.cli_providers.codex.selected_model_ids =
+                vec!["gpt-6.3-astra".into(), "gpt-6.2-sol".into()];
         });
         let mut output = ctx.run_ui(egui::RawInput::default(), models::page);
         output.textures_delta.clear();
@@ -1104,8 +1131,8 @@ mod tests {
         assert_eq!(labels.iter().filter(|t| t.ends_with("Edit")).count(), 1);
     }
 
-    fn setup_remove(settings: &mut Subscriptions, registry: &mut Registry, model: &str) {
-        let mut draft = registry.cli[0].clone();
+    fn setup_remove(settings: &mut CliProviders, registry: &mut ModelRegistry, model: &str) {
+        let mut draft = registry.cli_providers.codex.clone();
         draft.deselect(model);
         settings.codex.draft = Some(draft);
         settings.save(registry, 0);
@@ -1113,22 +1140,31 @@ mod tests {
 
     #[test]
     fn removing_and_readding_astra_preserves_the_catalog_and_current_chat() {
-        let mut registry = Registry::default();
-        let mut settings = Subscriptions::default();
+        let mut registry = ModelRegistry::default();
+        let mut settings = CliProviders::default();
         let model = "gpt-6.3-astra";
         let setup = &mut settings.codex;
         setup.fixture = true;
         setup.example_check(Check::Account, &CODEX);
         setup.account.as_mut().unwrap().models = vec![model.into(), "gpt-6.2-sol".into()];
-        registry.cli[0].selected.push(model.into());
-        registry.cli[0]
-            .aliases
+        registry
+            .cli_providers
+            .codex
+            .selected_model_ids
+            .push(model.into());
+        registry
+            .cli_providers
+            .codex
+            .display_names
             .insert(model.into(), "Old name".into());
         assert!(settings.sync_models(&mut registry));
-        let chat = registry.connected[0].id;
+        let chat = registry.connected_cli_models[0].id;
         setup_remove(&mut settings, &mut registry, model);
         assert!(registry.find(chat).is_none());
-        assert_eq!(registry.cli[0].selected, Vec::<String>::new());
+        assert_eq!(
+            registry.cli_providers.codex.selected_model_ids,
+            Vec::<String>::new()
+        );
         assert!(
             settings.signed_in(0),
             "removing the last model discarded the signed-in catalog"
@@ -1138,16 +1174,19 @@ mod tests {
             setup.account.as_ref().unwrap().models,
             [model, "gpt-6.2-sol"]
         );
-        let mut draft = registry.cli[0].clone();
-        draft.selected.push(model.into());
+        let mut draft = registry.cli_providers.codex.clone();
+        draft.selected_model_ids.push(model.into());
         setup.draft = Some(draft);
         settings.save(&mut registry, 0);
         assert_eq!(registry.label(chat), "GPT-6.3 Astra");
         assert!(registry.efforts.contains_key(&chat));
-        assert_eq!(registry.connected.len(), 1);
+        assert_eq!(registry.connected_cli_models.len(), 1);
         settings.remove_provider(&egui::Context::default(), &mut registry, 0);
         assert!(registry.find(chat).is_none());
-        assert!(registry.cli[0].selected.is_empty() && registry.cli[0].catalog.is_empty());
+        assert!(
+            registry.cli_providers.codex.selected_model_ids.is_empty()
+                && registry.cli_providers.codex.catalog.is_empty()
+        );
         assert!(!settings.signed_in(0));
         settings.codex.example_check(Check::Account, &CODEX);
         settings
@@ -1157,7 +1196,11 @@ mod tests {
             .unwrap()
             .models
             .push(model.into());
-        registry.cli[0].selected.push(model.into());
+        registry
+            .cli_providers
+            .codex
+            .selected_model_ids
+            .push(model.into());
         settings.sync_models(&mut registry);
         assert!(
             registry.find(chat).is_none(),
@@ -1184,7 +1227,7 @@ mod tests {
                 .join(" ")
         };
         with(&ctx, |s| {
-            s.book.models.cli[0].selected = vec!["gone".into()];
+            s.book.models.cli_providers.codex.selected_model_ids = vec!["gone".into()];
         });
         let offline = labels();
         assert!(offline.contains("Sign in to use"));
@@ -1193,11 +1236,13 @@ mod tests {
             "CLI sign-in storage is independent of model settings"
         );
         with(&ctx, |s| {
-            let setup = &mut s.settings.subscriptions.codex;
+            let setup = &mut s.settings.cli_providers.codex;
             setup.example_check(Check::Account, &CODEX);
         });
         let connected = labels();
-        with(&ctx, |s| s.book.models.cli[0].selected.clear());
+        with(&ctx, |s| {
+            s.book.models.cli_providers.codex.selected_model_ids.clear()
+        });
         let empty = labels();
         assert!(
             connected.contains("Unavailable for this account")
@@ -1214,79 +1259,97 @@ mod tests {
 
     #[test]
     fn removing_a_saved_model_updates_the_picker_and_preserves_other_models() {
-        let mut r = Registry::default();
-        let mut settings = Subscriptions::default();
+        let mut r = ModelRegistry::default();
+        let mut settings = CliProviders::default();
         let setup = &mut settings.codex;
         setup.fixture = true;
         setup.example_check(Check::Account, &CODEX);
-        r.cli[0].selected = vec!["example-fast".into(), "example-large".into()];
-        r.cli[0]
-            .aliases
+        r.cli_providers.codex.selected_model_ids =
+            vec!["example-fast".into(), "example-large".into()];
+        r.cli_providers
+            .codex
+            .display_names
             .insert("example-fast".into(), "Fast".into());
         settings.sync_models(&mut r);
-        let sibling = r.connected[1].id;
+        let sibling = r.connected_cli_models[1].id;
         setup_remove(&mut settings, &mut r, "example-fast");
-        assert_eq!(r.connected.len(), 1);
-        assert_eq!(r.connected[0].id, sibling);
-        assert!(r.cli[0].aliases.is_empty());
-        assert_eq!(r.cli[0].selected, ["example-large"]);
+        assert_eq!(r.connected_cli_models.len(), 1);
+        assert_eq!(r.connected_cli_models[0].id, sibling);
+        assert!(r.cli_providers.codex.display_names.is_empty());
+        assert_eq!(r.cli_providers.codex.selected_model_ids, ["example-large"]);
         settings.codex.disconnect("");
         settings.sync_models(&mut r);
         setup_remove(&mut settings, &mut r, "example-large");
         settings.codex.example_check(Check::Account, &CODEX);
         settings.sync_models(&mut r);
-        assert!(r.connected.is_empty());
+        assert!(r.connected_cli_models.is_empty());
     }
 
     #[test]
     fn restoring_cli_preferences_requires_sign_in_and_filters_unavailable_models() {
-        let mut prefs = Preferences {
-            selected: vec!["example-fast".into(), "gone".into()],
+        let mut prefs = CliProviderPreferences {
+            selected_model_ids: vec!["example-fast".into(), "gone".into()],
             ..Default::default()
         };
-        prefs.aliases.insert("example-fast".into(), "Fast".into());
+        prefs
+            .display_names
+            .insert("example-fast".into(), "Fast".into());
         prefs.access.web = reviewable_ai::provider::Permission::Off;
-        let mut registry = Registry::default();
-        registry.cli[0] = prefs;
+        let mut registry = ModelRegistry::default();
+        registry.cli_providers.codex = prefs;
         let json = serde_json::to_string(&registry).unwrap();
-        let mut registry: Registry = serde_json::from_str(&json).unwrap();
-        let mut settings = Subscriptions::default();
+        let mut registry: ModelRegistry = serde_json::from_str(&json).unwrap();
+        let mut settings = CliProviders::default();
         assert!(!settings.sync_models(&mut registry));
         settings.codex.example_check(Check::Account, &CODEX);
         assert!(settings.sync_models(&mut registry));
-        assert_eq!(registry.connected.len(), 1);
-        assert_eq!(registry.connected[0].name, "Fast");
+        assert_eq!(registry.connected_cli_models.len(), 1);
+        assert_eq!(registry.connected_cli_models[0].display_name, "Fast");
         assert_eq!(
             serde_json::to_string(&registry).unwrap(),
             json,
             "connection changed saved settings"
         );
         assert_eq!(
-            registry.connected[0].access.web,
+            registry.connected_cli_models[0].access.web,
             reviewable_ai::provider::Permission::Off
         );
     }
     #[cfg(any(unix, windows))]
     #[test]
     fn removal_before_login_lookup_keeps_codex_visible_but_can_remove_grok() {
-        let mut registry = Registry::default();
-        let mut settings = Subscriptions::default();
-        registry.cli[0].selected.push("codex-model".into());
-        registry.cli[1].selected.push("grok-model".into());
+        let mut registry = ModelRegistry::default();
+        let mut settings = CliProviders::default();
+        registry
+            .cli_providers
+            .codex
+            .selected_model_ids
+            .push("codex-model".into());
+        registry
+            .cli_providers
+            .grok
+            .selected_model_ids
+            .push("grok-model".into());
         let ctx = egui::Context::default();
         settings.remove_provider(&ctx, &mut registry, 0);
-        assert_eq!(registry.cli[0].selected, ["codex-model"]);
+        assert_eq!(
+            registry.cli_providers.codex.selected_model_ids,
+            ["codex-model"]
+        );
         assert!(
             settings
                 .status(0)
                 .is_some_and(|s| s.contains("saved Codex sign-in"))
         );
         settings.remove_provider(&ctx, &mut registry, 1);
-        assert!(!settings.configured(1, &registry.cli[1]));
+        assert!(!settings.configured(1, &registry.cli_providers.grok));
 
         settings.startup(&ctx, None, |_| None);
         settings.remove_provider(&ctx, &mut registry, 0);
-        assert_eq!(registry.cli[0].selected, ["codex-model"]);
+        assert_eq!(
+            registry.cli_providers.codex.selected_model_ids,
+            ["codex-model"]
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while settings.restoring(0) {
             assert!(std::time::Instant::now() < deadline);
@@ -1294,63 +1357,92 @@ mod tests {
             std::thread::yield_now();
         }
         settings.remove_provider(&ctx, &mut registry, 0);
-        assert!(!settings.configured(0, &registry.cli[0]));
+        assert!(!settings.configured(0, &registry.cli_providers.codex));
     }
 
     #[test]
     fn connection_loss_preserves_pending_changes_until_update() {
         use reviewable_ai::provider::Permission;
-        let mut registry = Registry::default();
-        registry.cli[0].selected.push("example-fast".into());
-        let mut settings = Subscriptions::default();
+        let mut registry = ModelRegistry::default();
+        registry
+            .cli_providers
+            .codex
+            .selected_model_ids
+            .push("example-fast".into());
+        let mut settings = CliProviders::default();
         settings.codex.example_check(Check::Account, &CODEX);
         settings.sync_models(&mut registry);
-        let mut draft = registry.cli[0].clone();
-        draft.selected = vec!["example-large".into()];
-        draft.aliases.insert("example-large".into(), "Large".into());
+        let mut draft = registry.cli_providers.codex.clone();
+        draft.selected_model_ids = vec!["example-large".into()];
+        draft
+            .display_names
+            .insert("example-large".into(), "Large".into());
         draft.access.web = Permission::Off;
         settings.codex.draft = Some(draft);
 
         settings.codex.disconnect("CLI session ended.");
         settings.sync_models(&mut registry);
-        assert!(registry.connected.is_empty());
+        assert!(registry.connected_cli_models.is_empty());
         settings.codex.example_check(Check::Account, &CODEX);
         settings.sync_models(&mut registry);
-        assert_eq!(registry.connected[0].model, "example-fast");
-        assert_eq!(registry.connected[0].access.web, Permission::Allow);
+        assert_eq!(
+            registry.connected_cli_models[0].provider_model_id,
+            "example-fast"
+        );
+        assert_eq!(
+            registry.connected_cli_models[0].access.web,
+            Permission::Allow
+        );
         settings.save(&mut registry, 0);
-        assert_eq!(registry.connected[0].model, "example-large");
-        assert_eq!(registry.connected[0].name, "Large");
-        assert_eq!(registry.connected[0].access.web, Permission::Off);
+        assert_eq!(
+            registry.connected_cli_models[0].provider_model_id,
+            "example-large"
+        );
+        assert_eq!(registry.connected_cli_models[0].display_name, "Large");
+        assert_eq!(registry.connected_cli_models[0].access.web, Permission::Off);
     }
 
     #[test]
     fn refreshing_does_not_publish_or_discard_pending_edits() {
-        let mut registry = Registry::default();
-        registry.cli[0].selected.push("example-fast".into());
-        let mut settings = Subscriptions::default();
+        let mut registry = ModelRegistry::default();
+        registry
+            .cli_providers
+            .codex
+            .selected_model_ids
+            .push("example-fast".into());
+        let mut settings = CliProviders::default();
         settings.codex.example_check(Check::Account, &CODEX);
-        let mut draft = registry.cli[0].clone();
-        draft.selected.clear();
-        draft.selected.push("example-large".into());
+        let mut draft = registry.cli_providers.codex.clone();
+        draft.selected_model_ids.clear();
+        draft.selected_model_ids.push("example-large".into());
         settings.codex.draft = Some(draft);
         settings.codex.verification = Verification::Verified;
         settings.poll(&mut registry);
-        assert_eq!(registry.connected[0].model, "example-fast");
+        assert_eq!(
+            registry.connected_cli_models[0].provider_model_id,
+            "example-fast"
+        );
         settings.save(&mut registry, 0);
-        assert_eq!(registry.connected[0].model, "example-large");
-        assert_eq!(registry.cli[0].catalog.len(), 2);
+        assert_eq!(
+            registry.connected_cli_models[0].provider_model_id,
+            "example-large"
+        );
+        assert_eq!(registry.cli_providers.codex.catalog.len(), 2);
     }
 
     #[test]
     fn reduced_catalog_preserves_unavailable_choices() {
-        let mut registry = Registry::default();
-        registry.cli[0].selected.push("gone".into());
-        let mut settings = Subscriptions::default();
+        let mut registry = ModelRegistry::default();
+        registry
+            .cli_providers
+            .codex
+            .selected_model_ids
+            .push("gone".into());
+        let mut settings = CliProviders::default();
         settings.codex.example_check(Check::Account, &CODEX);
-        settings.codex.draft = Some(registry.cli[0].clone());
+        settings.codex.draft = Some(registry.cli_providers.codex.clone());
         settings.save(&mut registry, 0);
-        assert!(registry.connected.is_empty());
+        assert!(registry.connected_cli_models.is_empty());
         settings
             .codex
             .account
@@ -1359,13 +1451,13 @@ mod tests {
             .models
             .push("gone".into());
         settings.sync_models(&mut registry);
-        assert_eq!(registry.connected[0].model, "gone");
+        assert_eq!(registry.connected_cli_models[0].provider_model_id, "gone");
     }
 
     #[test]
     fn cli_names_are_short_and_never_change_wire_ids() {
-        let mut registry = Registry::default();
-        let mut settings = Subscriptions::default();
+        let mut registry = ModelRegistry::default();
+        let mut settings = CliProviders::default();
         settings.codex.example_check(Check::Account, &CODEX);
         settings
             .codex
@@ -1374,36 +1466,53 @@ mod tests {
             .unwrap()
             .models
             .push("gpt-6.3-astra".into());
-        registry.cli[0].selected.push("gpt-6.3-astra".into());
+        registry
+            .cli_providers
+            .codex
+            .selected_model_ids
+            .push("gpt-6.3-astra".into());
         settings.sync_models(&mut registry);
         let id = settings.codex.registered[0];
         assert_eq!(registry.label(id), "GPT-6.3 Astra");
-        registry.cli[0]
-            .aliases
+        registry
+            .cli_providers
+            .codex
+            .display_names
             .insert("gpt-6.3-astra".into(), "  Review  ".into());
         assert!(settings.sync_models(&mut registry));
         assert_eq!(registry.label(id), "Review");
-        assert_eq!(registry.find(id).unwrap().model, "gpt-6.3-astra");
+        assert_eq!(
+            registry.find(id).unwrap().provider_model_id(),
+            "gpt-6.3-astra"
+        );
     }
     #[test]
     fn hiding_one_model_preserves_siblings_until_disconnect() {
-        let mut registry = Registry::default();
-        let mut settings = Subscriptions::default();
+        let mut registry = ModelRegistry::default();
+        let mut settings = CliProviders::default();
         settings.codex.example_check(Check::Account, &CODEX);
         settings.codex.account.as_mut().unwrap().models = vec!["first".into(), "second".into()];
-        registry.cli[0].selected.push("first".into());
+        registry
+            .cli_providers
+            .codex
+            .selected_model_ids
+            .push("first".into());
         assert!(settings.sync_models(&mut registry));
         let first = settings.codex.registered[0];
         settings.leave();
-        assert!(registry.agent(first));
+        assert!(registry.is_cli_model(first));
         assert!(!settings.sync_models(&mut registry));
         let saved = serde_json::to_string(&registry).expect("serialize");
         assert!(!saved.contains("connected") && !saved.contains("private"));
-        registry.cli[0].selected.push("second".into());
+        registry
+            .cli_providers
+            .codex
+            .selected_model_ids
+            .push("second".into());
         assert!(settings.sync_models(&mut registry));
         assert!(registry.find(first).is_some());
         let second = settings.codex.registered[1];
-        registry.cli[0].selected.remove(0);
+        registry.cli_providers.codex.selected_model_ids.remove(0);
         assert!(settings.sync_models(&mut registry));
         assert!(registry.find(first).is_none());
         assert_eq!(settings.codex.registered, [second]);
@@ -1415,7 +1524,7 @@ mod tests {
 
     #[test]
     fn leaving_settings_does_not_drop_pending_forget() {
-        let mut settings = Subscriptions::default();
+        let mut settings = CliProviders::default();
         settings.codex.finish(Outcome::Located(
             Ok(Candidate::Example {
                 path: "/home/demo/tools/codex".into(),
@@ -1429,7 +1538,7 @@ mod tests {
         settings.leave();
         assert!(settings.codex.busy());
         assert!(send.send(Outcome::Preference(Ok(false))).is_ok());
-        settings.poll(&mut Registry::default());
+        settings.poll(&mut ModelRegistry::default());
         assert!(
             !settings.codex.preferred
                 && settings.codex.verification == Verification::Pending

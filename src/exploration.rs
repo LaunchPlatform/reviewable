@@ -1,4 +1,4 @@
-//! Worker-side source acquisition and citation targets for subscription agents.
+//! Worker-side source acquisition and citation targets for CLI providers.
 //! No network calls, subprocesses or automatic disclosure of local search results.
 use reviewable_ai::explore::{MAX_SOURCE, Revision, Scope, Snapshot};
 use reviewable_model::{Address, Focus};
@@ -171,13 +171,13 @@ mod tests {
     use super::{capture, citation_address};
     use crate::test_support::{TempDir, git};
     use reviewable_ai::explore::{Match, Revision, Scope, Side};
-    use reviewable_ai::{Agent, Choice};
+    use reviewable_ai::{CliModelChoice, CliProvider};
     use std::sync::atomic::AtomicBool;
 
     #[test]
     fn historical_caller_remains_pinned_after_deletion_and_checkout_changes() {
         let dir = TempDir::with_files(
-            "agent-snapshot",
+            "provider-snapshot",
             &[
                 ("src/old name.rs", "fn caller() {\n    check();\n}\n"),
                 ("src/ignored.rs", "private"),
@@ -202,8 +202,8 @@ mod tests {
             root: dir.to_path_buf(),
             revision: Revision::Commit(oid.clone()),
             side: Side::Before,
-            choice: Choice {
-                agent: Agent::Codex,
+            choice: CliModelChoice {
+                provider: CliProvider::Codex,
                 account: "tester".into(),
                 model: "example".into(),
             },

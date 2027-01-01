@@ -25,8 +25,8 @@ pub(super) fn document() -> Document {
 fn cli_question() -> ComposerDraft {
     ComposerDraft {
         model: Some(ModelSelection::Cli {
-            provider: "Codex".into(),
-            model: "fixture".into(),
+            provider_id: reviewable_ai::CliProvider::Codex,
+            model_id: "fixture".into(),
         }),
         text: "why?".into(),
         ..ComposerDraft::default()
@@ -35,7 +35,7 @@ fn cli_question() -> ComposerDraft {
 fn question(model: usize) -> ComposerDraft {
     ComposerDraft {
         quotes: vec![],
-        model: Some(ModelSelection::Api(model)),
+        model: Some(ModelSelection::Api { config_id: model }),
         text: "why?".into(),
     }
 }
@@ -61,7 +61,10 @@ fn delayed_reply_keeps_its_source_and_chat_when_the_user_switches() {
     assert_eq!(s.book.sessions.active, Some(other));
     let chats = &s.book.sessions.chats;
     assert_eq!(chats.len(), 2);
-    assert_eq!(chats[0].input.model, Some(ModelSelection::Api(2)));
+    assert_eq!(
+        chats[0].input.model,
+        Some(ModelSelection::Api { config_id: 2 })
+    );
     assert_eq!(chats[0].messages[0].answer, "answer");
     assert_eq!(chats[0].messages[0].thread, Some(thread));
     assert_eq!(chats[1].messages[0].status, Status::Pending);
@@ -227,7 +230,10 @@ fn reopening_a_closed_chat_preserves_models_drafts_and_thread_identity() {
     let original = &restored.sessions.chats[0];
     assert!(original.open);
     assert_eq!(original.input.text, "unfinished");
-    assert_eq!(original.input.model, Some(ModelSelection::Api(1)));
+    assert_eq!(
+        original.input.model,
+        Some(ModelSelection::Api { config_id: 1 })
+    );
     assert_eq!(original.messages.len(), 1);
     assert_eq!(original.messages[0].thread, Some(restored.notes[0].key));
     assert_eq!(restored.notes[0].location.source_label(None), "cache.rs:3");
@@ -251,7 +257,7 @@ fn closing_an_unsent_file_question_hides_it_until_the_toolbar_reopens_it() {
     assert_eq!(state.book.notes[0].input.text, "why?");
     assert_eq!(
         state.book.notes[0].input.model,
-        Some(ModelSelection::Api(2))
+        Some(ModelSelection::Api { config_id: 2 })
     );
 }
 #[test]
@@ -377,12 +383,12 @@ fn disabled_models_only_force_a_temporary_comment_fallback() {
     use crate::ui::review::initial_mode;
     let ctx = egui::Context::default();
     super::with(&ctx, |s| {
-        let (mut models, _) = super::models::Registry::example();
-        models.items[0].disabled = true;
+        let (mut models, _) = super::models::ModelRegistry::example();
+        models.api_models[0].disabled = true;
         s.book.models = models;
     });
     assert_eq!(initial_mode(&ctx), ComposerMode::Review);
-    super::with(&ctx, |s| s.book.models.items[0].disabled = false);
+    super::with(&ctx, |s| s.book.models.api_models[0].disabled = false);
     assert_eq!(initial_mode(&ctx), ComposerMode::Ask);
 }
 
@@ -395,9 +401,9 @@ fn annotation_enter_sends_the_shared_multiline_draft_on_original_lines() {
     crate::ui::kit::install_fonts(&ctx);
     super::with(&ctx, |s| {
         s.document = Some(document());
-        let (models, id) = super::models::Registry::example();
+        let (models, id) = super::models::ModelRegistry::example();
         s.book.models = models;
-        s.book.models.default = id;
+        s.book.models.default_api_model_id = id;
     });
     let selection = || {
         let mut draft = ReviewDraft::from_lines("cache.rs", 164, 175, 0, LineOrigin::Base);
@@ -770,21 +776,21 @@ fn tab_reaches_reply_after_the_annotation_header_controls() {
 fn retry_preserves_the_chat_draft_and_original_model() {
     let mut state = State::default();
     state.book.models.insert(
-        super::models::Target {
-            name: "Local".into(),
-            model: "fixture".into(),
-            root: "http://127.0.0.1:1/v1".into(),
-            ..super::models::Target::default()
+        super::models::ApiModelConfig {
+            display_name: "Local".into(),
+            provider_model_id: "fixture".into(),
+            api_root: "http://127.0.0.1:1/v1".into(),
+            ..super::models::ApiModelConfig::default()
         },
         None,
     );
-    let model = state.book.models.items[0].id;
+    let model = state.book.models.api_models[0].id;
     let first = state.book.submit(None, question(model));
     state.cancel(first);
     state.book.sessions.chats[0].input = ComposerDraft {
         quotes: vec![],
         text: "unfinished".into(),
-        model: Some(ModelSelection::Api(2)),
+        model: Some(ModelSelection::Api { config_id: 2 }),
     };
     state.book.sessions.create();
     let ctx = egui::Context::default();
@@ -799,7 +805,7 @@ fn retry_preserves_the_chat_draft_and_original_model() {
     assert_eq!(state.book.sessions.active, Some(0));
     let chat = &state.book.sessions.chats[0];
     assert_eq!(chat.input.text, "unfinished");
-    assert_eq!(chat.input.model, Some(ModelSelection::Api(2)));
+    assert_eq!(chat.input.model, Some(ModelSelection::Api { config_id: 2 }));
     assert_eq!(chat.messages[0].status, Status::Cancelled);
     assert_ne!(chat.messages[1].id, first);
     assert_eq!(chat.messages[1].model, model);
@@ -818,7 +824,7 @@ fn retry_preserves_the_chat_draft_and_original_model() {
 fn configured_question_actions_show_send_without_preview() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
-    let (registry, mut model) = super::models::Registry::example();
+    let (registry, mut model) = super::models::ModelRegistry::example();
     for width in [200., 400.] {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(width);
@@ -855,21 +861,21 @@ fn configured_model_sends_on_first_submit_without_a_second_click() {
     let root = format!("http://{}/v1", listener.local_addr().unwrap());
     let ctx = egui::Context::default();
     super::with(&ctx, |s| {
-        let target = super::models::Target {
-            name: "Local".into(),
-            model: "fixture".into(),
-            root,
-            ..super::models::Target::default()
+        let target = super::models::ApiModelConfig {
+            display_name: "Local".into(),
+            provider_model_id: "fixture".into(),
+            api_root: root,
+            ..super::models::ApiModelConfig::default()
         };
         s.book.models.insert(target, None);
-        let model = s.book.models.items[0].id;
+        let model = s.book.models.api_models[0].id;
         s.document = Some(document());
         let prior = s.book.submit(
             None,
             ComposerDraft {
                 quotes: vec![],
                 text: "private question".into(),
-                model: Some(ModelSelection::Api(model)),
+                model: Some(ModelSelection::Api { config_id: model }),
             },
         );
         let message = s.book.message(prior).unwrap();
@@ -976,17 +982,20 @@ fn hover_explanation_preserves_the_original_occurrence_and_definition_on_retry()
             ),
         )));
         s.book.models.insert(
-            super::models::Target {
-                name: "Local".into(),
-                model: "fixture".into(),
-                root: format!("http://{}/v1", listener.local_addr().unwrap()),
+            super::models::ApiModelConfig {
+                display_name: "Local".into(),
+                provider_model_id: "fixture".into(),
+                api_root: format!("http://{}/v1", listener.local_addr().unwrap()),
                 ..Default::default()
             },
             None,
         );
         let chat = s.book.sessions.create();
-        s.book.sessions.chats[chat].input = question(s.book.models.items[0].id);
-        let other = s.book.models.connect("Codex", "other");
+        s.book.sessions.chats[chat].input = question(s.book.models.api_models[0].id);
+        let other = s
+            .book
+            .models
+            .connect(reviewable_ai::CliProvider::Codex, "other");
         s.book.models.remember(other);
     });
     let hover = crate::ui::Hover {
@@ -1025,11 +1034,13 @@ fn hover_explanation_preserves_the_original_occurrence_and_definition_on_retry()
         assert!(s.open);
         let chat = &s.book.sessions.chats[0];
         assert_eq!(chat.input.text, "why?");
-        assert_eq!(chat.messages[0].model, s.book.models.items[0].id);
+        assert_eq!(chat.messages[0].model, s.book.models.api_models[0].id);
         assert_eq!(s.book.notes[0].input.model, chat.input.model);
         assert_eq!(
             s.book.models.last_selected,
-            s.book.models.selection(s.book.models.connected[0].id)
+            s.book
+                .models
+                .selection(s.book.models.connected_cli_models[0].id)
         );
         let id = chat.messages[0].id;
         s.cancel(id);
@@ -1044,15 +1055,15 @@ fn ask_whole(source: Option<super::live::Source>) -> String {
     let ctx = egui::Context::default();
     super::with(&ctx, |s| {
         s.book.models.insert(
-            super::models::Target {
-                name: "Local".into(),
-                model: "fixture".into(),
-                root: format!("http://{}/v1", listener.local_addr().unwrap()),
+            super::models::ApiModelConfig {
+                display_name: "Local".into(),
+                provider_model_id: "fixture".into(),
+                api_root: format!("http://{}/v1", listener.local_addr().unwrap()),
                 ..Default::default()
             },
             None,
         );
-        let model = s.book.models.items[0].id;
+        let model = s.book.models.api_models[0].id;
         s.document = Some(document());
         s.live.source = source;
         s.whole();
@@ -1202,17 +1213,17 @@ fn answer_links_respect_the_shared_original_lines_and_active_revision() {
         s.document = Some(doc);
         let key = s.book.note(location);
         s.book.models.insert(
-            super::models::Target {
-                name: "Fixture".into(),
-                root: "http://127.0.0.1:1".into(),
-                model: "fake".into(),
-                ..super::models::Target::default()
+            super::models::ApiModelConfig {
+                display_name: "Fixture".into(),
+                api_root: "http://127.0.0.1:1".into(),
+                provider_model_id: "fake".into(),
+                ..super::models::ApiModelConfig::default()
             },
             None,
         );
         let id = s
             .book
-            .submit(Some(key), question(s.book.models.items[0].id));
+            .submit(Some(key), question(s.book.models.api_models[0].id));
         s.complete(id, Some((text.into(), body)));
         s.book.sessions.select(Tab::Chat(0));
     });
@@ -1433,11 +1444,11 @@ pub(super) fn ask_selection(
             crate::diff::parse_unified("@@ -5 +5 @@\n-take(); take();\n+other();\n"),
         )));
         s.book.models.insert(
-            super::models::Target {
-                name: "Local".into(),
-                model: "fixture".into(),
-                root,
-                ..super::models::Target::default()
+            super::models::ApiModelConfig {
+                display_name: "Local".into(),
+                provider_model_id: "fixture".into(),
+                api_root: root,
+                ..super::models::ApiModelConfig::default()
             },
             None,
         );
@@ -1454,7 +1465,9 @@ pub(super) fn ask_selection(
             Some(key),
             ComposerDraft {
                 quotes: vec![],
-                model: Some(ModelSelection::Api(s.book.models.items[0].id)),
+                model: Some(ModelSelection::Api {
+                    config_id: s.book.models.api_models[0].id,
+                }),
                 text: question.into(),
             },
             Some(crate::shell::Excerpt { start: 8, end: 14 }),
@@ -1635,7 +1648,7 @@ fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
         assert_eq!((pinned.side, pinned.end_line), (0, 5));
         assert_eq!(s.reveal_code, Some(pinned.key));
         assert_eq!(s.book.sessions.chats[0].messages.len(), 1);
-        let model = s.book.models.items[0].id;
+        let model = s.book.models.api_models[0].id;
         s.send(&ctx, Some(pinned.key), question(model));
         let reply = &s.book.sessions.chats[0].messages[1];
         assert_eq!(
@@ -1669,15 +1682,15 @@ fn start_revision(ctx: &egui::Context, root: String) -> (u64, u64) {
             crate::diff::parse_unified("@@ -5 +5 @@\n-take(); take();\n+other();\n"),
         )));
         s.book.models.insert(
-            super::models::Target {
-                name: "Local".into(),
-                model: "fixture".into(),
-                root,
-                ..super::models::Target::default()
+            super::models::ApiModelConfig {
+                display_name: "Local".into(),
+                provider_model_id: "fixture".into(),
+                api_root: root,
+                ..super::models::ApiModelConfig::default()
             },
             None,
         );
-        let model = s.book.models.items[0].id;
+        let model = s.book.models.api_models[0].id;
         let lines = Range {
             base: true,
             start: 5,
@@ -1695,7 +1708,7 @@ fn start_revision(ctx: &egui::Context, root: String) -> (u64, u64) {
             lines: Some(lines),
         });
         s.book.notes[0].annotation = proposed.pop();
-        s.book.notes[0].revision_target = Some(ModelSelection::Api(model));
+        s.book.notes[0].revision_target = Some(ModelSelection::Api { config_id: model });
         s.send(ctx, Some(key), question(model));
         (key, s.book.sessions.chats[0].messages[0].id)
     })
@@ -1788,11 +1801,11 @@ fn converging_revisions_do_not_steal_another_notes_restore_link() {
         ..State::default()
     };
     s.book.models.insert(
-        super::models::Target {
-            name: "Local".into(),
-            model: "fixture".into(),
-            root: "http://127.0.0.1:1".into(),
-            ..super::models::Target::default()
+        super::models::ApiModelConfig {
+            display_name: "Local".into(),
+            provider_model_id: "fixture".into(),
+            api_root: "http://127.0.0.1:1".into(),
+            ..super::models::ApiModelConfig::default()
         },
         None,
     );
@@ -1807,7 +1820,7 @@ fn converging_revisions_do_not_steal_another_notes_restore_link() {
     });
     let id = s
         .book
-        .submit(Some(parent), question(s.book.models.items[0].id));
+        .submit(Some(parent), question(s.book.models.api_models[0].id));
     let proposals = super::annotations::proposals(
         &serde_json::json!({"notes":[{"quote":"x","note":"First"},{"quote":"x","note":"Second"}]}),
         "x",
@@ -2362,7 +2375,7 @@ fn mouse_quote_preserves_draft_and_reversed_unicode_selection() {
         let chat = &s.book.sessions.chats[0];
         assert_eq!(chat.input.text, "why?");
         assert_eq!(chat.input.quotes[0].text, "東京\na");
-        assert_eq!(chat.input.model, Some(ModelSelection::Api(1)));
+        assert_eq!(chat.input.model, Some(ModelSelection::Api { config_id: 1 }));
         assert!(chat.messages.is_empty());
     });
 }
@@ -2410,15 +2423,15 @@ fn inline_links_show_each_turns_display_name_only() {
         let key = s.focus.take().unwrap();
         s.book.notes[0].editing = false;
         s.book.models.insert(
-            super::models::Target {
-                name: "Ollama".into(),
-                model: "qwen2.5:0.5b".into(),
-                root: "http://127.0.0.1:11434/v1".into(),
+            super::models::ApiModelConfig {
+                display_name: "Ollama".into(),
+                provider_model_id: "qwen2.5:0.5b".into(),
+                api_root: "http://127.0.0.1:11434/v1".into(),
                 ..Default::default()
             },
             None,
         );
-        let model = s.book.models.items[0].id;
+        let model = s.book.models.api_models[0].id;
         s.book.submit(Some(key), question(model));
         let id = s.book.submit(Some(key), question(model));
         let message = s.book.message(id).unwrap();
@@ -2516,10 +2529,10 @@ fn ask_large(
     let ctx = egui::Context::default();
     let id = super::with(&ctx, |s| {
         s.book.models.insert(
-            super::models::Target {
-                name: "Local".into(),
-                model: "fixture".into(),
-                root,
+            super::models::ApiModelConfig {
+                display_name: "Local".into(),
+                provider_model_id: "fixture".into(),
+                api_root: root,
                 context_tokens: Some(8192),
                 limit: Some(1024),
                 ..Default::default()
@@ -2534,7 +2547,9 @@ fn ask_large(
             s.focus,
             ComposerDraft {
                 quotes: vec![],
-                model: Some(ModelSelection::Api(s.book.models.items[0].id)),
+                model: Some(ModelSelection::Api {
+                    config_id: s.book.models.api_models[0].id,
+                }),
                 text: "Annotate changes".into(),
             },
         );
@@ -2618,16 +2633,16 @@ fn quoted_sources_survive_history_and_retry_without_sending_navigation_state() {
     super::with(&ctx, |s| {
         s.document = Some(document());
         s.book.models.insert(
-            super::models::Target {
-                name: "Local".into(),
-                model: "fixture".into(),
-                root: format!("http://{}/v1", listener.local_addr().unwrap()),
+            super::models::ApiModelConfig {
+                display_name: "Local".into(),
+                provider_model_id: "fixture".into(),
+                api_root: format!("http://{}/v1", listener.local_addr().unwrap()),
                 ..Default::default()
             },
             None,
         );
         let chat = s.book.sessions.create();
-        s.book.sessions.chats[chat].input = question(s.book.models.items[0].id);
+        s.book.sessions.chats[chat].input = question(s.book.models.api_models[0].id);
     });
     code(&ctx, "old 東京".into(), Action::Add, Some((true, 4, 4)));
     super::with(&ctx, |s| {
@@ -2766,10 +2781,12 @@ fn removing_a_quote_keeps_the_typed_question() {
 }
 
 #[test]
-fn subscription_send_dispatches_without_a_second_click() {
+fn cli_provider_send_dispatches_without_a_second_click() {
     let ctx = egui::Context::default();
     let id = super::with(&ctx, |s| {
-        s.book.models.connect("Codex", "fixture");
+        s.book
+            .models
+            .connect(reviewable_ai::CliProvider::Codex, "fixture");
         s.send(&ctx, None, cli_question());
         s.book.sessions.chats[0].messages[0].id
     });
@@ -2811,10 +2828,10 @@ fn api_shortcut_inspects_method_body_and_offers_read_only_tools() {
             ]
             .into(),
         ));
-        let mut target = super::models::Target {
-            name: "Local".into(),
-            model: "fixture".into(),
-            root: format!("http://{}/v1", listener.local_addr().unwrap()),
+        let mut target = super::models::ApiModelConfig {
+            display_name: "Local".into(),
+            provider_model_id: "fixture".into(),
+            api_root: format!("http://{}/v1", listener.local_addr().unwrap()),
             ..Default::default()
         };
         target.access.files = reviewable_ai::provider::Permission::Allow;
@@ -2824,7 +2841,7 @@ fn api_shortcut_inspects_method_body_and_offers_read_only_tools() {
             end: 1,
             base: false,
         }));
-        let mut input = question(s.book.models.items[0].id);
+        let mut input = question(s.book.models.api_models[0].id);
         input.text = "?".into();
         s.send(&ctx, s.focus, input);
     });
@@ -3043,15 +3060,15 @@ fn queued_followup_waits_for_the_visible_answer_and_keeps_the_original_source() 
     let ctx = egui::Context::default();
     let (first, last) = super::with(&ctx, |s| {
         s.book.models.insert(
-            super::models::Target {
-                name: "Local".into(),
-                model: "fixture".into(),
-                root: format!("http://{}/v1", listener.local_addr().unwrap()),
+            super::models::ApiModelConfig {
+                display_name: "Local".into(),
+                provider_model_id: "fixture".into(),
+                api_root: format!("http://{}/v1", listener.local_addr().unwrap()),
                 ..Default::default()
             },
             None,
         );
-        let model = s.book.models.items[0].id;
+        let model = s.book.models.api_models[0].id;
         s.document = Some(document());
         s.live.source = Some(super::live::Source::File(vec!["original()".into()].into()));
         let key = s.book.note(Location {
@@ -3154,7 +3171,9 @@ fn cannot_close_a_chat_and_strand_queued_edits() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
     let waiting = super::with(&ctx, |s| {
-        s.book.models.connect("Codex", "fixture");
+        s.book
+            .models
+            .connect(reviewable_ai::CliProvider::Codex, "fixture");
         s.send(&ctx, None, cli_question());
         s.send(&ctx, None, cli_question());
         let id = s.book.sessions.chats[0].messages[1].id;
@@ -3177,7 +3196,9 @@ fn cannot_close_a_chat_and_strand_queued_edits() {
 fn busy_preparation_does_not_delay_naming_another_tab() {
     let ctx = egui::Context::default();
     let mut s = State::default();
-    s.book.models.connect("Codex", "fixture");
+    s.book
+        .models
+        .connect(reviewable_ai::CliProvider::Codex, "fixture");
     s.send(&ctx, None, cli_question());
     let other = s.book.sessions.create();
     s.send(
@@ -3198,7 +3219,9 @@ fn composer_keeps_focus_when_the_last_queue_row_leaves() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
     let waiting = super::with(&ctx, |s| {
-        s.book.models.connect("Codex", "fixture");
+        s.book
+            .models
+            .connect(reviewable_ai::CliProvider::Codex, "fixture");
         s.send(&ctx, None, cli_question());
         s.send(&ctx, None, cli_question());
         s.focus_chat = Some(0);
@@ -3235,7 +3258,7 @@ fn composer_keeps_focus_when_the_last_queue_row_leaves() {
 fn effort_can_return_to_automatic_when_the_provider_omits_its_default() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
-    let (mut registry, model) = super::models::Registry::example();
+    let (mut registry, model) = super::models::ModelRegistry::example();
     registry.efforts.insert(
         model,
         reviewable_ai::connection::ReasoningEfforts {

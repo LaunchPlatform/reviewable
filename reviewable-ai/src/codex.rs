@@ -1,7 +1,7 @@
 //! Codex App Server v2. One isolated process owns sign-in, discovery and independent ephemeral turns.
 //! Wire fields follow the schemas from codex-cli 0.172.0-alpha.2 and 0.180.0.
 pub(crate) mod trace;
-use crate::{Agent, Billing, Capabilities, Session, VerifiedTurn, worker::Process};
+use crate::{Billing, Capabilities, CliProvider, CliSession, VerifiedTurn, worker::Process};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 pub use trace::set_trace_sink;
@@ -88,7 +88,7 @@ impl Codex {
     /// # Errors
     /// Rejects other providers and empty version identifiers.
     pub fn connect(process: Process, version: &str) -> Result<Self> {
-        if process.agent() != Agent::Codex {
+        if process.provider() != CliProvider::Codex {
             return Err(INVALID);
         }
         let mut client = Client::new(process);
@@ -104,7 +104,7 @@ impl Codex {
     /// # Errors
     /// Rejects malformed initialization and unexpected configuration homes.
     pub fn probe(process: Process, cancel: &AtomicBool) -> Result<Self> {
-        if process.agent() != Agent::Codex {
+        if process.provider() != CliProvider::Codex {
             return Err(INVALID);
         }
         let mut client = Client::new(process);
@@ -165,7 +165,7 @@ impl Codex {
 
     pub(crate) fn answer(
         &mut self,
-        choice: &crate::Choice,
+        choice: &crate::CliModelChoice,
         effort: Option<String>,
         prompt: &str,
         cancel: &AtomicBool,
@@ -175,7 +175,7 @@ impl Codex {
         self.0.rejection = None;
         self.0.effort = effort;
         self.0.wire.begin_turn();
-        crate::subscription(choice, &mut self.0).answer(prompt, cancel, update)
+        crate::cli_backend(choice, &mut self.0).answer(prompt, cancel, update)
     }
 
     /// Percentage consumed in the primary included usage window after discovery.
@@ -185,7 +185,7 @@ impl Codex {
     }
 }
 
-impl Session for Codex {
+impl CliSession for Codex {
     fn discover(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
         self.0.discover(cancel)
     }
@@ -430,10 +430,10 @@ impl<W: Wire> Client<W> {
 
     fn probe(&mut self, cancel: &AtomicBool) -> Result<()> {
         let info = self.handshake(cancel)?;
-        let agent = field(&info, "userAgent").map_err(|_| INIT)?;
+        let user_agent = field(&info, "userAgent").map_err(|_| INIT)?;
         // The version is diagnostic. Compatible servers can change the user-agent
         // format, and a CLI upgrade between launches needs no app update.
-        let reported = agent
+        let reported = user_agent
             .split_ascii_whitespace()
             .next()
             .and_then(|s| s.strip_prefix("reviewable/"));
@@ -704,7 +704,7 @@ impl<W: Wire> Client<W> {
     }
 }
 
-impl<W: Wire> Session for Client<W> {
+impl<W: Wire> CliSession for Client<W> {
     fn discover(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
         self.current(cancel)
     }
@@ -778,7 +778,7 @@ impl<W: Wire> Client<W> {
                     Billing::Unknown
                 };
                 return Ok(Capabilities {
-                    agent: Agent::Codex,
+                    provider: CliProvider::Codex,
                     account,
                     billing,
                     models,
@@ -790,7 +790,7 @@ impl<W: Wire> Client<W> {
     }
 }
 
-impl<W: Wire> Session for &mut Client<W> {
+impl<W: Wire> CliSession for &mut Client<W> {
     fn discover(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
         self.current(cancel)
     }

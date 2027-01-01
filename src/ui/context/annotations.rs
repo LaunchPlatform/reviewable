@@ -376,9 +376,9 @@ pub(in crate::ui) fn example(
         let mut note = book.notes.remove(0);
         note.created = Some(jiff::Timestamp::now());
         note.annotation = Some(p);
-        note.input.model = Some(super::ModelSelection::Api(
-            super::models::Registry::example().1,
-        ));
+        note.input.model = Some(super::ModelSelection::Api {
+            config_id: super::models::ModelRegistry::example().1,
+        });
         ui.data_mut(|d| d.insert_temp(id, note));
     }
     if let Some(mut note) = ui.data(|d| d.get_temp::<super::Note>(id)) {

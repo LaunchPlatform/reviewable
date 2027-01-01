@@ -15,7 +15,7 @@ use crate::ui::review::thread::{
     self, Anchor, Collapsed, annotation_question, composer, green, red,
 };
 
-use crate::ui::context::models::Registry;
+use crate::ui::context::models::ModelRegistry;
 
 const EXPLANATION_MODEL: &str = "Example Local";
 const FOLLOW_UP_MODEL: &str = "Example Fast";
@@ -23,7 +23,7 @@ const ALTERNATE_MODEL: &str = "Example Large";
 const GROUP: &str = "Code annotations";
 
 struct Question {
-    models: Registry,
+    models: ModelRegistry,
     selected: usize,
     draft: String,
     sent: String,
@@ -110,9 +110,9 @@ fn inline_examples() -> Vec<Story> {
             group: GROUP,
             name: "Model and effort",
             make: || {
-                let mut models = Registry::default();
-                let selected = models.connect("Codex CLI", "gpt-6.3-astra");
-                let fast = models.connect("Codex CLI", "example-fast");
+                let mut models = ModelRegistry::default();
+                let selected = models.connect(reviewable_ai::CliProvider::Codex, "gpt-6.3-astra");
+                let fast = models.connect(reviewable_ai::CliProvider::Codex, "example-fast");
                 models.efforts.insert(
                     fast,
                     reviewable_ai::connection::ReasoningEfforts {
@@ -141,7 +141,7 @@ fn inline_examples() -> Vec<Story> {
             group: GROUP,
             name: "Ask AI question",
             make: || {
-                let (models, selected) = Registry::example();
+                let (models, selected) = ModelRegistry::example();
                 Box::new(Question {
                     models,
                     selected,
@@ -827,9 +827,13 @@ impl Conversation {
 
     fn agent_input(&mut self, ui: &mut Ui, hint: &str) -> (egui::Response, bool) {
         annotation_question(ui, &mut self.draft, hint, |ui, ready| {
-            let mut models = Registry::default();
-            let options = [EXPLANATION_MODEL, FOLLOW_UP_MODEL, ALTERNATE_MODEL]
-                .map(|name| (models.connect("Storybook", name), name));
+            let mut models = ModelRegistry::default();
+            let options = [EXPLANATION_MODEL, FOLLOW_UP_MODEL, ALTERNATE_MODEL].map(|name| {
+                (
+                    models.connect(reviewable_ai::CliProvider::Codex, name),
+                    name,
+                )
+            });
             let mut selected = options
                 .iter()
                 .find(|(_, name)| *name == self.model)

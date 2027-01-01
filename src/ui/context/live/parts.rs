@@ -98,18 +98,27 @@ pub(super) fn patch(diff: &ParsedDiff, cancel: &AtomicBool) -> Result<String> {
     Ok(out)
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Transport {
-    Direct,
-    Cli,
-}
+use super::{ModelProvider, ProviderKind};
 
 impl PreparedRequest {
     fn budget(&self) -> usize {
-        let mut budget = context::input_budget(&self.target).saturating_sub(self.system().len());
+        let mut budget = match &self.target {
+            ModelProvider::Api(api) => context::input_budget(api),
+            ModelProvider::Cli(_) => context::window_budget(32768, None),
+        }
+        .saturating_sub(self.system().len());
         if let Some(host) = &self.tools {
-            budget =
-                budget.saturating_sub(tools::configuration(&self.target, host).to_string().len());
+            budget = budget.saturating_sub(
+                tools::configuration(
+                    match &self.target {
+                        ModelProvider::Api(api) => Some(api.protocol),
+                        ModelProvider::Cli(_) => None,
+                    },
+                    host,
+                )
+                .to_string()
+                .len(),
+            );
             // Leave room for a read/search result and its call envelope.
             // On small windows keep more of a diff hunk intact. The transport
             // still validates the full exchange before sending evidence.
@@ -121,7 +130,7 @@ impl PreparedRequest {
 
     // Keep a contiguous suffix of complete exchanges. The current question,
     // attachments and tool allowance take priority over older turns.
-    pub(super) fn fit_history(&mut self, newest_first: Vec<Turn>, transport: Transport) {
+    pub(super) fn fit_history(&mut self, newest_first: Vec<Turn>, provider_kind: ProviderKind) {
         let used = self
             .parts
             .prompts
@@ -130,11 +139,11 @@ impl PreparedRequest {
             .max()
             .unwrap_or_default();
         let mut room = self.budget().saturating_sub(used);
-        if matches!(transport, Transport::Cli) {
+        if matches!(provider_kind, ProviderKind::Cli) {
             room = room.min(24000usize.saturating_sub(used));
         }
         for turn in newest_first {
-            let cost = if matches!(transport, Transport::Cli) {
+            let cost = if matches!(provider_kind, ProviderKind::Cli) {
                 serde_json::json!(&turn).to_string().len() + 128
             } else {
                 turn.cost()
@@ -361,7 +370,7 @@ mod tests {
             question: "?".into(),
             source: Some(source.to_owned()),
             side: None,
-            target: reviewable_ai::provider::Target::default(),
+            target: ModelProvider::Api(reviewable_ai::provider::ApiModelConfig::default()),
         }
     }
 
@@ -437,7 +446,9 @@ mod tests {
         let first = req.plan(&cancel).unwrap();
         assert_eq!(first.prompts.len(), 8);
         req.resume = Some(first.next.unwrap());
-        req.target.context_tokens = Some(32768);
+        if let ModelProvider::Api(api) = &mut req.target {
+            api.context_tokens = Some(32768);
+        }
         let second = req.plan(&cancel).unwrap();
         assert!(second.next.is_none() && second.prompts[0].contains("[Part 9 "));
         let text: String = first

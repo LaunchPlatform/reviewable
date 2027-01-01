@@ -1,5 +1,5 @@
 //! Passive CLI discovery. Only approved programs may run.
-use crate::{Agent, platform};
+use crate::{CliProvider, platform};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -10,7 +10,7 @@ pub(crate) use preferences::login::Login;
 pub use preferences::login::SavedLogin;
 pub use preferences::{discover, forget, remember};
 
-/// Whether this target supports isolated subscription CLI sessions.
+/// Whether this target supports isolated CLI provider sessions.
 pub const SUPPORTED: bool = cfg!(any(unix, windows));
 
 /// Desktop applications may inherit a minimal PATH. These are search hints
@@ -25,15 +25,15 @@ fn fallback_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn binary(agent: Agent) -> &'static str {
-    match agent {
-        Agent::Codex => "codex",
-        Agent::GrokBuild => "grok",
+fn binary(provider: CliProvider) -> &'static str {
+    match provider {
+        CliProvider::Codex => "codex",
+        CliProvider::GrokBuild => "grok",
     }
 }
 
 fn find(
-    agent: Agent,
+    provider: CliProvider,
     repository: &Checkout,
     path: &std::ffi::OsStr,
     fallback: Vec<PathBuf>,
@@ -44,15 +44,15 @@ fn find(
         .take(128)
         .chain(fallback);
     let mut reason = "CLI not found. Enter a custom path or see the installation guide.";
-    for dir in search.flat_map(|dir| platform::search_dirs(agent, dir)) {
+    for dir in search.flat_map(|dir| platform::search_dirs(provider, dir)) {
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled");
         }
         let entry = dir
-            .join(binary(agent))
+            .join(binary(provider))
             .with_extension(std::env::consts::EXE_EXTENSION);
         if platform::executable(&entry) {
-            match Installation::inspect(agent, entry, repository) {
+            match Installation::inspect(provider, entry, repository) {
                 Ok(cli) => return Ok(cli),
                 Err(error) => reason = error,
             }
@@ -65,7 +65,7 @@ fn find(
 /// provider, a retargeted symlink or a replacement file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Installation {
-    agent: Agent,
+    provider: CliProvider,
     entry: PathBuf,
     target: PathBuf,
     identity: platform::Identity,
@@ -78,7 +78,7 @@ impl Installation {
     /// # Errors
     /// Rejects unsafe permissions, checkout paths and non-executable files.
     pub fn inspect(
-        agent: Agent,
+        provider: CliProvider,
         entry: PathBuf,
         repository: &Checkout,
     ) -> Result<Self, &'static str> {
@@ -96,7 +96,7 @@ impl Installation {
         }
         let identity = platform::identity(&target).map_err(|_| "Check the installation again.")?;
         Ok(Self {
-            agent,
+            provider,
             entry,
             target,
             identity,
@@ -142,13 +142,13 @@ impl Installation {
             return Err("Approve this CLI before running it.");
         }
         crate::worker::Process::launch_checked(
-            self.agent,
+            self.provider,
             &self.entry,
             repository,
             cancel,
             auth,
             |binary| {
-                let mut current = Self::inspect(self.agent, self.entry.clone(), repository)?;
+                let mut current = Self::inspect(self.provider, self.entry.clone(), repository)?;
                 current.approve();
                 if binary != self.target || &current != self {
                     return Err("CLI changed. Check the installation again.");
@@ -214,15 +214,15 @@ pub fn probe(
     cancel: &AtomicBool,
 ) -> Result<String, &'static str> {
     let process = installation.launch(repository, cancel)?;
-    match installation.agent {
-        Agent::Codex => {
+    match installation.provider {
+        CliProvider::Codex => {
             let client = crate::codex::Codex::probe(process, cancel)?;
             Ok(match client.version() {
                 Some(version) => format!("Codex App Server {version} responded."),
                 None => "Codex App Server responded.".to_owned(),
             })
         }
-        Agent::GrokBuild => {
+        CliProvider::GrokBuild => {
             crate::grok::probe(process, cancel)?;
             Ok("Grok Build responded over ACP v1.".into())
         }
@@ -250,11 +250,15 @@ mod tests {
         let alias = dir.path().join("alias");
         symlink(&vendor, repo.join("out")).unwrap();
         symlink(repo.join("out"), &alias).unwrap();
-        for agent in [Agent::Codex, Agent::GrokBuild] {
+        for provider in [CliProvider::Codex, CliProvider::GrokBuild] {
             for path in [&local, &alias] {
                 assert!(
-                    Installation::inspect(agent, path.clone(), &Checkout::from(active.as_path()))
-                        .is_err()
+                    Installation::inspect(
+                        provider,
+                        path.clone(),
+                        &Checkout::from(active.as_path())
+                    )
+                    .is_err()
                 );
             }
         }
@@ -273,9 +277,9 @@ mod tests {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
         let link = dir.path().join("custom");
         std::fs::hard_link(&file, &link).unwrap();
-        for agent in [Agent::Codex, Agent::GrokBuild] {
+        for provider in [CliProvider::Codex, CliProvider::GrokBuild] {
             assert!(
-                Installation::inspect(agent, link.clone(), &Checkout::from(repo.as_path()))
+                Installation::inspect(provider, link.clone(), &Checkout::from(repo.as_path()))
                     .is_err()
             );
         }
@@ -298,8 +302,13 @@ mod tests {
         }
         symlink(&target, &link).unwrap();
         let checkout = Checkout::from(repo.as_path());
-        let inspect =
-            || Installation::inspect(Agent::Codex, link.clone(), &Checkout::from(repo.as_path()));
+        let inspect = || {
+            Installation::inspect(
+                CliProvider::Codex,
+                link.clone(),
+                &Checkout::from(repo.as_path()),
+            )
+        };
         let cancel = AtomicBool::new(false);
         let mut cli = inspect().unwrap();
         assert_eq!(cli.target(), target.canonicalize().unwrap());
@@ -336,8 +345,8 @@ mod tests {
         for parent in [&repo, &profile, &fallback, &store] {
             std::fs::create_dir_all(parent).unwrap();
         }
-        for agent in [Agent::Codex, Agent::GrokBuild] {
-            let name = binary(agent);
+        for provider in [CliProvider::Codex, CliProvider::GrokBuild] {
+            let name = binary(provider);
             for parent in [&repo, &fallback, &store] {
                 let file = parent.join(name);
                 std::fs::write(&file, "fixture").unwrap();
@@ -348,7 +357,7 @@ mod tests {
             let cancel = AtomicBool::new(false);
             let search = |path: &std::ffi::OsStr| {
                 find(
-                    agent,
+                    provider,
                     &Checkout::from(repo.as_path()),
                     path,
                     vec![fallback.clone()],
@@ -379,11 +388,19 @@ mod windows_tests {
         let dir = tempfile::tempdir().unwrap();
         let root = Checkout::default();
         let cancel = AtomicBool::new(false);
-        let locate = || find(Agent::Codex, &root, dir.path().as_os_str(), vec![], &cancel);
+        let locate = || {
+            find(
+                CliProvider::Codex,
+                &root,
+                dir.path().as_os_str(),
+                vec![],
+                &cancel,
+            )
+        };
         let shim = dir.path().join("codex.cmd");
         fs::write(&shim, b"exit").unwrap();
         assert!(locate().is_err());
-        assert!(Installation::inspect(Agent::Codex, shim, &root).is_err());
+        assert!(Installation::inspect(CliProvider::Codex, shim, &root).is_err());
         let exe = dir.path().join("codex.exe");
         fs::write(&exe, b"first").unwrap();
         let mut cli = locate().expect("discover codex.exe on PATH");
@@ -407,7 +424,7 @@ mod windows_tests {
         fs::write(&exe, "offline").unwrap();
         fs::write(dir.path().join("codex.cmd"), "exit").unwrap();
         let cli = find(
-            Agent::Codex,
+            CliProvider::Codex,
             &Checkout::default(),
             dir.path().as_os_str(),
             vec![],
@@ -426,7 +443,7 @@ mod windows_tests {
         let root = Checkout::default();
         let cancel = AtomicBool::new(false);
         let mut cli = find(
-            Agent::GrokBuild,
+            CliProvider::GrokBuild,
             &root,
             dir.path().as_os_str(),
             vec![],

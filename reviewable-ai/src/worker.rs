@@ -2,7 +2,7 @@
 //! A fresh home prevents reuse of user CLI routing, credentials and hooks.
 //! This is transport isolation, not a sandbox for arbitrary executables.
 
-use crate::{Agent, installation::Checkout, platform};
+use crate::{CliProvider, installation::Checkout, platform};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -14,12 +14,12 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::runtime::Runtime;
 
 pub(crate) type Result<T> = std::result::Result<T, &'static str>;
-pub(crate) const LAUNCH: &str = "Could not start an isolated agent.";
-const STOPPED: &str = "Agent stopped unexpectedly.";
-const INVALID: &str = "Invalid agent message.";
-const LIMIT: &str = "Agent message limit exceeded.";
+pub(crate) const LAUNCH: &str = "Could not start an isolated CLI provider.";
+const STOPPED: &str = "CLI provider stopped unexpectedly.";
+const INVALID: &str = "Invalid CLI provider message.";
+const LIMIT: &str = "CLI provider message limit exceeded.";
 const CANCELLED: &str = "Cancelled";
-const TIMEOUT: &str = "Agent timed out.";
+const TIMEOUT: &str = "CLI provider timed out.";
 const FRAME: usize = 1024 * 1024;
 const LIFETIME: Duration = Duration::from_secs(120);
 
@@ -46,7 +46,7 @@ pub struct Process {
     home: tempfile::TempDir,
     // Field order releases this only after the home is gone.
     _cleanup: Arc<()>,
-    agent: Agent,
+    provider: CliProvider,
     pub(crate) authenticated: bool,
     pub(crate) acp_session: Option<String>,
     deadline: Instant,
@@ -129,13 +129,13 @@ impl Process {
     /// # Errors
     /// Refuses relative and repository-local executables and unsupported platforms.
     pub fn launch(
-        agent: Agent,
+        provider: CliProvider,
         executable: &Path,
         repository: &Path,
         cancel: &AtomicBool,
     ) -> Result<Self> {
         Self::launch_checked(
-            agent,
+            provider,
             executable,
             &Checkout::from(repository),
             cancel,
@@ -145,7 +145,7 @@ impl Process {
     }
 
     pub(crate) fn launch_checked(
-        agent: Agent,
+        provider: CliProvider,
         executable: &Path,
         repository: &Checkout,
         cancel: &AtomicBool,
@@ -182,7 +182,7 @@ impl Process {
         paths.check()?;
         if let Some(auth) = auth {
             use std::io::Write;
-            if agent != Agent::Codex {
+            if provider != CliProvider::Codex {
                 return Err(LAUNCH);
             }
             let mut file = tempfile::NamedTempFile::new_in(home.path()).map_err(|_| LAUNCH)?;
@@ -195,9 +195,9 @@ impl Process {
             .build()
             .map_err(|_| LAUNCH)?;
         let mut command = Command::new(&binary);
-        let args: &[&str] = match agent {
-            Agent::Codex => &["app-server"],
-            Agent::GrokBuild => {
+        let args: &[&str] = match provider {
+            CliProvider::Codex => &["app-server"],
+            CliProvider::GrokBuild => {
                 std::fs::write(home.path().join("reviewable.md"), crate::grok::PROFILE)
                     .map_err(|_| LAUNCH)?;
                 &[
@@ -220,12 +220,12 @@ impl Process {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        if agent == Agent::GrokBuild {
+        if provider == CliProvider::GrokBuild {
             // Explicit operator choice takes precedence over model-specific harnesses.
             command.env("GROK_AGENT", home.path().join("reviewable.md"));
         }
         let (mut child, group) =
-            platform::spawn(command, agent, &binary, home.path(), |command| {
+            platform::spawn(command, provider, &binary, home.path(), |command| {
                 if cancel.load(Ordering::Relaxed) {
                     return Err(CANCELLED);
                 }
@@ -249,7 +249,7 @@ impl Process {
             output,
             home,
             _cleanup: cleanup,
-            agent,
+            provider,
             authenticated: false,
             acp_session: None,
             deadline: Instant::now() + LIFETIME,
@@ -272,8 +272,8 @@ impl Process {
     }
 
     /// CLI used to construct this transport.
-    pub fn agent(&self) -> Agent {
-        self.agent
+    pub fn provider(&self) -> CliProvider {
+        self.provider
     }
 
     /// Write one bounded JSON object.
@@ -317,7 +317,7 @@ impl Process {
             if value.get("method").is_none() || value.get("id").is_none() {
                 return Ok(value);
             }
-            if self.agent == Agent::Codex {
+            if self.provider == CliProvider::Codex {
                 crate::codex::trace::deny_request(&value);
             }
             self.denials_left = self.denials_left.checked_sub(1).ok_or(LIMIT)?;
@@ -328,7 +328,7 @@ impl Process {
             if value.get("jsonrpc").is_some() {
                 response["jsonrpc"] = json!("2.0");
             }
-            if self.agent == Agent::Codex {
+            if self.provider == CliProvider::Codex {
                 crate::codex::trace::send_denial();
             }
             self.write(&response, cancel)?;
@@ -355,7 +355,7 @@ impl Process {
     fn finish<T>(&mut self, result: Result<T>, cancel: &AtomicBool) -> Result<T> {
         let result = self.ready(cancel).and(result);
         if let Err(reason) = result {
-            if self.agent == Agent::Codex {
+            if self.provider == CliProvider::Codex {
                 crate::codex::trace::event(match reason {
                     INVALID => "transport invalid_frame",
                     TIMEOUT => "transport timeout",
@@ -380,11 +380,11 @@ impl Process {
     pub fn interrupt(&mut self, message: &Value) {
         self.failure = Some(CANCELLED);
         if matches!(
-            (self.agent, message["method"].as_str()),
+            (self.provider, message["method"].as_str()),
             (
-                Agent::Codex,
+                CliProvider::Codex,
                 Some("turn/interrupt" | "account/login/cancel")
-            ) | (Agent::GrokBuild, Some("session/cancel"))
+            ) | (CliProvider::GrokBuild, Some("session/cancel"))
         ) && let Ok(frame) = encode(message)
         {
             self.runtime.block_on(async {
@@ -510,7 +510,7 @@ fn cancel_during_verification_prevents_spawn() {
     std::fs::write(&exe, "invalid executable").unwrap();
     let cancel = AtomicBool::new(false);
     let result = Process::launch_checked(
-        Agent::Codex,
+        CliProvider::Codex,
         &exe,
         &Checkout::default(),
         &cancel,
