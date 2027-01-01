@@ -283,6 +283,7 @@ fn input(
     (submit, escape, removed || edit.changed() || old != selected)
 }
 enum TurnAction {
+    Queue(widgets::QueueAction),
     Quote(super::quotes::Quote),
     Source(u64, Option<crate::shell::Excerpt>),
     Pin(u64, usize),
@@ -454,6 +455,10 @@ pub(in crate::ui) fn header(
 impl State {
     fn apply_turn(&mut self, ctx: &Context, action: TurnAction) {
         match action {
+            TurnAction::Queue(event) => {
+                self.queue_action(event);
+                ctx.request_repaint();
+            }
             TurnAction::Quote(quote) => self.visit_quote(quote),
             TurnAction::Source(key, excerpt) => {
                 let Some(note) = self.chat_and_notes.notes.iter().find(|n| n.key == key) else {
@@ -841,11 +846,11 @@ pub(in crate::ui) fn inline(
             .chat_and_notes
             .tool_tabs
             .chats
-            .iter()
+            .iter_mut()
             .enumerate()
             .flat_map(|(i, c)| {
                 c.turns
-                    .iter()
+                    .iter_mut()
                     .filter(move |m| m.note_key == Some(key))
                     .map(move |m| (i, m))
             })
@@ -862,24 +867,36 @@ pub(in crate::ui) fn inline(
 
             thread::Collapsed(n.collapsed).show_body(ui, |ui| {
                 s.dirty |= n.show_annotation(ui);
-                for (idx, (i, m)) in turns.iter().enumerate() {
-                    let follow_up = n.annotation.is_some() || idx > 0;
+                let mut previous = None;
+                for (i, m) in &mut turns {
+                    let follow_up = n.annotation.is_some() || previous.is_some();
                     if follow_up {
                         ui.separator();
                     }
-                    if follow_up
-                        || matches!(m.status, RequestStatus::Pending | RequestStatus::Queued)
-                    {
+                    if m.status != RequestStatus::Queued && (follow_up || m.status == RequestStatus::Pending) {
                         ui.colored_label(kit::accent(ui), format!("You   {}", m.question));
                     }
                     if follow_up {
-                        let previous = idx.checked_sub(1).map(|p| turns[p].1);
                         let label = m.attribution(previous);
                         if !label.is_empty() && ui.link(label).clicked() {
                             open = Some((*i, m.id));
                         }
                     }
-                    ui.push_id(m.id, |ui| response(ui, None, m, &mut action, None));
+                    ui.push_id(m.id, |ui| {
+                        if m.status == RequestStatus::Queued {
+                            let row = widgets::Row {
+                                id: m.id,
+                                question: &m.question,
+                                edit: &mut m.edit,
+                            };
+                            if let Some(event) = row.inline(ui) {
+                                action = Some(TurnAction::Queue(event));
+                            }
+                        } else {
+                            response(ui, None, m, &mut action, None);
+                        }
+                    });
+                    previous = Some(&**m);
                 }
                 let toggle = thread::ai_footer(
                     ui,
@@ -979,7 +996,7 @@ fn note_header(
     ui: &mut Ui,
     n: &mut LocalNote,
     actions: kit::HoverActions,
-    turns: &[(usize, &ChatTurn)],
+    turns: &[(usize, &mut ChatTurn)],
     focus: &mut Option<u64>,
     open: &mut Option<(usize, u64)>,
 ) {
@@ -1011,7 +1028,7 @@ fn note_reply(
     ui: &mut Ui,
     actions: kit::HoverActions,
     n: &LocalNote,
-    turns: &[(usize, &ChatTurn)],
+    turns: &[(usize, &mut ChatTurn)],
 ) -> bool {
     let label = if n.editing && n.annotation.is_none() && turns.is_empty() {
         thread::ReplyButton::CloseDraft

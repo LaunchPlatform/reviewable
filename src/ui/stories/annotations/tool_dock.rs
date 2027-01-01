@@ -29,6 +29,7 @@ pub(in crate::ui::stories) fn stories() -> Vec<Story> {
             Box::new(Preview::new(ToolTab::CallPaths))
         }),
         story("Thinking", || Box::new(Thinking(2))),
+        story("Queued annotation", || Box::new(QueuedAnnotation(None))),
         story("Queued questions", || Box::new(Queue::sample())),
         story("Linked chat", || Box::new(Preview::new(ToolTab::Chat(0)))),
         Story {
@@ -125,6 +126,39 @@ struct ChatTurn {
     question: String,
     inline: bool,
 }
+struct QueuedAnnotation(Option<u64>);
+
+impl StoryState for QueuedAnnotation {
+    fn ui(&mut self, ui: &mut Ui) {
+        use crate::ui::{context, review};
+        let key = *self.0.get_or_insert_with(|| {
+            context::queued_annotation(
+                ui.ctx(),
+                &["Why clone the tree here?", "Can two lookups race?"],
+            )
+        });
+        for (line, code) in SOURCE {
+            code_line(ui, line, code, None);
+            if line == 43 {
+                context::inline(
+                    ui,
+                    key,
+                    &review::ReviewUi {
+                        threads: &mut review::Threads::default(),
+                        mapped: None,
+                        avatar: &|_| None,
+                        comments: &[],
+                        draft: &mut None,
+                        edit_id: &mut None,
+                        draft_scroll: &mut false,
+                        draft_focus: &mut false,
+                    },
+                );
+            }
+        }
+    }
+}
+
 struct Queue(Vec<(u64, String, Option<String>)>);
 impl Queue {
     fn sample() -> Self {
@@ -576,6 +610,33 @@ mod tests {
         let filtered = labels(&mut panel);
         assert!(!filtered.contains("src/other.rs"), "{filtered}");
         assert!(filtered.contains("1 read, 1 write"), "{filtered}");
+    }
+
+    #[test]
+    fn annotation_actions_target_the_hovered_queued_question() {
+        use super::super::tests::{click_in, icon};
+        use super::StoryState;
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let mut story = super::QueuedAnnotation(None);
+        click_in(&ctx, &mut story, "Can two lookups race?", &icon("trash"));
+        click_in(
+            &ctx,
+            &mut story,
+            "Why clone the tree here?",
+            &icon("pencil-simple"),
+        );
+        click_in(&ctx, &mut story, "Discard edit", "Discard edit");
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| story.ui(ui));
+        out.textures_delta.clear();
+        let visible = |text: &str| {
+            out.shapes.iter().any(|s| {
+                matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.text().ends_with(text))
+            })
+        };
+        assert!(visible("Why clone the tree here?"));
+        assert!(!visible("Can two lookups race?"));
     }
 
     #[test]

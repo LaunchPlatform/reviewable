@@ -572,6 +572,43 @@ pub(super) fn select_fixture_model(ctx: &Context) {
         });
     });
 }
+#[cfg(feature = "storybook")]
+pub(super) fn queued_annotation(ctx: &Context, questions: &[&str]) -> u64 {
+    with(ctx, |s| {
+        s.book.sessions.create();
+        // A synthetic pending turn holds the queue without starting a provider.
+        s.book.submit(None, Input::default());
+        let key = s.book.note(Location {
+            document: Document {
+                repo: "/repo".into(),
+                view: super::fixtures::view("cache.rs", ViewKind::File, 43, "load"),
+                blob: None,
+                before_path: None,
+                original_oid: None,
+            },
+            lines: Some(Range {
+                base: false,
+                start: 43,
+                end: 43,
+            }),
+        });
+        if let Some(note) = s.book.notes.last_mut() {
+            note.editing = false;
+        }
+        for question in questions {
+            s.send(
+                ctx,
+                Some(key),
+                Input {
+                    draft: (*question).into(),
+                    ..Input::default()
+                },
+            );
+        }
+        key
+    })
+}
+
 /// After the event loop stops, release CLI handles and finish credential cleanup.
 pub fn shutdown_cli_providers(ctx: &Context) {
     let cli_providers = with(ctx, |s| {
