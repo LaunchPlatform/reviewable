@@ -120,7 +120,7 @@ impl Thread {
                     self.author.timestamp().as_ref(),
                     |ui| {
                         let button =
-                            thread::ReplyButton::for_thread(self.draft.is_some(), &self.paused);
+                            thread::ReplyButton::for_thread(self.draft.as_deref(), &self.paused);
                         if !self.resolved && button.show(ui, thread).clicked() {
                             if let Some(text) = self.draft.take() {
                                 self.paused = text;

@@ -750,7 +750,7 @@ impl Example {
                 match target.side {
                     Side::Deleted => thread::body_text(ui, "The old lookup removed the tree, so this return moves it straight to the caller. There’s no tree left in the cache."),
                     Side::Added => explanation(ui, &self.format, &mut self.diagrams),
-                };
+                }
                 conversation.show_turns(ui);
                 reply = thread::ai_footer(ui, actions, Some(conversation.created), |ui| conversation.reply(ui, actions), |ui| self.view.line_label(ui, target, start));
                 conversation.show_editor(ui, target, previous);
@@ -805,7 +805,10 @@ impl Conversation {
     }
 
     fn reply(&mut self, ui: &mut Ui, actions: HoverActions) -> Option<egui::Response> {
-        let label = thread::ReplyButton::for_thread(self.mode == Mode::Editing, &self.draft);
+        let label = thread::ReplyButton::for_thread(
+            (self.mode == Mode::Editing).then_some(self.draft.as_str()),
+            &self.draft,
+        );
         let (button, activated) = crate::ui::context::widgets::agent_reply(ui, actions, label);
         if activated {
             self.collapsed = false;
@@ -884,20 +887,26 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
             views.flow(ui);
             ui.label("On a miss, execution continues at line 45. The loader parses the file once, saves a clone on line 46 and returns the original tree.");
             views.sequence(ui);
-            thread::body_text(ui, "The next request for the same ID takes the shorter path. A file edit produces a different ID and starts a fresh lookup.")
+            thread::body_text(
+                ui,
+                "The next request for the same ID takes the shorter path. A file edit produces a different ID and starts a fresh lookup.",
+            );
         }
         Format::Sequence => {
             ui.label("A miss on line 42 sends the loader to the parser. Follow the solid requests and dashed replies to see which copy stays in the cache.");
             views.sequence(ui);
-            thread::body_text(ui, "The caller gets the original tree. The cache keeps the clone for later requests.")
+            thread::body_text(
+                ui,
+                "The caller gets the original tree. The cache keeps the clone for later requests.",
+            );
         }
         Format::Pending => {
             ui.colored_label(accent(ui), "You   Why clone the tree here?");
             crate::ui::context::widgets::pending_reply(ui);
         }
-        Format::Upstream => {},
+        Format::Upstream => {}
         Format::Brief | Format::Combined | Format::Diff(_) => {
-            thread::body_text(ui, RichText::new("Cloning gives the caller its own tree while keeping the cached tree available for the next lookup.").strong())
+            thread::body_text(ui, RichText::new("Cloning gives the caller its own tree while keeping the cached tree available for the next lookup.").strong());
         }
         Format::Article => {
             ui.label(
@@ -909,7 +918,10 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
             ui.strong("The cost of a cache hit");
             ui.label("The early return skips parsing. It still pays for a clone, and the cost depends on how Tree stores its nodes. A shared handle can be cheap to clone. A deep copy grows with the tree.");
             ui.strong("What to check next");
-            thread::body_text(ui, "Look at the Clone implementation before changing the return type. Returning a reference would tie the caller’s use of the tree to a borrow of the cache.")
+            thread::body_text(
+                ui,
+                "Look at the Clone implementation before changing the return type. Returning a reference would tie the caller’s use of the tree to a borrow of the cache.",
+            );
         }
         Format::Diagram => {
             ui.label(
@@ -919,7 +931,10 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
             );
             ui.label("A lookup by content ID decides whether the loader needs to parse the file.");
             views.flow(ui);
-            thread::body_text(ui, "A hit returns immediately on line 43. Only a miss reaches the parser on line 45.")
+            thread::body_text(
+                ui,
+                "A hit returns immediately on line 43. Only a miss reaches the parser on line 45.",
+            );
         }
     }
 }

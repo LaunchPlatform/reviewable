@@ -717,7 +717,7 @@ fn annotation_collapse_tracks_the_card_edge_across_reply_states() {
 }
 
 #[test]
-fn tab_focuses_the_annotation_reply_without_activating_it() {
+fn tab_reaches_reply_after_the_annotation_header_controls() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
     let frame = |key| {
@@ -736,23 +736,34 @@ fn tab_focuses_the_annotation_reply_without_activating_it() {
             |ui| {
                 let actions = crate::ui::kit::HoverActions::for_card(ui);
                 ui.horizontal_wrapped(|ui| {
-                    reply = super::widgets::agent_reply(
-                        ui,
-                        actions,
-                        crate::ui::review::thread::ReplyButton::Reply,
-                    )
-                    .1;
+                    crate::ui::review::thread::header_tools(ui, |ui| {
+                        super::widgets::agent_actions(ui, actions, &mut false, &mut false);
+                    });
                 });
+                crate::ui::review::thread::ai_footer(
+                    ui,
+                    actions,
+                    None,
+                    |ui| {
+                        reply = super::widgets::agent_reply(
+                            ui,
+                            actions,
+                            crate::ui::review::thread::ReplyButton::Reply,
+                        )
+                        .1;
+                    },
+                    |_| {},
+                );
             },
         )
         .drop_without_applying_deltas();
         reply
     };
-    assert!(
-        !frame(egui::Key::Tab),
-        "arriving on Reply opened the editor"
-    );
-    assert!(frame(egui::Key::Enter), "first Tab did not focus Reply");
+    // Collapse, Dismiss, then Reply in the footer.
+    for _ in 0..3 {
+        assert!(!frame(egui::Key::Tab), "Tab opened the editor prematurely");
+    }
+    assert!(frame(egui::Key::Enter), "Enter did not activate Reply");
 }
 
 #[test]

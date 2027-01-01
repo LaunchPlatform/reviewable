@@ -153,8 +153,8 @@ pub(in crate::ui) enum ReplyButton {
 }
 
 impl ReplyButton {
-    pub(in crate::ui) fn for_thread(open: bool, paused: &str) -> Self {
-        if open {
+    pub(in crate::ui) fn for_thread(open: Option<&str>, paused: &str) -> Self {
+        if open.is_some() {
             Self::Close
         } else if !paused.is_empty() {
             Self::Resume
@@ -256,6 +256,10 @@ pub(in crate::ui) fn footer<R>(
             egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
             Layout::right_to_left(Align::Center).with_main_wrap(true),
             |ui| {
+                let font = egui::TextStyle::Button.resolve(&ui.ctx().global_style());
+                ui.style_mut()
+                    .text_styles
+                    .insert(egui::TextStyle::Button, font);
                 if let Some(time) = time {
                     actions.show(ui, |ui| super::timestamp(ui, time));
                 }

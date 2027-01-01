@@ -287,7 +287,7 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) -> Reply
     };
     let reply = state.draft.as_ref().filter(|d| d.reply_to == Some(index));
     let button = thread::ReplyButton::for_thread(
-        reply.is_some(),
+        reply.map(|d| d.body.as_str()),
         state
             .threads
             .paused_replies

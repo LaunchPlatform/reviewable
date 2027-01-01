@@ -80,7 +80,7 @@ impl Proposal {
             self.column.saturating_add(1)
         ));
         ui.monospace(&self.quote);
-        crate::ui::review::thread::body_text(ui, &self.note)
+        crate::ui::review::thread::body_text(ui, &self.note);
     }
     pub(super) fn card(&self, ui: &mut egui::Ui) -> bool {
         AnnotationKind::Ai

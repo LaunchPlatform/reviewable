@@ -1615,7 +1615,9 @@ fn time_label(created: jiff::Timestamp, now: jiff::Timestamp) -> String {
 pub(super) fn timestamp(ui: &mut Ui, time: &crate::shell::ReviewTime) {
     let now = jiff::Timestamp::now();
     let label = time_label(time.created, now);
-    let clock = kit::action_label(ui, "clock", &label, ui.visuals().weak_text_color());
+    // AI cards override body text locally. Both timestamps use the interface theme.
+    let color = ui.ctx().global_style().visuals.weak_text_color();
+    let clock = kit::action_label(ui, "clock", &label, color);
     let response = if time.url.starts_with("https://github.com/") {
         if ui.opacity() == 0. {
             kit::HoverActions::link(ui, clock)
@@ -1885,6 +1887,9 @@ fn linked_and_local_timestamps_use_the_same_ink() {
     let created = "2020-01-02T03:04:05Z".parse().unwrap();
     let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
         for url in ["https://github.com/o/r/pull/1#discussion_r42", ""] {
+            if url.is_empty() {
+                super::context::widgets::style(ui);
+            }
             timestamp(
                 ui,
                 &crate::shell::ReviewTime {

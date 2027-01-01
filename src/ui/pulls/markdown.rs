@@ -273,7 +273,7 @@ impl Document {
     }
 
     pub(in crate::ui) fn show_review_body(&self, ui: &mut Ui) {
-        self.render(ui, None, None, None, &mut Clicked::default())
+        self.render(ui, None, None, None, &mut Clicked::default());
     }
 
     pub(in crate::ui) fn show_answer(

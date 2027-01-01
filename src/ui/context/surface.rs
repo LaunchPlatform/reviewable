@@ -969,7 +969,7 @@ fn note_reply(
     let label = if n.editing && n.annotation.is_none() && turns.is_empty() {
         thread::ReplyButton::CloseDraft
     } else {
-        thread::ReplyButton::for_thread(n.editing, &n.input.text)
+        thread::ReplyButton::for_thread(n.editing.then_some(n.input.text.as_str()), &n.input.text)
     };
     widgets::agent_reply(ui, actions, label).1
 }
