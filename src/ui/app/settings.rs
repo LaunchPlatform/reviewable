@@ -134,7 +134,7 @@ impl Preferences {
             SettingsEvent::AnnotationWidth(width) => self.settings.annotation_width = width,
             SettingsEvent::SymbolHoverDelay(ms) => self.settings.symbol_hover_delay_ms = ms,
             SettingsEvent::DeletedLinesPopupHeight(lines) => {
-                self.settings.deleted_lines_popup_height = lines
+                self.settings.deleted_lines_popup_height = lines;
             }
             SettingsEvent::CodeSize(size) => self.settings.code_size = size,
             SettingsEvent::InterfaceFont(id) => self.settings.interface_font = id,
@@ -142,10 +142,10 @@ impl Preferences {
             SettingsEvent::CustomPrWidth(value) => self.settings.custom_pr_width = value,
             SettingsEvent::PrPageWidth(value) => self.settings.pr_page_width = value,
             SettingsEvent::AllowOutsideDiffFileComments(value) => {
-                self.settings.allow_outside_diff_file_comments = value
+                self.settings.allow_outside_diff_file_comments = value;
             }
             SettingsEvent::GithubReviewAttribution(value) => {
-                self.settings.github_review_attribution = value
+                self.settings.github_review_attribution = value;
             }
             SettingsEvent::MarkdownViews(views) => self.settings.markdown_views = views,
             SettingsEvent::ZenHud(hud) => self.settings.zen_hud = hud,

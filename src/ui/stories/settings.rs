@@ -198,7 +198,7 @@ fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
         SettingsEvent::AnnotationWidth(width) => settings.annotation_width = *width,
         SettingsEvent::SymbolHoverDelay(ms) => settings.symbol_hover_delay_ms = *ms,
         SettingsEvent::DeletedLinesPopupHeight(lines) => {
-            settings.deleted_lines_popup_height = *lines
+            settings.deleted_lines_popup_height = *lines;
         }
         SettingsEvent::CodeSize(size) => settings.code_size = *size,
         SettingsEvent::InterfaceFont(id) => settings.interface_font.clone_from(id),
@@ -206,10 +206,10 @@ fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
         SettingsEvent::CustomPrWidth(value) => settings.custom_pr_width = *value,
         SettingsEvent::PrPageWidth(value) => settings.pr_page_width = *value,
         SettingsEvent::AllowOutsideDiffFileComments(value) => {
-            settings.allow_outside_diff_file_comments = *value
+            settings.allow_outside_diff_file_comments = *value;
         }
         SettingsEvent::GithubReviewAttribution(value) => {
-            settings.github_review_attribution = *value
+            settings.github_review_attribution = *value;
         }
         SettingsEvent::MarkdownViews(views) => settings.markdown_views = *views,
         SettingsEvent::ZenHud(hud) => settings.zen_hud = *hud,

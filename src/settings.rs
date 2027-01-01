@@ -932,8 +932,11 @@ mod tests {
         let path = dir.join(super::settings_path().unwrap().file_name().unwrap());
         let startup = startup_from(Some(&path));
         assert!(startup.warning.is_none());
-        assert!(startup.settings.trusted_pr_authors.is_empty());
-        assert!(startup.settings.image_repos.is_empty());
+        assert_eq!(
+            startup.settings.trusted_pr_authors,
+            Vec::<super::PrAuthor>::new()
+        );
+        assert_eq!(startup.settings.image_repos, Vec::<super::ImageRepo>::new());
         write_settings(&path, &startup.settings).unwrap();
         assert_eq!(std::fs::read_to_string(old).unwrap(), profile);
         let _ = std::fs::remove_dir_all(dir);
