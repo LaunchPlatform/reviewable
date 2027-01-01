@@ -403,7 +403,7 @@ impl RustPatch {
     fn new(
         hint: &'static str,
         path: &str,
-        patch: &str,
+        diff: &str,
         signature: fn(u32, u32) -> Option<&'static str>,
     ) -> Self {
         let (client, poll) = crate::analysis::hover::story_client(signature);
@@ -412,7 +412,7 @@ impl RustPatch {
             viewer: crate::ui::text_view::PatchState::default(),
             center: crate::ui::SourceDocument::diff(
                 path.into(),
-                crate::diff::parse_unified(patch),
+                crate::diff::parse_unified(diff),
                 crate::ui::DiffOrigin::GitHub,
             ),
             client,
