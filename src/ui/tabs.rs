@@ -456,13 +456,13 @@ impl super::ReviewApp {
             }
             PatchNavigation::File { file, from } => {
                 if let Some(view) = self.pulls.jump_view(ContextPane::Current, file) {
-                    self.record_patch_departure(ContextPane::Current, from);
+                    self.record_patch_departure(ContextPane::Current, from, &view);
                     self.navigate(&view, TabTarget::Current);
                 }
             }
             PatchNavigation::InPlace { jump, from } => {
                 if let Some(view) = self.pulls.local_destination(jump) {
-                    self.record_patch_departure(jump.pane, from);
+                    self.record_patch_departure(jump.pane, from, &view);
                     // The viewer already queued the scroll. Restoring would reset Context.
                     self.tabs.record_jump(view);
                 }
@@ -470,11 +470,17 @@ impl super::ReviewApp {
         }
     }
 
-    fn record_patch_departure(&mut self, pane: ContextPane, from: Option<u32>) {
+    fn record_patch_departure(
+        &mut self,
+        pane: ContextPane,
+        from: Option<u32>,
+        dest: &crate::shell::ViewSnapshot,
+    ) {
         let view = &self.tabs.active().view;
         if let Some(line) = from
             && let Some(origin) = self.pulls.patch_location(pane, line, None)
             && (view.line != line || view.highlight_side != origin.highlight_side)
+            && !self.tabs.repeats_jump(&origin, dest)
         {
             self.tabs.active_mut().view = origin;
         }

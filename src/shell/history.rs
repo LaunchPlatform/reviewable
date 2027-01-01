@@ -385,6 +385,17 @@ impl TabStrip {
         Some(chosen)
     }
 
+    /// Both ends matter when the user can still see and click the source.
+    pub(crate) fn repeats_jump(&self, from: &ViewSnapshot, to: &ViewSnapshot) -> bool {
+        let tab = self.active();
+        tab.view.same_place(to)
+            && tab
+                .history
+                .back
+                .last()
+                .is_some_and(|previous| previous.same_place(from))
+    }
+
     /// Remember the current view, then show `destination` in this tab.
     pub(crate) fn record_jump(&mut self, destination: ViewSnapshot) {
         let here = self.tabs[self.active].view.clone();

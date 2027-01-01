@@ -633,11 +633,14 @@ fn pr_definition_history_returns_to_clicked_impl_before_overview() {
     let mut app = review_diff(State::sample_with_patch(
         "@@ -1,2 +1,3 @@\n pub(super) struct Document {}\n impl Document {}\n+// change",
     ));
-    let mut viewer = app.pulls.viewer.borrow_mut();
-    viewer.ctrl_click_in_diff(app.pulls.review_document().unwrap(), 1, 2, 8);
-    drop(viewer);
-    app.poll_background(&ctx);
-    assert_eq!(app.tabs.active().view.line, 1);
+    // Both lines are visible. Repeating the click must not add a second Back stop.
+    for _ in 0..2 {
+        let mut viewer = app.pulls.viewer.borrow_mut();
+        viewer.ctrl_click_in_diff(app.pulls.review_document().unwrap(), 1, 2, 8);
+        drop(viewer);
+        app.poll_background(&ctx);
+        assert_eq!(app.tabs.active().view.line, 1);
+    }
     app.apply(Cmd::PullRequest(Event::Expand(248)));
     for (cmd, expected) in [(Cmd::Back, 2), (Cmd::Forward, 1), (Cmd::Back, 2)] {
         app.apply(cmd);
@@ -655,6 +658,28 @@ fn pr_definition_history_returns_to_clicked_impl_before_overview() {
         app.tabs.active().view.kind,
         ViewKind::Internal(InternalPage::PullRequest(248))
     );
+}
+
+#[test]
+fn same_definition_from_another_usage_returns_to_the_new_line() {
+    let mut app = review_diff(State::sample_with_patch(
+        "@@ -1,2 +1,3 @@\n struct Document {}\n impl Document {}\n+fn use_it(_: Document) {}",
+    ));
+    for (line, column) in [(2, 8), (3, 15)] {
+        app.pulls.viewer.borrow_mut().ctrl_click_in_diff(
+            app.pulls.review_document().unwrap(),
+            1,
+            line,
+            column,
+        );
+        app.poll_background(&egui::Context::default());
+        assert_eq!(app.tabs.active().view.line, 1);
+    }
+    for line in [3, 2] {
+        app.apply(crate::ui::Cmd::Back);
+        app.poll_background(&egui::Context::default());
+        assert_eq!(app.tabs.active().view.line, line);
+    }
 }
 
 #[test]
