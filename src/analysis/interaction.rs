@@ -339,6 +339,7 @@ mod tests {
             ("imports.py", "from pathlib import Path", "from", false),
             ("story.js", "const view = new Definition();", "new", false),
             ("lib.rs", "fn new() -> Self { Self }", "new", true),
+            ("lib.rs", "/* 🦀🦀 */ fn new() {}", "new", true),
             (
                 "lib.rs",
                 "PatchNavigation::File { file, from } => {",
@@ -360,7 +361,8 @@ mod tests {
                 tokens: &colors.lines[0],
                 index: None,
             };
-            let hit = line.target(text.find(name).unwrap() + 1);
+            let (prefix, _) = text.split_once(name).unwrap();
+            let hit = line.target(prefix.chars().count() + 1);
             assert_eq!(
                 hit.is_some_and(|t| t.actions.kind.supports_type()),
                 eligible,
@@ -384,8 +386,8 @@ mod tests {
             tokens: &colors.lines[0],
             index: Some(&index),
         };
-        let literal = text.find("`item").unwrap() + 1;
-        let expression = text.rfind("item").unwrap();
+        let literal = text.split_once("`item").unwrap().0.chars().count() + 1;
+        let expression = text.rsplit_once("item").unwrap().0.chars().count();
         assert!(!line.allows_mark(literal, literal + 4));
         assert!(line.target(literal).is_none());
         assert!(line.allows_mark(expression, expression + 4));

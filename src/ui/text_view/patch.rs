@@ -1991,7 +1991,7 @@ fn pr_type_hover_skips_strings_and_comments_in_rust_macros() {
         path,
         r##"@@ -0,0 +1,5 @@
 +fn check(input: &str) {
-+    assert!(input.contains(r#"{"assistant":"[Reply target of the final user message]\nHomebrew on macOS"}"#));
++    /* 🦀🦀 */ assert!(input.contains(r#"{"assistant":"[Reply target of the final user message]\nHomebrew on macOS"}"#));
 +    assert!(input.contains("assistant"));
 +    // assistant
 +}"##,
@@ -2000,7 +2000,7 @@ fn pr_type_hover_skips_strings_and_comments_in_rust_macros() {
     Arc::make_mut(&mut viewer.indexes.after).rust_hover = Some(client);
     let frame = |v: &mut PatchState, events| hover_frame(&ctx, &document, v, events);
     // The symbol index can arrive before highlighting. A missing color is
-    // insufficient evidence to send a language server request.
+    // insufficient evidence to send a language service request.
     let mut delayed_colors = viewer.colors.take();
     for (line, word) in [
         (2, "assistant"),
@@ -2016,13 +2016,8 @@ fn pr_type_hover_skips_strings_and_comments_in_rust_macros() {
             .iter()
             .find(|g| g.line_no == Some(line))
             .unwrap();
-        let column = row.galley.text().find(word).unwrap();
-        let pos = row.origin
-            + row
-                .galley
-                .pos_from_cursor(egui::text::CCursor::new(column + 1))
-                .center()
-                .to_vec2();
+        let (prefix, _) = row.galley.text().split_once(word).unwrap();
+        let pos = hover_position(&viewer, line, prefix.chars().count() + 1);
         frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
         std::thread::sleep(std::time::Duration::from_millis(210));
         frame(&mut viewer, vec![]);
@@ -2031,7 +2026,8 @@ fn pr_type_hover_skips_strings_and_comments_in_rust_macros() {
             viewer.colors = delayed_colors.take();
         }
         if word == "input" {
-            assert_eq!(reply("input: &str"), (path.into(), 1, 12));
+            // The two emoji each occupy one scalar, two UTF-16 units and four bytes.
+            assert_eq!(reply("input: &str"), (path.into(), 1, 23));
         } else if word == "str" {
             assert!(
                 labels.contains_key("Inferring type…"),
