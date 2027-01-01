@@ -943,6 +943,7 @@ pub(in crate::ui) fn document_toolbar(
                             )
                         };
                         if kit::describe(ui.add(button.min_size(vec2(30., 30.))), label).clicked() {
+                            crate::ui::pulls::file_preview::remember_mode(ui.ctx(), view);
                             *active = matches!(view, Linked | Preview);
                             *linked = view == Linked;
                             if view != Preview {

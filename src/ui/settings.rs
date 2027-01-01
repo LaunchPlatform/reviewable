@@ -624,7 +624,7 @@ pub(super) fn markdown_views(
         ui,
         "eye",
         "Markdown views",
-        "Diffs open in the first view. In Zen, Tab moves forward and Shift+Tab moves back.",
+        "Diffs start in the first view and remember your choice until you quit. In Zen, Tab moves forward and Shift+Tab moves back.",
     );
     ui.horizontal_wrapped(|ui| {
         ui.label("Zen Tab order");

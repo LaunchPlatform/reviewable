@@ -757,6 +757,17 @@ fn view(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
     .map(Event::Theme)
 }
 impl Document {
+    pub(super) fn markdown_mode(self) -> Option<crate::settings::MarkdownMode> {
+        use crate::settings::MarkdownMode;
+        let mode = self.mode?;
+        Some(match self.preview? {
+            MarkdownView::Rendered => MarkdownMode::Preview,
+            MarkdownView::Linked => MarkdownMode::Linked,
+            MarkdownView::Source if mode == super::DiffMode::Split => MarkdownMode::Split,
+            MarkdownView::Source => MarkdownMode::Unified,
+        })
+    }
+
     pub(super) fn previewing(self) -> bool {
         matches!(
             self.preview,

@@ -53,14 +53,7 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &["markdown", "preview", "table"],
             group: "Markdown",
             name: "Review rendered changes",
-            make: || {
-                Box::new(Fixture {
-                    active: true,
-                    before: Some(Preview::SAMPLE_BEFORE),
-                    source: Preview::SAMPLE_AFTER,
-                    ..Fixture::default()
-                })
-            },
+            make: || Box::new(Fixture::review()),
         },
         Story {
             folder: "Integrations/Files",
@@ -196,6 +189,7 @@ struct Fixture {
     path: &'static str,
     source: &'static str,
     active: bool,
+    navigate: bool,
     before: Option<&'static str>,
     mode: DiffMode,
     preview: Preview,
@@ -209,9 +203,22 @@ impl Default for Fixture {
             path: "docs/release.md",
             source: SOURCE,
             active: false,
+            navigate: false,
             before: None,
             mode: DiffMode::Unified,
             preview: Preview::default(),
+        }
+    }
+}
+
+impl Fixture {
+    fn review() -> Self {
+        Self {
+            active: true,
+            navigate: true,
+            before: Some(Preview::SAMPLE_BEFORE),
+            source: Preview::SAMPLE_AFTER,
+            ..Self::default()
         }
     }
 }
@@ -227,6 +234,31 @@ impl StoryState for Fixture {
 
     fn ui(&mut self, ui: &mut egui::Ui) {
         widgets::style(ui);
+        if self.navigate && ui.button("Next file").clicked() {
+            use crate::settings::MarkdownMode;
+            let mode = crate::ui::pulls::file_preview::opening_mode(
+                ui.ctx(),
+                crate::settings::MarkdownViews::default(),
+            );
+            *self = if self.path == "docs/release.md" {
+                Self {
+                    path: "README.md",
+                    before: Some("# Installation"),
+                    source: "# Getting started",
+                    ..Self::review()
+                }
+            } else {
+                Self::review()
+            };
+            self.preview.linked = mode == MarkdownMode::Linked;
+            self.active = matches!(mode, MarkdownMode::Linked | MarkdownMode::Preview);
+            self.mode = if mode == MarkdownMode::Split {
+                DiffMode::Split
+            } else {
+                DiffMode::Unified
+            };
+            ui.ctx().request_repaint();
+        }
         widgets::document_toolbar(
             ui,
             &widgets::Title {

@@ -225,6 +225,21 @@ pub(in crate::ui) struct Preview {
     selection: super::markdown::menu::Selection,
 }
 
+// Temporary egui data survives document and repository changes, but never an app restart.
+const DIFF_MODE: &str = "markdown-diff-mode";
+
+pub(in crate::ui) fn remember_mode(ctx: &egui::Context, mode: crate::settings::MarkdownMode) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(DIFF_MODE), mode));
+}
+
+pub(in crate::ui) fn opening_mode(
+    ctx: &egui::Context,
+    views: crate::settings::MarkdownViews,
+) -> crate::settings::MarkdownMode {
+    ctx.data(|data| data.get_temp(egui::Id::unique(DIFF_MODE)))
+        .unwrap_or(views.order[0])
+}
+
 impl Preview {
     pub(in crate::ui) fn supported(center: &Center) -> bool {
         let path = match center {
@@ -283,6 +298,7 @@ impl Preview {
     fn open(
         &mut self,
         center: &Center,
+        ctx: &egui::Context,
         views: crate::settings::MarkdownViews,
         kind: DocumentKind,
     ) -> Option<crate::ui::DiffMode> {
@@ -300,7 +316,7 @@ impl Preview {
             self.automatic = views.preview_files;
             return None;
         }
-        match views.order[0] {
+        match opening_mode(ctx, views) {
             MarkdownMode::Preview => {
                 self.automatic = true;
                 None
@@ -327,6 +343,7 @@ impl Preview {
         session: Option<&Session>,
         settings: &crate::settings::UserSettings,
         mode: &mut crate::ui::DiffMode,
+        hunk_index: Option<usize>,
     ) -> Option<Action> {
         let Some(s) = session else {
             if self.id.is_some() {
@@ -334,11 +351,16 @@ impl Preview {
             }
             return None;
         };
-        if self.id != Some(s.center.id()) && s.highlight_line.is_some() {
+        // A restored hunk can have a highlight without an explicit line jump.
+        if self.id != Some(s.center.id())
+            && s.highlight_line.is_some()
+            && (hunk_index.is_none() || s.scroll_line.is_some())
+        {
             self.source(&s.center);
         }
         if let Some(initial) = self.open(
             &s.center,
+            ctx,
             settings.markdown_views,
             if matches!(s.center, Center::File { .. }) {
                 DocumentKind::File
@@ -422,6 +444,7 @@ impl State {
         };
         if let Some(initial) = viewer.preview().open(
             center,
+            ctx,
             settings.markdown_views,
             if self.browser.target.is_some() {
                 DocumentKind::File
@@ -819,6 +842,7 @@ mod tests {
 
     #[test]
     fn markdown_opening_preferences_apply_once_per_document() {
+        let ctx = egui::Context::default();
         let mut views = crate::settings::MarkdownViews::default();
         let mut preview = Preview::default();
         let file = Center::file(
@@ -827,10 +851,10 @@ mod tests {
             crate::ui::FileExtent::Full,
         );
         views.preview_files = false;
-        preview.open(&file, views, DocumentKind::File);
+        preview.open(&file, &ctx, views, DocumentKind::File);
         assert!(!preview.active(&file));
         preview.toggle(&file);
-        preview.open(&file, views, DocumentKind::File);
+        preview.open(&file, &ctx, views, DocumentKind::File);
         assert!(preview.active(&file));
         let mut parsed = crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n");
         parsed.sources = Some(crate::diff::RevisionText {
@@ -840,13 +864,29 @@ mod tests {
         let diff = Center::diff("change.md".into(), parsed, super::super::DiffOrigin::GitHub);
         views.order.rotate_left(2);
         assert_eq!(
-            preview.open(&diff, views, DocumentKind::Diff),
+            preview.open(&diff, &ctx, views, DocumentKind::Diff),
             Some(crate::ui::DiffMode::Split)
         );
         assert!(!preview.active(&diff));
         preview.link(&diff);
-        assert_eq!(preview.open(&diff, views, DocumentKind::Diff), None);
+        assert_eq!(preview.open(&diff, &ctx, views, DocumentKind::Diff), None);
         assert!(preview.linked && preview.active(&diff));
+
+        // Another viewer in this app inherits the choice even after a source jump.
+        super::remember_mode(&ctx, crate::settings::MarkdownMode::Linked);
+        preview.source(&diff);
+        let mut other = Preview::default();
+        other.open(&diff, &ctx, views, DocumentKind::Diff);
+        assert!(other.linked && other.active(&diff));
+        other.open(&file, &ctx, views, DocumentKind::File);
+        assert!(!other.active(&file));
+
+        let fresh = egui::Context::default();
+        assert_eq!(
+            other.open(&diff, &fresh, views, DocumentKind::Diff),
+            Some(crate::ui::DiffMode::Split)
+        );
+        assert!(!other.active(&diff));
     }
 
     #[test]

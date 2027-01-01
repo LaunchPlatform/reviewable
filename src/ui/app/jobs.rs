@@ -817,13 +817,14 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    pub(super) fn poll_view(&mut self, ctx: &egui::Context) {
+    pub(super) fn poll_view(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Option<crate::ui::PendingFileLanding> {
         let mut updates = Vec::new();
         let mut disconnected = false;
         let generation = {
-            let Some(wait) = &self.view_wait else {
-                return;
-            };
+            let wait = self.view_wait.as_ref()?;
             loop {
                 match wait.rx.try_recv() {
                     Ok(update) => updates.push(update),
@@ -856,9 +857,8 @@ impl crate::ui::ReviewApp {
                         match result {
                             Ok(prepared) => {
                                 self.install_prepared_view(*prepared);
-                                if let Some(pending) = pending_landing {
-                                    self.apply_pending_file_landing(pending);
-                                }
+                                ctx.request_repaint();
+                                return pending_landing;
                             }
                             Err(err) => {
                                 self.rollback_pending_tabs();
@@ -868,7 +868,7 @@ impl crate::ui::ReviewApp {
                         }
                     }
                     ctx.request_repaint();
-                    return;
+                    return None;
                 }
                 crate::ui::ViewUpdate::Cancelled => {
                     self.view_wait = None;
@@ -877,7 +877,7 @@ impl crate::ui::ReviewApp {
                         self.note_view_load_failed();
                     }
                     ctx.request_repaint();
-                    return;
+                    return None;
                 }
             }
         }
@@ -892,6 +892,7 @@ impl crate::ui::ReviewApp {
             }
             ctx.request_repaint();
         }
+        None
     }
 
     pub(super) fn start_hover_probe(&mut self, path: std::path::PathBuf) {
