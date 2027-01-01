@@ -134,6 +134,7 @@ impl StoryState for AiAnnotationQueue {
         let key = *self.0.get_or_insert_with(|| {
             ai::ai_annotation_queue(
                 ui.ctx(),
+                EXPLANATION_MODEL,
                 &["Why clone the tree here?", "Can two lookups race?"],
             )
         });
@@ -736,6 +737,10 @@ mod tests {
             egui::Shape::Text(t) if t.galley.text().ends_with(text))
             })
         };
+        assert!(
+            visible(super::EXPLANATION_MODEL),
+            "missing AI annotation byline"
+        );
         assert!(visible("Why clone the tree here?"));
         assert!(!visible("Can two lookups race?"));
     }

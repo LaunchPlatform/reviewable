@@ -573,7 +573,11 @@ pub(super) fn select_fixture_model(ctx: &Context) {
     });
 }
 #[cfg(feature = "storybook")]
-pub(super) fn ai_annotation_queue(ctx: &Context, questions: &[&str]) -> u64 {
+pub(super) fn ai_annotation_queue(
+    ctx: &Context,
+    model_display_name: &str,
+    questions: &[&str],
+) -> u64 {
     with(ctx, |s| {
         s.chat_and_notes.tool_tabs.create();
         // A synthetic pending chat turn holds the queue without starting a provider.
@@ -598,14 +602,17 @@ pub(super) fn ai_annotation_queue(ctx: &Context, questions: &[&str]) -> u64 {
             note.editing = false;
         }
         for question in questions {
-            s.send(
-                ctx,
+            let id = s.chat_and_notes.submit(
                 Some(key),
                 ComposerDraft {
                     text: (*question).into(),
                     ..ComposerDraft::default()
                 },
             );
+            if let Some(turn) = s.chat_and_notes.turn(id) {
+                model_display_name.clone_into(&mut turn.model_display_name);
+            }
+            s.enqueue(ctx, id);
         }
         key
     })
