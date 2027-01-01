@@ -1,5 +1,5 @@
 //! A quote owns the selected text. Only its human-readable citation goes to a model.
-use super::{Context, Input, Intent, Location, Range, State, Tab, ViewKind, with};
+use super::{ComposerDraft, Context, Intent, Location, Range, State, Tab, ViewKind, with};
 use crate::ui::kit;
 use egui::{Id, Ui};
 use serde::{Deserialize, Serialize};
@@ -207,9 +207,8 @@ impl State {
             Action::Explain => self.send_with_excerpt(
                 ctx,
                 None,
-                Input {
-                    pending_cli: None,
-                    draft: "Explain this selection.".into(),
+                ComposerDraft {
+                    text: "Explain this selection.".into(),
                     model,
                     quotes: vec![quote],
                 },

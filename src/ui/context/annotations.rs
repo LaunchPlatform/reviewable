@@ -177,14 +177,18 @@ pub(super) fn replacement(args: &serde_json::Value, current: &str) -> Option<Str
 
 impl super::Note {
     pub(super) fn revision_option(&mut self, ui: &mut egui::Ui) {
-        if self.annotation.is_none() || self.input.model < super::MODELS.len() {
+        if self.annotation.is_none() || self.input.model.is_none() {
             self.revision_target = None;
             return;
         }
-        let mut enabled = self.revision_target == Some(self.input.model);
+        let mut enabled = self.revision_target == self.input.model;
         ui.checkbox(&mut enabled, "Revise this note · share current text")
             .on_hover_text("Ask for replacement wording. You choose whether to apply it.");
-        self.revision_target = enabled.then_some(self.input.model);
+        self.revision_target = if enabled {
+            self.input.model.clone()
+        } else {
+            None
+        };
     }
 
     fn change_text(&mut self, text: String) -> bool {
@@ -333,7 +337,7 @@ impl State {
         if let Some(n) = self.book.notes.iter_mut().find(|n| n.key == key) {
             if n.annotation.is_none() {
                 n.editing = false;
-                n.input.model = model;
+                n.input.model = self.book.models.selection(model);
                 n.annotation = Some(proposal);
             }
             n.collapsed = false;
@@ -370,7 +374,7 @@ pub(in crate::ui) fn example(
         });
         let mut note = book.notes.remove(0);
         note.annotation = Some(p);
-        note.input.model = 4;
+        note.input.model = Some(super::ModelSelection::Api(4));
         ui.data_mut(|d| d.insert_temp(id, note));
     }
     if let Some(mut note) = ui.data(|d| d.get_temp::<super::Note>(id)) {

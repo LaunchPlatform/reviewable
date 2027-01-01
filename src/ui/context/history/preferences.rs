@@ -43,7 +43,7 @@ impl Preferences {
         };
         // A picker change must not conflict with model edits in another window.
         let selection = path.with_file_name("ai-selection.json");
-        registry.last = match fs::read(selection) {
+        registry.last_selected = match fs::read(selection) {
             Ok(data) => serde_json::from_slice(&data).ok(),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
@@ -68,7 +68,7 @@ impl Preferences {
 
     pub(super) fn save(&mut self, registry: Registry) -> io::Result<()> {
         let bytes = serde_json::to_vec(&registry)?;
-        if bytes == self.bytes && registry.last == self.committed.last {
+        if bytes == self.bytes && registry.last_selected == self.committed.last_selected {
             return Ok(());
         }
         if bytes != self.bytes {
@@ -79,8 +79,8 @@ impl Preferences {
             Self::replace(&self.path, &bytes)?;
         }
         self.bytes = bytes;
-        if registry.last != self.committed.last
-            && let Some(last) = &registry.last
+        if registry.last_selected != self.committed.last_selected
+            && let Some(last) = &registry.last_selected
         {
             Self::replace(
                 &self.path.with_file_name("ai-selection.json"),

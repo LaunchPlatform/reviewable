@@ -726,13 +726,12 @@ impl State {
         } else {
             super::Intent::Question
         };
-        let input = super::Input {
-            pending_cli: None,
+        let input = super::ComposerDraft {
             quotes: message.quotes.clone(),
-            draft: message.question.clone(),
-            model: message.model,
+            text: message.question.clone(),
+            model: self.book.models.selection(message.model),
         };
-        let unavailable = self.book.models.find(input.model).is_none();
+        let unavailable = input.model.is_none();
         let wrong_repo = message.repo.as_ref() != self.request_repo();
         if unavailable || wrong_repo {
             if let Some(m) = self.book.message(id) {
@@ -750,7 +749,7 @@ impl State {
             m.next = None;
         }
         // Keep unsent work intact even when retrying from another tab.
-        let selected = self.book.sessions.chats[chat].input.model;
+        let selected = self.book.sessions.chats[chat].input.model.take();
         self.book.sessions.select(super::Tab::Chat(chat));
         self.send_at(ctx, thread, input, excerpt, intent, resume);
         let session = &mut self.book.sessions.chats[chat];
@@ -1315,8 +1314,9 @@ mod tests {
         }
         with(&ctx, |s| {
             let mut input = std::mem::take(&mut s.book.sessions.chats[0].input);
-            input.model = s.book.models.connect("Codex", "example");
-            input.draft = "Compare".into();
+            let id = s.book.models.connect("Codex", "example");
+            input.model = s.book.models.selection(id);
+            input.text = "Compare".into();
             s.send(&ctx, None, input);
         });
         let start = std::time::Instant::now();
@@ -1339,7 +1339,7 @@ mod tests {
     }
     #[test]
     fn pending_reply_keeps_thinking_without_cancel_or_streamed_text() {
-        use super::super::{Input, dock::Tool, header, panel::ContextUiState, with};
+        use super::super::{ComposerDraft, dock::Tool, header, panel::ContextUiState, with};
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let delta = Arc::new(super::Mutex::new(super::stream::Delta::default()));
@@ -1348,11 +1348,10 @@ mod tests {
             let model = s.book.models.items[0].id;
             let id = s.book.submit(
                 None,
-                Input {
-                    pending_cli: None,
+                ComposerDraft {
                     quotes: vec![],
-                    model,
-                    draft: "Summarize this PR".into(),
+                    model: s.book.models.selection(model),
+                    text: "Summarize this PR".into(),
                 },
             );
             s.live.jobs.push(super::Job {

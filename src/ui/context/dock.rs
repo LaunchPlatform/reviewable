@@ -697,7 +697,7 @@ mod tests {
         let ai = pos2(380., 60.);
         assert_eq!(drag(ai, pos2(150., 150.)).top, Some(Tool::Ai));
         super::super::with(&ctx, |s| {
-            s.book.sessions.chats[0].input.draft = "unfinished".into();
+            s.book.sessions.chats[0].input.text = "unfinished".into();
         });
         assert_eq!(drag(ai, pos2(150., 640.)).top, Some(Tool::Context));
         let resized = drag(pos2(180., 400.), pos2(180., 540.));
@@ -717,7 +717,7 @@ mod tests {
         assert!(drag(ai, ai).open);
         super::super::with(&ctx, |s| {
             assert_eq!(s.book.sessions.chats.len(), 1);
-            assert_eq!(s.book.sessions.chats[0].input.draft, "unfinished");
+            assert_eq!(s.book.sessions.chats[0].input.text, "unfinished");
             assert_eq!(s.book.sessions.tool(), Tool::Ai);
         });
     }

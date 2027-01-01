@@ -21,16 +21,13 @@ impl Store {
 // A transient CLI or failed concurrent edit may reuse a numeric ID in a
 // later window. Keep the historical label, but never route a retry by that ID.
 fn clear_unavailable(book: &mut Book, saved: &super::models::Registry) {
-    let clear = |id: &mut usize| {
-        if *id >= super::MODELS.len() && !saved.items.iter().any(|m| m.id == *id) {
-            *id = super::MODELS.len();
+    let missing = |id| id >= super::MODELS.len() && !saved.items.iter().any(|m| m.id == id);
+    let clear_input = |input: &mut super::ComposerDraft| {
+        if let Some(super::ModelSelection::Api(id)) = input.model
+            && missing(id)
+        {
+            input.model = None;
         }
-    };
-    let clear_input = |input: &mut super::Input| {
-        if input.model != super::MODELS.len() {
-            input.pending_cli = book.models.cli_keys.get(&input.model).cloned();
-        }
-        clear(&mut input.model);
     };
     for note in &mut book.notes {
         clear_input(&mut note.input);
@@ -38,7 +35,9 @@ fn clear_unavailable(book: &mut Book, saved: &super::models::Registry) {
     for chat in &mut book.sessions.chats {
         clear_input(&mut chat.input);
         for message in &mut chat.messages {
-            clear(&mut message.model);
+            if missing(message.model) {
+                message.model = super::MODELS.len();
+            }
         }
     }
 }
@@ -175,10 +174,11 @@ impl History {
                             break;
                         }
                     }
-                    let settings_failed = preferences.save(snapshot.models.clone()).is_err();
+                    let settings_failed = preferences
+                        .save(std::mem::take(&mut snapshot.models))
+                        .is_err();
                     if save_chats {
                         clear_unavailable(&mut snapshot, preferences.saved());
-                        snapshot.models = super::models::Registry::default();
                     }
                     let chats_failed = save_chats && write(&path, &snapshot).is_err();
                     let lost = settings_failed || chats_failed;
@@ -229,7 +229,33 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::{Book, Context, History, load, with, write};
-    use crate::ui::context::{Input, Status};
+    use crate::ui::context::{ComposerDraft, ModelSelection, Status};
+
+    #[test]
+    fn cli_draft_has_one_stable_model_identity_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("context-v2.json");
+        let ctx = Context::default();
+        let mut history = History::at(path.clone()).unwrap();
+        history.install(&ctx);
+        with(&ctx, |s| {
+            let model = s.book.models.connect("Codex CLI", "large");
+            s.book.models.remember(model);
+            s.book.note(super::super::Location {
+                document: super::super::tests::document(),
+                lines: None,
+            });
+        });
+        history.finish(&ctx);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            saved["notes"][0]["input"],
+            serde_json::json!({
+                "draft": "", "model": {"provider":"Codex CLI","model":"large"}
+            })
+        );
+    }
     #[test]
     fn disconnected_draft_recovers_without_retargeting_retry() {
         let dir = tempfile::tempdir().unwrap();
@@ -242,9 +268,9 @@ mod tests {
             s.book.models.remember(model);
             s.book.submit(
                 None,
-                Input {
-                    model,
-                    ..Input::default()
+                ComposerDraft {
+                    model: s.book.models.selection(model),
+                    ..ComposerDraft::default()
                 },
             );
             s.book.models.connected.clear();
@@ -254,7 +280,7 @@ mod tests {
         let book = &mut restored.book;
         book.models.connect("Grok Build", "large");
         let id = book.models.connect("Codex CLI", "large");
-        assert_eq!(book.model(), id);
+        assert_eq!(book.models.model_id(book.model().as_ref()), id);
         assert!(
             book.models
                 .find(book.sessions.chats[0].messages[0].model)
@@ -269,9 +295,9 @@ mod tests {
         let picked = book.models.connect("Codex CLI", "small");
         book.submit(
             None,
-            Input {
-                model: chat,
-                ..Input::default()
+            ComposerDraft {
+                model: book.models.selection(chat),
+                ..ComposerDraft::default()
             },
         );
         book.models.remember(picked);
@@ -279,8 +305,8 @@ mod tests {
             document: super::super::tests::document(),
             lines: None,
         });
-        assert_eq!(book.notes[0].input.model, picked);
-        assert_eq!(book.model(), chat);
+        assert_eq!(book.notes[0].input.model, book.models.selection(picked));
+        assert_eq!(book.models.model_id(book.model().as_ref()), chat);
     }
     #[test]
     fn picking_an_api_model_without_sending_persists_independently_of_history() {
@@ -291,7 +317,12 @@ mod tests {
         let ctx = Context::default();
         window.install(&ctx);
         crate::ui::kit::install_fonts(&ctx);
-        let (models, id) = crate::ui::context::models::Registry::example();
+        let (mut models, id) = crate::ui::context::models::Registry::example();
+        let mut other = models.items[0].clone();
+        other.model = "other".into();
+        other.name = "Other".into();
+        models.insert(other, None);
+        models.items.swap(0, 1);
         with(&ctx, |s| {
             s.book.sessions.create();
             s.book.models = models.clone();
@@ -306,7 +337,7 @@ mod tests {
         owner.finish(&ctx);
         let restored = History::at(path).unwrap();
         assert!(restored.book.sessions.chats.is_empty());
-        assert_eq!(restored.book.model(), id);
+        assert_eq!(restored.book.model(), Some(ModelSelection::Api(id)));
     }
     #[test]
     fn picked_cli_model_survives_restart_and_registration_order_changes() {
@@ -329,9 +360,12 @@ mod tests {
         super::super::tests::click(&ctx, "Select model");
         super::super::tests::click(&ctx, "Example Large");
         with(&ctx, |s| {
-            assert_eq!(s.book.sessions.chats[0].input.model, usize::MAX);
+            assert_eq!(
+                s.book.sessions.chats[0].input.model,
+                s.book.models.selection(usize::MAX)
+            );
             s.book.sessions.close(0);
-            assert_eq!(s.book.model(), usize::MAX);
+            assert_eq!(s.book.model(), s.book.models.selection(usize::MAX));
             s.book.sessions.select(super::super::Tab::Chat(0));
         });
         first.finish(&ctx);
@@ -340,11 +374,15 @@ mod tests {
         let book = &mut second.book;
         book.models.connect("Grok Build", "example-large");
         book.models.connect("Codex CLI", "example-small");
-        assert!(book.models.find(book.model()).is_none());
+        assert!(
+            book.models
+                .find(book.models.model_id(book.model().as_ref()))
+                .is_none()
+        );
         let correct = book.models.connect("Codex CLI", "example-large");
-        assert_eq!(book.model(), correct);
+        assert_eq!(book.models.model_id(book.model().as_ref()), correct);
         book.sessions.close(0);
-        assert_eq!(book.model(), correct);
+        assert_eq!(book.models.model_id(book.model().as_ref()), correct);
     }
     #[test]
     fn model_preferences_survive_a_second_project_window_without_sharing_chat_writes() {
@@ -379,10 +417,9 @@ mod tests {
             s.book.models.items[0].name = "Stale edit".into();
             s.book.submit(
                 None,
-                Input {
-                    pending_cli: None,
-                    model: id,
-                    draft: "Keep my question".into(),
+                ComposerDraft {
+                    model: s.book.models.selection(id),
+                    text: "Keep my question".into(),
                     quotes: vec![],
                 },
             );
@@ -405,11 +442,10 @@ mod tests {
         let mut book = Book::default();
         let id = book.submit(
             None,
-            Input {
-                pending_cli: None,
+            ComposerDraft {
                 quotes: vec![],
-                draft: "why?".into(),
-                model: 1,
+                text: "why?".into(),
+                model: Some(ModelSelection::Api(1)),
             },
         );
         let message = book.message(id).unwrap();
@@ -434,14 +470,13 @@ mod tests {
         with(&ctx, |s| {
             s.book.submit(
                 None,
-                Input {
-                    pending_cli: None,
+                ComposerDraft {
                     quotes: vec![],
-                    draft: "pending".into(),
-                    model: 1,
+                    text: "pending".into(),
+                    model: Some(ModelSelection::Api(1)),
                 },
             );
-            s.book.sessions.chats[0].input.draft = "resume".into();
+            s.book.sessions.chats[0].input.text = "resume".into();
         });
         assert!(
             History::at(path.clone()).is_err(),
@@ -450,7 +485,7 @@ mod tests {
         writer.finish(&ctx);
         let restored = load(&path).unwrap();
         let chat = &restored.sessions.chats[0];
-        assert_eq!(chat.input.draft, "resume");
+        assert_eq!(chat.input.text, "resume");
         assert_eq!(chat.messages[0].status, Status::Cancelled);
     }
     #[test]
@@ -467,7 +502,7 @@ mod tests {
 #[cfg(test)]
 mod migration {
     use super::{Book, History, load, write};
-    use crate::ui::context::Input;
+    use crate::ui::context::{ComposerDraft, ModelSelection};
     #[test]
     fn old_picker_indices_never_become_real_targets() {
         let dir = tempfile::tempdir().unwrap();
@@ -476,11 +511,10 @@ mod migration {
         let mut book = Book::default();
         book.submit(
             None,
-            Input {
-                pending_cli: None,
+            ComposerDraft {
                 quotes: vec![],
-                draft: "saved question".into(),
-                model: 4,
+                text: "saved question".into(),
+                model: Some(ModelSelection::Api(4)),
             },
         );
         write(&original, &book).unwrap();
@@ -493,8 +527,11 @@ mod migration {
         let ctx = egui::Context::default();
         drop(prior);
         let mut imported = History::at(path.clone()).unwrap();
-        assert_eq!(imported.book.sessions.chats[0].input.model, 3);
-        assert_eq!(load(&original).unwrap().sessions.chats[0].input.model, 4);
+        assert_eq!(imported.book.sessions.chats[0].input.model, None);
+        assert_eq!(
+            load(&original).unwrap().sessions.chats[0].input.model,
+            Some(ModelSelection::Api(4))
+        );
         imported.install(&ctx);
         imported.finish(&ctx);
         std::fs::write(&path, b"broken").unwrap();

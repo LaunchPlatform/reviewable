@@ -13,57 +13,24 @@ use reviewable_ai::{
     provider::{self, Result},
 };
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) enum Selection {
+/// A saved API configuration ID or a model in a CLI provider's catalog.
+/// A CLI connection's window-local ID is never part of a draft.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum ModelSelection {
     Api(usize),
     Cli { provider: String, model: String },
-}
-
-impl Selection {
-    pub(super) fn resolve(&self, registry: &Registry) -> Option<usize> {
-        match self {
-            Self::Api(id) => registry.items.iter().find(|m| m.id == *id && m.available()),
-            Self::Cli { provider, model } => registry
-                .connected
-                .iter()
-                .find(|m| m.root == *provider && m.model == *model && m.available()),
-        }
-        .map(|m| m.id)
-    }
-}
-
-impl Registry {
-    pub(super) fn remember(&mut self, id: usize) {
-        if self.find(id).is_some() {
-            self.last = Some(
-                self.cli_keys
-                    .get(&id)
-                    .cloned()
-                    .unwrap_or(Selection::Api(id)),
-            );
-        }
-    }
-
-    pub(super) fn initial(&self) -> usize {
-        self.find(self.default)
-            .map(|m| m.id)
-            .or_else(|| self.last.as_ref()?.resolve(self))
-            .unwrap_or_default()
-    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(in crate::ui) struct Registry {
     #[serde(skip)]
-    pub(super) last: Option<Selection>,
+    pub(super) last_selected: Option<ModelSelection>,
     pub(super) items: Vec<Target>,
     #[serde(default)]
     pub(super) cli: [super::subscriptions::Preferences; 2],
     #[serde(skip)]
     pub(super) connected: Vec<Target>,
-    // Keep draft identities after disconnect. Only connected targets can send.
-    #[serde(skip)]
-    pub(super) cli_keys: HashMap<usize, Selection>,
     #[serde(skip)]
     ephemeral: usize,
     #[serde(skip)]
@@ -104,6 +71,48 @@ impl Registry {
         }
         Ok(())
     }
+    pub(super) fn selection(&self, id: usize) -> Option<ModelSelection> {
+        let target = self.find(id)?;
+        Some(if self.agent(id) {
+            ModelSelection::Cli {
+                provider: target.root.clone(),
+                model: target.model.clone(),
+            }
+        } else {
+            ModelSelection::Api(id)
+        })
+    }
+
+    pub(super) fn remember(&mut self, id: usize) {
+        if let Some(selection) = self.selection(id) {
+            self.last_selected = Some(selection);
+        }
+    }
+
+    pub(super) fn new_chat_model(&self) -> Option<ModelSelection> {
+        self.selection(self.default)
+            .or_else(|| self.last_selected.clone())
+    }
+
+    /// Resolve only against the matching kind of target. An unavailable choice
+    /// must never silently switch to another provider.
+    pub(super) fn model_id(&self, selection: Option<&ModelSelection>) -> usize {
+        match selection {
+            None => 0,
+            Some(ModelSelection::Api(id))
+                if *id < MODELS.len() || self.items.iter().any(|m| m.id == *id) =>
+            {
+                *id
+            }
+            Some(ModelSelection::Api(_)) => MODELS.len(),
+            Some(ModelSelection::Cli { provider, model }) => self
+                .connected
+                .iter()
+                .find(|target| target.root == *provider && target.model == *model)
+                .map_or(MODELS.len(), |target| target.id),
+        }
+    }
+
     pub(super) fn find(&self, id: usize) -> Option<&Target> {
         self.items
             .iter()
@@ -122,13 +131,6 @@ impl Registry {
         id
     }
     pub(super) fn register(&mut self, id: usize, provider: &str, model: &str) {
-        self.cli_keys.insert(
-            id,
-            Selection::Cli {
-                provider: provider.into(),
-                model: model.into(),
-            },
-        );
         self.connected.push(Target {
             id,
             name: super::subscriptions::short_name(model),
@@ -171,8 +173,8 @@ impl Registry {
         if let Some(previous) = replace
             && let Some(old) = self.items.iter_mut().find(|m| m.id == previous)
         {
-            if self.last == Some(Selection::Api(previous)) {
-                self.last = Some(Selection::Api(model.id));
+            if self.last_selected == Some(ModelSelection::Api(previous)) {
+                self.last_selected = Some(ModelSelection::Api(model.id));
             }
             if self.default == previous {
                 self.default = model.id;

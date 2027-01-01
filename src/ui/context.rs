@@ -16,6 +16,7 @@ use super::worker::Worker;
 use crate::shell::{ViewKind, ViewSnapshot, markdown::Markdown};
 use egui::Context;
 pub use history::History;
+use models::ModelSelection;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 use widgets::{Sessions, Tab};
@@ -24,13 +25,12 @@ use widgets::{Sessions, Tab};
 pub(super) const MODELS: [&str; 3] = ["Claude Sonnet 4", "GPT-5", "Gemini 2.5 Pro"];
 pub(super) const FIRST: u64 = 1 << 62;
 #[derive(Serialize, Deserialize, Clone, Default)]
-struct Input {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pending_cli: Option<models::Selection>,
+struct ComposerDraft {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     quotes: Vec<quotes::Quote>,
-    draft: String,
-    model: usize,
+    #[serde(rename = "draft")]
+    text: String,
+    model: Option<ModelSelection>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -235,20 +235,20 @@ struct Note {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     versions: Vec<String>,
     #[serde(skip)]
-    revision_target: Option<usize>,
+    revision_target: Option<ModelSelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     annotation: Option<annotations::Proposal>,
     key: u64,
     location: Location,
     dismissed: bool,
     collapsed: bool,
-    input: Input,
+    input: ComposerDraft,
     #[serde(skip)]
     editing: bool,
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Book {
-    sessions: Sessions<Input, Message>,
+    sessions: Sessions<ComposerDraft, Message>,
     notes: Vec<Note>,
     #[serde(default)]
     models: models::Registry,
@@ -269,20 +269,6 @@ impl Default for Book {
         }
     }
 }
-impl Input {
-    fn selected(&self, models: &models::Registry) -> usize {
-        if self.model == 0 {
-            models.initial()
-        } else if self.model == MODELS.len()
-            && let Some(cli) = &self.pending_cli
-        {
-            cli.resolve(models).unwrap_or(self.model)
-        } else {
-            self.model
-        }
-    }
-}
-
 impl Book {
     fn note(&mut self, location: Location) -> u64 {
         let key = self.next;
@@ -295,9 +281,9 @@ impl Book {
             location,
             dismissed: false,
             collapsed: false,
-            input: Input {
+            input: ComposerDraft {
                 model: self.annotation_model(),
-                ..Input::default()
+                ..ComposerDraft::default()
             },
             editing: true,
         });
@@ -309,16 +295,13 @@ impl Book {
             .iter()
             .any(|c| c.messages.iter().any(|m| m.thread == Some(key)))
     }
-    fn annotation_model(&self) -> usize {
-        self.models.last.as_ref().map_or_else(
-            || self.model(),
-            |last| last.resolve(&self.models).unwrap_or_default(),
-        )
+    fn annotation_model(&self) -> Option<ModelSelection> {
+        self.models.last_selected.clone().or_else(|| self.model())
     }
-    fn model(&self) -> usize {
+    fn model(&self) -> Option<ModelSelection> {
         self.sessions.active.map_or_else(
-            || self.models.initial(),
-            |i| self.sessions.chats[i].input.selected(&self.models),
+            || self.models.new_chat_model(),
+            |i| self.sessions.chats[i].input.model.clone(),
         )
     }
     fn message(&mut self, id: u64) -> Option<&mut Message> {
@@ -328,10 +311,10 @@ impl Book {
             .flat_map(|c| &mut c.messages)
             .find(|m| m.id == id)
     }
-    fn submit(&mut self, thread: Option<u64>, input: Input) -> u64 {
+    fn submit(&mut self, thread: Option<u64>, input: ComposerDraft) -> u64 {
         let id = self.next;
         self.next += 1;
-        let model = input.model;
+        let model = self.models.model_id(input.model.as_ref());
         self.sessions.submit(Message {
             prompt: None,
             conversational: true,
@@ -346,7 +329,7 @@ impl Book {
             excerpt: None,
             id,
             thread,
-            question: input.draft,
+            question: input.text,
             quotes: input.quotes,
             repo: None,
             error: String::new(),
@@ -361,7 +344,7 @@ impl Book {
             rendered: None,
         });
         if let Some(i) = self.sessions.active {
-            self.sessions.chats[i].input.model = model;
+            self.sessions.chats[i].input.model = input.model;
         }
         id
     }
@@ -446,17 +429,15 @@ struct State {
     store: Option<history::Store>,
 }
 impl State {
-    fn send(&mut self, ctx: &Context, thread: Option<u64>, input: Input) {
+    fn send(&mut self, ctx: &Context, thread: Option<u64>, input: ComposerDraft) {
         let note = thread.and_then(|key| self.book.notes.iter_mut().find(|n| n.key == key));
         let excerpt = note
             .as_deref()
             .and_then(|n| n.annotation.as_ref())
             .map(annotations::Proposal::excerpt);
         let version = note.and_then(|n| {
-            (n.revision_target.take() == Some(input.model)
-                && excerpt.is_some()
-                && input.model >= MODELS.len())
-            .then_some(n.versions.len())
+            (n.revision_target.take() == input.model && excerpt.is_some() && input.model.is_some())
+                .then_some(n.versions.len())
         });
         self.send_with_excerpt(
             ctx,
@@ -471,7 +452,7 @@ impl State {
         &mut self,
         ctx: &Context,
         thread: Option<u64>,
-        input: Input,
+        input: ComposerDraft,
         excerpt: Option<crate::shell::Excerpt>,
         intent: Intent,
     ) {
@@ -481,7 +462,7 @@ impl State {
         &mut self,
         ctx: &Context,
         thread: Option<u64>,
-        input: Input,
+        input: ComposerDraft,
         excerpt: Option<crate::shell::Excerpt>,
         intent: Intent,
         resume: Option<live::Cursor>,
@@ -877,11 +858,10 @@ pub(super) fn explain(
         s.send_with_excerpt(
             ctx,
             Some(key),
-            Input {
-                pending_cli: None,
+            ComposerDraft {
                 quotes: vec![],
                 model: s.book.model(),
-                draft: format!("Explain the {} `{}` here.", target.kind, hover.name),
+                text: format!("Explain the {} `{}` here.", target.kind, hover.name),
             },
             Some(crate::shell::Excerpt {
                 start: hover.start,

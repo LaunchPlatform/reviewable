@@ -1,4 +1,7 @@
-use super::{Book, Document, Input, Location, Range, State, Status, Tab, ViewKind, render};
+use super::{
+    Book, ComposerDraft, Document, Location, ModelSelection, Range, State, Status, Tab, ViewKind,
+    render,
+};
 use crate::ui::{
     fixtures,
     viewer::{self, BlockSpan, Strip},
@@ -19,12 +22,21 @@ pub(super) fn document() -> Document {
         original_oid: None,
     }
 }
-fn question(model: usize) -> Input {
-    Input {
-        pending_cli: None,
+fn cli_question() -> ComposerDraft {
+    ComposerDraft {
+        model: Some(ModelSelection::Cli {
+            provider: "Codex".into(),
+            model: "fixture".into(),
+        }),
+        text: "why?".into(),
+        ..ComposerDraft::default()
+    }
+}
+fn question(model: usize) -> ComposerDraft {
+    ComposerDraft {
         quotes: vec![],
-        model,
-        draft: "why?".into(),
+        model: Some(ModelSelection::Api(model)),
+        text: "why?".into(),
     }
 }
 
@@ -49,7 +61,7 @@ fn delayed_reply_keeps_its_source_and_chat_when_the_user_switches() {
     assert_eq!(s.book.sessions.active, Some(other));
     let chats = &s.book.sessions.chats;
     assert_eq!(chats.len(), 2);
-    assert_eq!(chats[0].input.model, 2);
+    assert_eq!(chats[0].input.model, Some(ModelSelection::Api(2)));
     assert_eq!(chats[0].messages[0].answer, "answer");
     assert_eq!(chats[0].messages[0].thread, Some(thread));
     assert_eq!(chats[1].messages[0].status, Status::Pending);
@@ -79,10 +91,10 @@ fn file_and_range_cards_use_distinct_rows_and_diff_sides() {
     };
     s.whole();
     let file = s.focus.unwrap();
-    s.book.notes[0].input.draft = "file draft".into();
+    s.book.notes[0].input.text = "file draft".into();
     s.whole();
     assert_eq!(s.book.notes.len(), 1);
-    assert_eq!(s.book.notes[0].input.draft, "file draft");
+    assert_eq!(s.book.notes[0].input.text, "file draft");
     assert_eq!(s.book.notes[0].location.destination().line, 0);
     assert_eq!(
         s.book.notes[0].location.source_label(None),
@@ -185,7 +197,7 @@ fn reopening_a_closed_chat_preserves_models_drafts_and_thread_identity() {
         }),
     });
     book.submit(Some(key), question(1));
-    book.sessions.chats[0].input.draft = "unfinished".into();
+    book.sessions.chats[0].input.text = "unfinished".into();
     book.sessions.close(0);
     book.submit(None, question(2));
     let mut restored: Book = serde_json::from_slice(&serde_json::to_vec(&book).unwrap()).unwrap();
@@ -193,8 +205,8 @@ fn reopening_a_closed_chat_preserves_models_drafts_and_thread_identity() {
     restored.sessions.select(Tab::Chat(0));
     let original = &restored.sessions.chats[0];
     assert!(original.open);
-    assert_eq!(original.input.draft, "unfinished");
-    assert_eq!(original.input.model, 1);
+    assert_eq!(original.input.text, "unfinished");
+    assert_eq!(original.input.model, Some(ModelSelection::Api(1)));
     assert_eq!(original.messages.len(), 1);
     assert_eq!(original.messages[0].thread, Some(restored.notes[0].key));
     assert_eq!(restored.notes[0].location.source_label(None), "cache.rs:3");
@@ -215,8 +227,11 @@ fn closing_an_unsent_file_question_hides_it_until_the_toolbar_reopens_it() {
     );
     state.whole();
     assert_eq!(state.book.notes.len(), 1);
-    assert_eq!(state.book.notes[0].input.draft, "why?");
-    assert_eq!(state.book.notes[0].input.model, 2);
+    assert_eq!(state.book.notes[0].input.text, "why?");
+    assert_eq!(
+        state.book.notes[0].input.model,
+        Some(ModelSelection::Api(2))
+    );
 }
 #[test]
 fn source_link_replaces_an_unrelated_symbol_address() {
@@ -584,7 +599,7 @@ fn annotation_collapse_tracks_the_card_edge_across_reply_states() {
             let note = s.book.notes.iter_mut().find(|n| n.key == key).unwrap();
             note.collapsed = collapsed;
             note.editing = editing;
-            note.input.draft = draft.into();
+            note.input.text = draft.into();
         });
         let mut shapes = Vec::new();
         for _ in 0..4 {
@@ -688,11 +703,10 @@ fn retry_preserves_the_chat_draft_and_original_model() {
     let model = state.book.models.items[0].id;
     let first = state.book.submit(None, question(model));
     state.cancel(first);
-    state.book.sessions.chats[0].input = Input {
-        pending_cli: None,
+    state.book.sessions.chats[0].input = ComposerDraft {
         quotes: vec![],
-        draft: "unfinished".into(),
-        model: 2,
+        text: "unfinished".into(),
+        model: Some(ModelSelection::Api(2)),
     };
     state.book.sessions.create();
     let ctx = egui::Context::default();
@@ -706,8 +720,8 @@ fn retry_preserves_the_chat_draft_and_original_model() {
     state.retry(&ctx, first);
     assert_eq!(state.book.sessions.active, Some(0));
     let chat = &state.book.sessions.chats[0];
-    assert_eq!(chat.input.draft, "unfinished");
-    assert_eq!(chat.input.model, 2);
+    assert_eq!(chat.input.text, "unfinished");
+    assert_eq!(chat.input.model, Some(ModelSelection::Api(2)));
     assert_eq!(chat.messages[0].status, Status::Cancelled);
     assert_ne!(chat.messages[1].id, first);
     assert_eq!(chat.messages[1].model, model);
@@ -774,11 +788,10 @@ fn configured_model_sends_on_first_submit_without_a_second_click() {
         s.document = Some(document());
         let prior = s.book.submit(
             None,
-            Input {
-                pending_cli: None,
+            ComposerDraft {
                 quotes: vec![],
-                draft: "private question".into(),
-                model,
+                text: "private question".into(),
+                model: Some(ModelSelection::Api(model)),
             },
         );
         let message = s.book.message(prior).unwrap();
@@ -931,7 +944,7 @@ fn hover_explanation_preserves_the_original_occurrence_and_definition_on_retry()
     super::with(&ctx, |s| {
         assert!(s.open);
         let chat = &s.book.sessions.chats[0];
-        assert_eq!(chat.input.draft, "why?");
+        assert_eq!(chat.input.text, "why?");
         let id = chat.messages[0].id;
         s.cancel(id);
         s.retry(&ctx, id);
@@ -1353,11 +1366,10 @@ pub(super) fn ask_selection(
         s.send_with_excerpt(
             &ctx,
             Some(key),
-            Input {
-                pending_cli: None,
+            ComposerDraft {
                 quotes: vec![],
-                model: s.book.models.items[0].id,
-                draft: question.into(),
+                model: Some(ModelSelection::Api(s.book.models.items[0].id)),
+                text: question.into(),
             },
             Some(crate::shell::Excerpt { start: 8, end: 14 }),
             super::Intent::Question,
@@ -1597,7 +1609,7 @@ fn start_revision(ctx: &egui::Context, root: String) -> (u64, u64) {
             lines: Some(lines),
         });
         s.book.notes[0].annotation = proposed.pop();
-        s.book.notes[0].revision_target = Some(model);
+        s.book.notes[0].revision_target = Some(ModelSelection::Api(model));
         s.send(ctx, Some(key), question(model));
         (key, s.book.sessions.chats[0].messages[0].id)
     })
@@ -2260,9 +2272,9 @@ fn mouse_quote_preserves_draft_and_reversed_unicode_selection() {
     super::with(&ctx, |s| {
         assert_eq!(s.book.sessions.selected, Tab::Chat(0));
         let chat = &s.book.sessions.chats[0];
-        assert_eq!(chat.input.draft, "why?");
+        assert_eq!(chat.input.text, "why?");
         assert_eq!(chat.input.quotes[0].text, "東京\na");
-        assert_eq!(chat.input.model, 1);
+        assert_eq!(chat.input.model, Some(ModelSelection::Api(1)));
         assert!(chat.messages.is_empty());
     });
 }
@@ -2295,7 +2307,7 @@ fn typing_after_quoting_appends_below_the_new_quote() {
     paint(vec![]);
     paint(vec![egui::Event::Text("explain".into())]);
     super::with(&ctx, |s| {
-        assert_eq!(s.book.sessions.chats[0].input.draft, "why?explain");
+        assert_eq!(s.book.sessions.chats[0].input.text, "why?explain");
     });
 }
 
@@ -2433,11 +2445,10 @@ fn ask_large(
         s.send(
             &ctx,
             s.focus,
-            Input {
-                pending_cli: None,
+            ComposerDraft {
                 quotes: vec![],
-                model: s.book.models.items[0].id,
-                draft: "Annotate changes".into(),
+                model: Some(ModelSelection::Api(s.book.models.items[0].id)),
+                text: "Annotate changes".into(),
             },
         );
         s.book.sessions.chats[0].messages[0].id
@@ -2627,7 +2638,7 @@ fn explain_selection_keeps_the_unsent_draft_and_jumps_to_the_original_side() {
     );
     super::with(&ctx, |s| {
         let chat = &s.book.sessions.chats[0];
-        assert_eq!(chat.input.draft, "why?");
+        assert_eq!(chat.input.text, "why?");
         assert_eq!(chat.input.quotes[0].text, "keep me");
         assert_eq!(chat.messages[0].quotes.len(), 1);
         assert_eq!(chat.messages[0].quotes[0].text, "return previous;");
@@ -2660,7 +2671,7 @@ fn removing_a_quote_keeps_the_typed_question() {
     click(&ctx, "×");
     super::with(&ctx, |s| {
         let input = &s.book.sessions.chats[0].input;
-        assert_eq!(input.draft, "why?");
+        assert_eq!(input.text, "why?");
         assert!(input.quotes.is_empty());
     });
 }
@@ -2669,8 +2680,8 @@ fn removing_a_quote_keeps_the_typed_question() {
 fn subscription_send_dispatches_without_a_second_click() {
     let ctx = egui::Context::default();
     let id = super::with(&ctx, |s| {
-        let model = s.book.models.connect("Codex", "fixture");
-        s.send(&ctx, None, question(model));
+        s.book.models.connect("Codex", "fixture");
+        s.send(&ctx, None, cli_question());
         s.book.sessions.chats[0].messages[0].id
     });
     let start = std::time::Instant::now();
@@ -2725,7 +2736,7 @@ fn api_shortcut_inspects_method_body_and_offers_read_only_tools() {
             base: false,
         }));
         let mut input = question(s.book.models.items[0].id);
-        input.draft = "?".into();
+        input.text = "?".into();
         s.send(&ctx, s.focus, input);
     });
     let json = receive_request(&ctx, &listener);
@@ -3030,8 +3041,8 @@ fn first_question_names_the_chat_from_its_pull_and_respects_a_manual_name() {
         s.send(
             &ctx,
             None,
-            Input {
-                draft: "Why does the cache expire?".into(),
+            ComposerDraft {
+                text: "Why does the cache expire?".into(),
                 ..question(0)
             },
         );
@@ -3054,9 +3065,9 @@ fn cannot_close_a_chat_and_strand_queued_edits() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
     let waiting = super::with(&ctx, |s| {
-        let model = s.book.models.connect("Codex", "fixture");
-        s.send(&ctx, None, question(model));
-        s.send(&ctx, None, question(model));
+        s.book.models.connect("Codex", "fixture");
+        s.send(&ctx, None, cli_question());
+        s.send(&ctx, None, cli_question());
         let id = s.book.sessions.chats[0].messages[1].id;
         s.queue_action(super::widgets::QueueAction::Edit(id));
         id
@@ -3077,15 +3088,15 @@ fn cannot_close_a_chat_and_strand_queued_edits() {
 fn busy_preparation_does_not_delay_naming_another_tab() {
     let ctx = egui::Context::default();
     let mut s = State::default();
-    let model = s.book.models.connect("Codex", "fixture");
-    s.send(&ctx, None, question(model));
+    s.book.models.connect("Codex", "fixture");
+    s.send(&ctx, None, cli_question());
     let other = s.book.sessions.create();
     s.send(
         &ctx,
         None,
-        Input {
-            draft: "Which cache?".into(),
-            ..question(model)
+        ComposerDraft {
+            text: "Which cache?".into(),
+            ..cli_question()
         },
     );
     let chat = &s.book.sessions.chats[other];
@@ -3098,9 +3109,9 @@ fn composer_keeps_focus_when_the_last_queue_row_leaves() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
     let waiting = super::with(&ctx, |s| {
-        let model = s.book.models.connect("Codex", "fixture");
-        s.send(&ctx, None, question(model));
-        s.send(&ctx, None, question(model));
+        s.book.models.connect("Codex", "fixture");
+        s.send(&ctx, None, cli_question());
+        s.send(&ctx, None, cli_question());
         s.focus_chat = Some(0);
         s.book.sessions.chats[0].messages[1].id
     });
@@ -3127,6 +3138,6 @@ fn composer_keeps_focus_when_the_last_queue_row_leaves() {
     frame(vec![]);
     frame(vec![egui::Event::Text(" second".into())]);
     super::with(&ctx, |s| {
-        assert_eq!(s.book.sessions.chats[0].input.draft, "first second");
+        assert_eq!(s.book.sessions.chats[0].input.text, "first second");
     });
 }
