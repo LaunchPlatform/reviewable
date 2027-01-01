@@ -881,6 +881,22 @@ mod tests {
                     _ => None,
                 })
                 .unwrap();
+            let shows = |output: &egui::FullOutput, value: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == value))
+            };
+            assert!(!shows(&first, url));
+            frame(vec![Event::PointerMoved(pos)]);
+            // Advance past the hover delay and tooltip fade without sleeping.
+            for _ in 0..60 {
+                frame(vec![]);
+            }
+            let hovered = frame(vec![]);
+            assert!(shows(&hovered, "Link destination changed"));
+            assert!(shows(&hovered, "https://example.org/old"));
+            assert!(shows(&hovered, url));
             let button = |pressed| Event::PointerButton {
                 pos,
                 button: PointerButton::Primary,

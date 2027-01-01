@@ -20,7 +20,7 @@ fn prose(block: &Block) -> Option<&Cell> {
     .then_some(cell)
 }
 
-fn fragment(span: &Span, text: &str, revision: Option<LineKind>) -> Span {
+pub(super) fn fragment(span: &Span, text: &str, revision: Option<LineKind>) -> Span {
     Span {
         text: text.into(),
         style: span.style.clone(),
@@ -205,16 +205,11 @@ pub(super) fn merge(a: &Cell, b: &Cell) -> Option<(usize, Cell)> {
         return None;
     }
     let (old, new) = (visible_text(a), visible_text(b));
-    let annotated = super::destinations::comparison(a, b);
     if old == new {
-        let (left, right) = annotated?;
-        let cell = if right.destinations.len() < left.destinations.len() {
-            left
-        } else {
-            right
-        };
+        let cell = super::destinations::unchanged_text(a, b)?;
         return Some((letters(&old).max(1), cell));
     }
+    let annotated = super::destinations::comparison(a, b);
     let (a, b) = annotated
         .as_ref()
         .map_or((a, b), |(left, right)| (left, right));

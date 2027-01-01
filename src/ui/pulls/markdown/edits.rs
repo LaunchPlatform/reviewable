@@ -365,6 +365,45 @@ mod tests {
     }
 
     #[test]
+    fn removing_one_link_does_not_redirect_it_to_its_neighbor() {
+        let old = Markdown::parse("Read [one](a) and [two](b).");
+        let new = Markdown::parse("Read one and [two](https://example.org/c).");
+        let cell = revision(&old.0[0], &new.0[0]).unwrap();
+        let changes: Vec<_> = cell
+            .spans
+            .iter()
+            .filter_map(|s| {
+                let Some(crate::shell::markdown::Link::Changed(change)) = &s.link else {
+                    return None;
+                };
+                Some((s.text.as_str(), change.before.as_ref(), change.web_target()))
+            })
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                ("one", "a", None),
+                ("two", "b", Some("https://example.org/c"))
+            ]
+        );
+    }
+
+    #[test]
+    fn changed_url_does_not_hide_a_strikethrough_removal() {
+        let old = Markdown::parse("~~Deprecated~~ [guide](old)");
+        let new = Markdown::parse("Deprecated [guide](new)");
+        assert!(revision(&old.0[0], &new.0[0]).is_none());
+    }
+
+    #[test]
+    fn moved_link_marks_removal_and_addition_separately() {
+        let old = Markdown::parse("Read [one](a) and two.");
+        let new = Markdown::parse("Read one and [two](b).");
+        let cell = revision(&old.0[0], &new.0[0]).unwrap();
+        assert_eq!(targets(&cell), [("a", ""), ("", "b")]);
+    }
+
+    #[test]
     fn swapped_targets_follow_their_labels() {
         let old = Markdown::parse("See [one](a) and [two](b).");
         let new = Markdown::parse("See [one](b) and [two](a).");
