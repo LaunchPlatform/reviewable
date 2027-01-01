@@ -337,6 +337,33 @@ mod tests {
     use crate::shell::markdown::Markdown;
 
     #[test]
+    fn short_label_anchors_unrelated_paths() {
+        let old = Markdown::parse("[x](oldname)");
+        let new = Markdown::parse("[x](newpath)");
+        let cell = revision(&old.0[0], &new.0[0]).unwrap();
+        assert_eq!(visible_text(&cell), "x (oldname newpath)");
+    }
+
+    #[test]
+    fn web_target_and_nearby_word_change_together() {
+        let old = Markdown::parse("Read [docs](https://example.org/old) today.");
+        let new = Markdown::parse("Read [docs](https://example.org/new) tomorrow.");
+        let cell = revision(&old.0[0], &new.0[0]).unwrap();
+        assert_eq!(
+            visible_text(&cell),
+            "Read docs (https://example.org/old new) today tomorrow."
+        );
+    }
+
+    #[test]
+    fn swapped_targets_follow_their_labels() {
+        let old = Markdown::parse("See [one](a) and [two](b).");
+        let new = Markdown::parse("See [one](b) and [two](a).");
+        let cell = revision(&old.0[0], &new.0[0]).unwrap();
+        assert_eq!(visible_text(&cell), "See one (a b) and two (b a).");
+    }
+
+    #[test]
     fn label_and_target_edits_show_both_renames() {
         let old = Markdown::parse(
             "See the billing restrictions in [subscription support](docs/subscription-agents.md).",
