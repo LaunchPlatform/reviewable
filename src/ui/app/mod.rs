@@ -202,6 +202,7 @@ impl super::ReviewApp {
             branch_stats_generation: 0,
             repaint_ctx: repaint_lock,
             nav_mode: super::NavMode::Off,
+            pan_keys: super::text_view::PanKeys::default(),
             fullscreen: super::Fullscreen::Off,
             line_wrap: super::text_view::LineWrap::Scroll,
             os_fullscreen: super::OsFullscreenSync::Idle,

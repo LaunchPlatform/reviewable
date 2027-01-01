@@ -177,6 +177,7 @@ pub struct ReviewApp {
     branch_stats_generation: u64,
     repaint_ctx: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
     nav_mode: NavMode,
+    pan_keys: text_view::PanKeys,
     fullscreen: Fullscreen,
     /// Soft wrap for source lines wider than the code pane.
     line_wrap: text_view::LineWrap,
@@ -1523,6 +1524,7 @@ enum PendingMinimapScroll {
 
 #[derive(Default)]
 struct CodeState {
+    pan: text_view::HorizontalPan,
     preview: pulls::file_preview::Preview,
     agent_blocks: Vec<viewer::LineAttachment>,
     source_flash: Option<context::SourceFlash>,

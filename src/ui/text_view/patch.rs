@@ -147,6 +147,10 @@ impl PatchState {
         self.search
             .open(self.painted_mode(), Some(center), &mut self.code);
     }
+    pub(in crate::ui) fn pan_code(&mut self, delta: super::PanDelta) {
+        self.code.pan.pending = delta;
+    }
+
     pub(in crate::ui) fn reset_navigation(&mut self) {
         self.nav
             .sync_to_hunk(self.mode(), self.nav.file_view().pulse_side());
