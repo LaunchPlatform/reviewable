@@ -8,7 +8,6 @@ use super::JumpMotion;
 use super::MenuPick;
 use super::SidebarTab;
 use super::SourceDocument;
-use crate::ui::hover_toolbar::ToolbarOffer;
 use crate::ui::kit;
 use crate::ui::kit::column_ui;
 use crate::ui::type_hover::Phase;
@@ -502,25 +501,6 @@ impl super::ReviewApp {
         cmds.extend(right_cmds);
     }
 
-    /// The same hover record the frame stores after a pointer hit in the code view.
-    fn hover_hit_for(&self, hit: &super::IdentHit) -> super::text_view::HoverHit {
-        hover_hit(hit, self.toolbar_offers(hit))
-    }
-
-    fn toolbar_offers(&self, hit: &super::IdentHit) -> ToolbarOffer {
-        let Some(session) = &self.session else {
-            return ToolbarOffer::default();
-        };
-        let pane = hit
-            .inspection_source
-            .unwrap_or(super::inspection::InspectionSource::After);
-        let Some(index) = session.index_for(pane) else {
-            return ToolbarOffer::default();
-        };
-        let file = session.source_path(pane, &hit.file);
-        toolbar_offers(index, file, hit)
-    }
-
     /// Occurrences of the settled hover, in the open file.
     ///
     /// The line on screen has to be that indexed line.
@@ -550,7 +530,9 @@ impl super::ReviewApp {
         if shown != indexed {
             return Vec::new();
         }
-        let byte = super::text_view::column_byte(indexed, hover.start);
+        let Some(byte) = hover.column else {
+            return Vec::new();
+        };
         index.occurrence_marks(file, line, byte, &hover.name)
     }
 
@@ -613,9 +595,8 @@ pub(super) fn place_hover(
     }
 }
 
-pub(super) fn hover_hit(hit: &super::IdentHit, offer: ToolbarOffer) -> super::text_view::HoverHit {
+pub(super) fn hover_hit(hit: &super::IdentHit) -> super::text_view::HoverHit {
     super::text_view::HoverHit {
-        can_show_type: hit.can_show_type,
         name: hit.name.clone(),
         file: hit.file.clone(),
         line: hit.line,
@@ -623,33 +604,10 @@ pub(super) fn hover_hit(hit: &super::IdentHit, offer: ToolbarOffer) -> super::te
         end: hit.end,
         side: hit.side,
         token: hit.token,
-        offer: ToolbarOffer {
-            explain: hit.explain,
-            ..offer
-        },
+        offer: hit.actions,
         column: hit.column,
         role: hit.role,
         inspection_source: hit.inspection_source,
-    }
-}
-
-pub(super) fn toolbar_offers(
-    index: &crate::symbols::SymbolIndex,
-    file: &str,
-    hit: &super::IdentHit,
-) -> ToolbarOffer {
-    if let Some(text) = &hit.removed_line
-        && hit
-            .line
-            .is_none_or(|line| index.line_text(file, line) != Some(text.as_str()))
-    {
-        return ToolbarOffer::default();
-    }
-    ToolbarOffer {
-        explain: None,
-        calls: index.shows_toolbar(&hit.name, file, hit.line, hit.column, hit.role),
-        references: index.offers_references(&hit.name, file, hit.line, hit.column, hit.role),
-        definition: hit.definition == crate::shell::LocalDefinition::Present,
     }
 }
 
@@ -697,7 +655,9 @@ pub(super) fn update_hover_toolbar(
     let ready = current
         .as_mut()
         .is_some_and(|hover| toolbar_ready(ui, hover));
-    let type_target = current.as_ref().filter(|hover| hover.can_show_type);
+    let type_target = current
+        .as_ref()
+        .filter(|hover| hover.offer.kind.supports_type());
     let signature = super::type_hover::update(
         &mut code.type_hover,
         ui.ctx(),
@@ -1645,7 +1605,7 @@ impl super::ReviewApp {
         } else {
             super::text_view::DragState::Idle
         };
-        let hover_hit = hit.map(|hit| self.hover_hit_for(hit));
+        let hover_hit = hit.map(hover_hit);
         let phase = self.hover_phase();
         update_hover_toolbar(
             ui,
@@ -2142,7 +2102,6 @@ mod occurrence_hover_tests {
             ctx.run_ui(input, |ui| {
                 let start = usize::from(x >= 160.) * 6;
                 let hit = text_view::HoverHit {
-                    can_show_type: true,
                     name: "value".into(),
                     file: "main.rs".into(),
                     line: Some(1),
@@ -2215,7 +2174,7 @@ mod occurrence_hover_tests {
         let hit = hit.expect("the pointer is on the parameter in the diff");
         assert_eq!(hit.name, "name");
         assert_eq!(hit.line, Some(param_line));
-        let hover_hit = app.hover_hit_for(&hit);
+        let hover_hit = super::hover_hit(&hit);
         assert_eq!(hover_hit.offer.explain.unwrap().kind, "variable");
         assert!(
             !hover_hit.offer.calls,
@@ -2416,7 +2375,7 @@ mod occurrence_hover_tests {
             let (hit, _) = paint_washes(&mut app, &ctx, 0.2, Some(pointer), &[]);
             let hit = hit.expect("pointer on match binding");
             assert_eq!(hit.name, name);
-            let hover = app.hover_hit_for(&hit);
+            let hover = super::hover_hit(&hit);
             assert!(
                 hover.offer.definition && hover.offer.references && !hover.offer.calls,
                 "{name}"

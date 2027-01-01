@@ -1024,7 +1024,6 @@ fn hover_explanation_preserves_the_original_occurrence_and_definition_on_retry()
         s.chat_and_notes.models.remember(other);
     });
     let hover = crate::ui::Hover {
-        can_show_type: true,
         since: None,
         name: "take".into(),
         file: "cache.rs".into(),

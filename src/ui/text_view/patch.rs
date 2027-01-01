@@ -1836,7 +1836,11 @@ fn pr_type_hover_skips_strings_and_comments_in_rust_macros() {
     };
     let frame = |v: &mut PatchState, events| hover_frame(&ctx, &center, v, events);
     frame(&mut viewer, vec![]);
+    // The symbol index can arrive before highlighting. A missing color is
+    // insufficient evidence to send a language server request.
+    let mut delayed_colors = viewer.colors.take();
     for (line, word) in [
+        (2, "assistant"),
         (2, "assistant"),
         (3, "assistant"),
         (4, "assistant"),
@@ -1860,6 +1864,9 @@ fn pr_type_hover_skips_strings_and_comments_in_rust_macros() {
         std::thread::sleep(std::time::Duration::from_millis(210));
         frame(&mut viewer, vec![]);
         let labels = frame(&mut viewer, vec![]);
+        if delayed_colors.is_some() {
+            viewer.colors = delayed_colors.take();
+        }
         if word == "input" {
             assert_eq!(reply("input: &str"), (path.into(), 1, 12));
         } else if word == "str" {

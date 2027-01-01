@@ -156,6 +156,7 @@ impl Fixture {
             offer: ToolbarOffer {
                 calls: true,
                 references: true,
+                kind: crate::analysis::interaction::Kind::Identifier,
                 definition: true,
                 explain: Some(crate::ui::hover_toolbar::ExplainTarget {
                     kind: "function",

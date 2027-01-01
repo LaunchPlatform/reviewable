@@ -36,7 +36,7 @@ mod deletions;
 mod document;
 mod hover;
 pub(super) mod hunk;
-mod idents;
+
 mod input;
 mod pan;
 pub(in crate::ui) use pan::{HorizontalPan, PanDelta, PanKeys};
@@ -54,6 +54,8 @@ mod wheel;
 mod wrap;
 pub(super) use wrap::{WrapIndex, WrapLines};
 
+#[cfg(test)]
+pub(in crate::ui) use crate::analysis::interaction::column_byte;
 pub(super) use cells::PaneFrame;
 pub(super) use cells::line_at;
 pub(super) use cells::painted_cells;
@@ -67,7 +69,6 @@ pub(super) use hover::finish_hover;
 pub(super) use hover::relocated_token;
 pub(super) use hover::settle_hover;
 pub(super) use hover::toolbar_underline_name;
-pub(in crate::ui) use idents::column_byte;
 #[cfg(test)]
 pub(super) use pointer::ClickKind;
 #[cfg(test)]

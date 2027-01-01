@@ -116,7 +116,6 @@ pub(in crate::ui) fn settle_hover(
             hover.end = hit.end;
             hover.side = hit.side;
             hover.inspection_source = hit.inspection_source;
-            hover.can_show_type = hit.can_show_type;
             hover.offer = hit.offer;
             hover.column = hit.column;
             hover.role = hit.role;

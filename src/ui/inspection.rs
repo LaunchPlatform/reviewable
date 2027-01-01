@@ -1,4 +1,5 @@
 //! Inspection panel. Independent source inspections for both sides of a comparison.
+use crate::analysis::interaction::deleted::{replaced_same_definition, symbol_was_deleted};
 use crate::diff::DiffLine;
 use crate::diff::LineKind;
 use crate::symbols::ReferenceList;
@@ -620,211 +621,6 @@ fn span_stats(lines: &[DiffLine], start: u32, end: u32) -> SpanStats {
         }
     }
     stats
-}
-
-/// The added span at `start` replaces a removed definition of `name`.
-fn replaced_same_definition(lines: &[DiffLine], name: &str, start: u32) -> bool {
-    let Some(index) = lines.iter().position(|line| line.new_no == Some(start)) else {
-        return false;
-    };
-    let mut cursor = index;
-    while cursor > 0 {
-        cursor -= 1;
-        match lines[cursor].kind {
-            LineKind::Removed => {
-                if defines_name(&lines[cursor].text, name) {
-                    return true;
-                }
-            }
-            LineKind::HunkHeader | LineKind::Added | LineKind::Context => break,
-        }
-    }
-    false
-}
-
-fn symbol_was_deleted(lines: &[DiffLine], name: &str) -> bool {
-    let mut removed = false;
-    let mut added = false;
-    for line in lines {
-        if !defines_name(&line.text, name) {
-            continue;
-        }
-        match line.kind {
-            LineKind::Removed => removed = true,
-            LineKind::Added => added = true,
-            LineKind::Context => return false,
-            LineKind::HunkHeader => {}
-        }
-    }
-    removed && !added
-}
-
-fn defines_name(line: &str, name: &str) -> bool {
-    preceded_by(line, name, is_def_keyword)
-}
-
-fn defines_fn(line: &str, name: &str) -> bool {
-    preceded_by(line, name, |word| matches!(word, "fn" | "function"))
-}
-
-/// A removed line can name a callable the After index no longer has.
-///
-/// The hovered line is enough when it is the definition. A call on another
-/// removed line still counts when the base text of this diff defines that
-/// function once. A name the After index can resolve does not need the old
-/// line number, which is not a byte in the review file.
-pub(in crate::ui) fn removed_line_offers_toolbar(
-    index: &crate::symbols::SymbolIndex,
-    file: &str,
-    name: &str,
-    line_text: &str,
-    diff_lines: &[DiffLine],
-) -> bool {
-    if matches!(name, "crate" | "self" | "super") {
-        return false;
-    }
-    if defines_fn(line_text, name) {
-        return true;
-    }
-    if index.shows_toolbar_named(name, file) {
-        return true;
-    }
-    let mut defs = 0usize;
-    for line in diff_lines {
-        if !matches!(line.kind, LineKind::Removed | LineKind::Context) {
-            continue;
-        }
-        if defines_fn(&line.text, name) {
-            defs += 1;
-            if defs > 1 {
-                return false;
-            }
-        }
-    }
-    defs == 1
-}
-
-fn preceded_by(line: &str, name: &str, keyword: impl Fn(&str) -> bool) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-    let bytes = line.as_bytes();
-    let mut search = 0usize;
-    while search < bytes.len() {
-        let Some(at) = line[search..].find(name) else {
-            return false;
-        };
-        let start = search + at;
-        let end = start + name.len();
-        let prev_ok = start == 0 || !is_ident_byte(bytes[start - 1]);
-        let next_ok = end >= bytes.len() || !is_ident_byte(bytes[end]);
-        if prev_ok && next_ok && last_word(&line[..start]).is_some_and(&keyword) {
-            return true;
-        }
-        search = start + name.len().max(1);
-    }
-    false
-}
-
-/// Symbol name to inspect on a deleted line. A definition keyword wins over a call.
-pub(in crate::ui) fn deleted_line_query(text: &str) -> Option<String> {
-    defined_ident(text).or_else(|| first_ident(text))
-}
-
-fn defined_ident(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut index = 0usize;
-    while index < bytes.len() {
-        if is_ident_byte(bytes[index]) && (index == 0 || !is_ident_byte(bytes[index - 1])) {
-            let start = index;
-            while index < bytes.len() && is_ident_byte(bytes[index]) {
-                index += 1;
-            }
-            if is_def_keyword(&text[start..index]) {
-                while index < bytes.len() && !is_ident_byte(bytes[index]) {
-                    index += 1;
-                }
-                let name_start = index;
-                while index < bytes.len() && is_ident_byte(bytes[index]) {
-                    index += 1;
-                }
-                if name_start < index {
-                    let name = &text[name_start..index];
-                    if !is_def_keyword(name) && !name.starts_with(|ch: char| ch.is_ascii_digit()) {
-                        return Some(name.to_owned());
-                    }
-                }
-            }
-        } else {
-            index += 1;
-        }
-    }
-    None
-}
-
-fn first_ident(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut index = 0usize;
-    while index < bytes.len() {
-        if is_ident_byte(bytes[index]) && (index == 0 || !is_ident_byte(bytes[index - 1])) {
-            let start = index;
-            while index < bytes.len() && is_ident_byte(bytes[index]) {
-                index += 1;
-            }
-            let word = &text[start..index];
-            if !is_def_keyword(word) && !word.starts_with(|ch: char| ch.is_ascii_digit()) {
-                return Some(word.to_owned());
-            }
-        } else {
-            index += 1;
-        }
-    }
-    None
-}
-
-fn last_word(prefix: &str) -> Option<&str> {
-    let bytes = prefix.as_bytes();
-    let mut end = bytes.len();
-    while end > 0 && !is_ident_byte(bytes[end - 1]) {
-        end -= 1;
-    }
-    let mut start = end;
-    while start > 0 && is_ident_byte(bytes[start - 1]) {
-        start -= 1;
-    }
-    if start == end {
-        None
-    } else {
-        std::str::from_utf8(&bytes[start..end]).ok()
-    }
-}
-
-fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-fn is_def_keyword(word: &str) -> bool {
-    matches!(
-        word,
-        "fn" | "function"
-            | "func"
-            | "def"
-            | "class"
-            | "struct"
-            | "enum"
-            | "trait"
-            | "type"
-            | "interface"
-            | "const"
-            | "let"
-            | "var"
-            | "impl"
-            | "mod"
-            | "union"
-            | "macro"
-            | "namespace"
-            | "module"
-    )
 }
 
 impl InspectionEvent {
@@ -2078,35 +1874,35 @@ mod tests {
             ),
             "the After index does not contain the deleted function"
         );
-        assert!(super::removed_line_offers_toolbar(
+        assert!(crate::analysis::interaction::deleted::offers_calls(
             &index,
             "lib.rs",
             "last_line",
             definition,
             &parsed.lines
         ));
-        assert!(super::removed_line_offers_toolbar(
+        assert!(crate::analysis::interaction::deleted::offers_calls(
             &index,
             "lib.rs",
             "last_line",
             call,
             &parsed.lines
         ));
-        assert!(!super::removed_line_offers_toolbar(
+        assert!(!crate::analysis::interaction::deleted::offers_calls(
             &index,
             "lib.rs",
             "missing",
             "    missing()",
             &parsed.lines
         ));
-        assert!(super::removed_line_offers_toolbar(
+        assert!(crate::analysis::interaction::deleted::offers_calls(
             &index,
             "lib.rs",
             "first_line",
             "    first_line()",
             &[]
         ));
-        assert!(!super::removed_line_offers_toolbar(
+        assert!(!crate::analysis::interaction::deleted::offers_calls(
             &index,
             "lib.rs",
             "crate",

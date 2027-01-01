@@ -369,3 +369,33 @@ Skills are customizable in settings. A user can define their own skill. The skil
 ## Navigation
 
 12 December 2026. The initial design for Vim-inspired keyboard navigation, levels and views, selection actions, and the floating navigation map is in [Keyboard navigation system](navigation.md). None of it is in the prototype yet.
+
+### Source interactions
+
+A pointer identifies a position in the displayed revision. The viewer chooses
+the pane, path and line, converts the pointer to a character position and passes
+that position to `analysis::interaction::SourceLine::target`. The same query
+serves file views and diffs. It reads the existing syntax index and highlight
+spans without parsing or starting a worker.
+
+The result contains the word, its character range, its source byte, the role
+of that occurrence and the available actions. Use it for the underline, click,
+toolbar and context menu. Keep selection independent so any text can be copied.
+A missing target or an empty action set is an ordinary result.
+
+| Evidence at the position | Expected behavior |
+| --- | --- |
+| Displayed text differs from the indexed line | Ignore the stale target |
+| Parsed identifier | Use the resolver for definitions, references and calls, even inside a template |
+| Highlighted string or comment | Suppress type requests and code actions. Documentation mentions may still identify a binding for highlighting |
+| Code outside the navigation index, such as a primitive type | Allow server hover without inventing a local definition |
+| Neither parsed identifier nor available highlighting | Defer type lookup until evidence arrives |
+
+Language rules belong in the grammar, symbol index or analysis layer. A new
+language should not need a keyword list in the viewer. Provider selection and
+UTF-16 request coordinates live in `analysis::hover`. The viewer owns the delay,
+pointer geometry, click stability and presentation of replies.
+
+For regression tests, vary the language, side, index availability and spelling.
+Use the same word in code and prose, and test the actions independently. See
+`analysis::interaction::tests` and the PR viewer tests in `ui::text_view::patch`.

@@ -28,7 +28,9 @@ mod modules;
 mod occurrences;
 mod packed;
 mod references;
+pub(crate) use modules::is_path_keyword;
 mod resolve;
+pub(crate) use resolve::toolbar_symbol;
 mod rust_types;
 #[cfg(test)]
 mod snapshot_tests;

@@ -572,13 +572,12 @@ pub(super) fn show_deletion_frame(
 }
 
 fn deleted_hit(file: &str, line: &DeletedLine, token: egui::Rect) -> Option<IdentHit> {
-    let name = crate::ui::inspection::deleted_line_query(&line.text)?;
+    let name = crate::analysis::interaction::deleted::deleted_line_query(&line.text)?;
     let byte = line.text.find(&name);
     let start = byte.map_or(0, |byte| line.text[..byte].chars().count());
     Some(IdentHit {
         // This click selects a row, not a hovered occurrence.
-        can_show_type: false,
-        explain: None,
+        actions: crate::analysis::interaction::Actions::default(),
         name: name.clone(),
         file: file.to_owned(),
         line: line.old_no,
@@ -588,14 +587,13 @@ fn deleted_hit(file: &str, line: &DeletedLine, token: egui::Rect) -> Option<Iden
         side: 0,
         token,
         role: NameRole::Value,
-        definition: crate::shell::LocalDefinition::Missing,
+
         jump: false,
         new_tab: false,
         inspection_source: crate::ui::inspection::inspection_source_for_span(
             crate::ui::CodePane::Single,
             Some(LineKind::Removed),
         ),
-        removed_line: Some(line.text.clone()),
     })
 }
 
