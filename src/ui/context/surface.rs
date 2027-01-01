@@ -992,7 +992,7 @@ mod tests {
                         std::sync::Arc::new(s.book.models.clone()),
                     )
                 });
-            })
+            });
         };
         let mut draft = ReviewDraft::from_lines("f", 1, 1, 0, LineOrigin::Review);
         show(&mut draft, "Select model");
