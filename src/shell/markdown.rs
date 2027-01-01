@@ -24,9 +24,9 @@ pub(crate) enum Block {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Quote {
-    Plain,
-    Alert(pulldown_cmark::BlockQuoteKind),
+pub(crate) struct Quote {
+    pub(crate) alert: Option<pulldown_cmark::BlockQuoteKind>,
+    pub(crate) continued: bool,
 }
 
 #[derive(Default, Debug, PartialEq)]
@@ -297,7 +297,10 @@ impl Markdown {
                 continue;
             }
             if cell.spans.is_empty() {
-                cell.quote = quotes.last().copied();
+                cell.quote = quotes.last().map(|&(alert, first)| Quote {
+                    alert,
+                    continued: blocks.len() > first,
+                });
                 cell.indent =
                     u8::try_from(lists.len().saturating_sub(1).min(6)).unwrap_or_default();
             }
@@ -321,14 +324,21 @@ impl Markdown {
                 }
                 Event::Start(Tag::BlockQuote(kind)) => {
                     cell.finish(&mut blocks, None, cancel);
-                    quotes.push(kind.map_or(Quote::Plain, Quote::Alert));
+                    quotes.push((kind, blocks.len()));
                     if let Some(alert) = kind {
-                        cell.quote = Some(Quote::Alert(alert));
+                        cell.quote = Some(Quote {
+                            alert: kind,
+                            continued: false,
+                        });
                         cell.push(format!("{alert:?}\n"), Style::Alert, None);
                     }
                 }
                 Event::End(TagEnd::BlockQuote(_)) => {
                     quotes.pop();
+                    // Resuming the parent starts a new run after the nested quote.
+                    if let Some((_, first)) = quotes.last_mut() {
+                        *first = blocks.len();
+                    }
                 }
                 Event::FootnoteReference(id) => cell.push(format!("[{id}]"), Style::Marker, None),
                 Event::Start(Tag::FootnoteDefinition(id)) => {

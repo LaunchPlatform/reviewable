@@ -58,10 +58,11 @@ impl Revision {
         match self {
             Self::Prose(cells) => {
                 layout.static_row(ui, count, index, |ui| {
-                    for cell in cells {
+                    for (i, cell) in cells.iter().enumerate() {
                         super::line(
                             ui,
                             cell,
+                            cells[..i].last(),
                             None,
                             Some(selection),
                             &mut super::Clicked::default(),
