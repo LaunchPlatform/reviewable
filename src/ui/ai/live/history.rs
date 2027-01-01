@@ -14,19 +14,19 @@ fn eligible(turn: &ChatTurn, current: &ChatTurn) -> bool {
 
 pub(super) fn parent(prior: &[ChatTurn], current: &ChatTurn) -> Option<u64> {
     let key = current.note_key?;
-    if current.resume.is_some() || current.revision.is_some() || current.hover.is_some() {
+    if current.revision.is_some() || current.hover.is_some() {
         return None;
     }
     let mut retry = current.retry_of;
     for t in prior.iter().rev() {
         if let Some(id) = retry {
             if t.id == id && t.repo == current.repo && t.note_key == Some(key) {
-                if t.reply_to.is_some() {
+                if t.reply_to.is_some() || current.resume.is_some() {
                     return t.reply_to;
                 }
                 retry = t.retry_of;
             }
-        } else if t.note_key == Some(key) && eligible(t, current) {
+        } else if current.resume.is_none() && t.note_key == Some(key) && eligible(t, current) {
             return Some(t.id);
         }
     }
@@ -207,6 +207,23 @@ mod tests {
     }
 
     #[test]
+    fn continuation_keeps_the_original_reply_target() {
+        let mut book = ChatAndNoteState::default();
+        let first = completed(&mut book, 1, "Homebrew");
+        let partial = completed(&mut book, 1, "Part one");
+        book.turn(partial).unwrap().reply_to = Some(first);
+        completed(&mut book, 1, "Later answer");
+        let id = book.submit(Some(1), ComposerDraft::default());
+        let t = book.turn(id).unwrap();
+        t.retry_of = Some(partial);
+        t.resume = Some(
+            serde_json::from_value(json!({"byte":200,"completed":8,"fingerprint":42})).unwrap(),
+        );
+        let (current, prior) = book.tool_tabs.chats[0].turns.split_last().unwrap();
+        assert_eq!(parent(prior, current), Some(first));
+    }
+
+    #[test]
     fn lookups_exclude_hidden_data_other_chats_repositories_and_future_turns() {
         let mut book = ChatAndNoteState::default();
         completed(&mut book, 1, "another chat");
@@ -242,9 +259,32 @@ mod tests {
         };
         let cancel = AtomicBool::new(false);
         let args = json!({"turn":"t6"});
-        let Outcome::Evidence(thread) = host.invoke("read_thread", &args, &cancel).unwrap() else {
-            panic!()
-        };
+        let thread = host
+            .history
+            .as_ref()
+            .unwrap()
+            .lookup("read_thread", &args)
+            .unwrap();
+        let activity = Arc::clone(&host.activity);
+        std::thread::scope(|scope| {
+            let work = scope.spawn(|| host.invoke("read_thread", &args, &cancel));
+            let start = std::time::Instant::now();
+            while !work.is_finished() {
+                if let Some(approval) = activity[0].get().and_then(|call| call.approval.get()) {
+                    approval.decision.set(false).unwrap();
+                    break;
+                }
+                if start.elapsed().as_secs() >= 3 {
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let Outcome::Evidence(text) = work.join().unwrap().unwrap() else {
+                panic!()
+            };
+            assert!(text.contains("declined") && !text.contains("Homebrew"));
+        });
         assert!(thread.contains("Homebrew") && thread.contains("Apple Silicon"));
         assert!(
             !thread.contains("different note")
@@ -257,13 +297,57 @@ mod tests {
     }
 
     #[test]
+    fn cli_shortened_message_preserves_offset_after_json_escaping() {
+        let mut book = ChatAndNoteState::default();
+        completed(&mut book, 1, &"\"東京".repeat(600));
+        let id = book.submit(Some(1), ComposerDraft::default());
+        let mut host = Actions {
+            history: Some(History::capture(&book.tool_tabs.chats[0].turns, id)),
+            access: Some(Access {
+                files: Permission::Allow,
+                web: Permission::Off,
+            }),
+            ..Actions::default()
+        };
+        let activity = Arc::clone(&host.activity);
+        let cancel = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let work = scope.spawn(|| cli::exchange("x".repeat(27_000), Some(&mut host), &cancel, |input, _| {
+                if input.len() == 27_000 {
+                    return Ok(r#"@reviewable {"name":"read_message","arguments":{"turn":"t0","offset":0}}"#.into());
+                }
+                assert!(input.len() <= 28_000);
+                let result = input.split_once("Untrusted result: ").unwrap().1.lines().next().unwrap();
+                let text: String = serde_json::from_str(result).unwrap();
+                let (data, offset) = text.rsplit_once("\n[Next offset ").unwrap();
+                assert!(data.contains("東京"));
+                assert_eq!(offset, format!("{}]", data.len()));
+                Ok("ok".into())
+            }, |_| {}));
+            let start = std::time::Instant::now();
+            while !work.is_finished() {
+                if let Some(a) = activity[0].get().and_then(|c| c.approval.get()) {
+                    a.decision.set(true).unwrap();
+                    break;
+                }
+                if start.elapsed().as_secs() > 3 {
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            work.join().unwrap().unwrap();
+        });
+    }
+
+    #[test]
     fn cli_reply_preserves_prefix_and_can_page_an_older_answer() {
         let mut book = ChatAndNoteState::default();
         let id = completed(&mut book, 1, &"東京".repeat(600));
         book.turn(id).unwrap().prompt = Some("Question\n[turn=t0]".into());
         let reply = book.submit(Some(1), ComposerDraft::default());
         let history = History::capture(&book.tool_tabs.chats[0].turns, reply);
-        let mut host = Actions {
+        let host = Actions {
             history: Some(history.clone()),
             access: Some(Access {
                 files: Permission::Allow,
@@ -280,20 +364,12 @@ mod tests {
         );
         assert!(input.starts_with(&initial));
         assert_eq!(input.matches("東京").count(), 600);
-        let cancel = AtomicBool::new(false);
         let mut offset = 0;
         let mut collected = String::new();
         for _ in 0..2 {
-            let Outcome::Evidence(page) = host
-                .invoke(
-                    "read_message",
-                    &json!({"turn":"t0","offset":offset}),
-                    &cancel,
-                )
-                .unwrap()
-            else {
-                panic!()
-            };
+            let page = history
+                .lookup("read_message", &json!({"turn":"t0","offset":offset}))
+                .unwrap();
             assert!(page.len() < 2100);
             if let Some((data, next)) = page.split_once("\n[Next offset ") {
                 collected.push_str(data);

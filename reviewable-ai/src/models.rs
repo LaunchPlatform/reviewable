@@ -37,7 +37,8 @@ pub enum Permission {
 /// Additional access beyond the question and its attachments.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Access {
-    /// Read and search the active review snapshot.
+    /// Read and search the active review snapshot. Off also disables
+    /// chat history lookups, which otherwise require separate approval.
     pub files: Permission,
     /// Fetch public HTTPS resources.
     pub web: Permission,

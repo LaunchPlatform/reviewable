@@ -1695,11 +1695,21 @@ fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
     });
 }
 
-pub(super) fn wait_for_annotation(ctx: &egui::Context, id: u64) {
+fn wait_for_annotation(ctx: &egui::Context, id: u64) {
+    poll_annotation(ctx, id, |_| {});
+}
+
+pub(super) fn poll_annotation(
+    ctx: &egui::Context,
+    id: u64,
+    mut check: impl FnMut(&super::ChatTurn),
+) {
     let start = std::time::Instant::now();
     while super::with(ctx, |s| {
         s.poll_live();
-        s.chat_and_notes.turn(id).unwrap().status == RequestStatus::Pending
+        let turn = s.chat_and_notes.turn(id).unwrap();
+        check(turn);
+        turn.status == RequestStatus::Pending
     }) {
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
         ctx.run_ui(egui::RawInput::default(), |_| {

@@ -1,6 +1,8 @@
 //! Bedrock Converse keeps the full assistant message (including signed reasoning)
 //! paired with its result. Never replay reasoning in another question or log it.
-use super::{ApiModelConfig, BAD, Call, Conversation, REJECTED, Result, Step, Value, bounded};
+use super::{
+    ApiModelConfig, BAD, Call, Conversation, REJECTED, Result, Step, Value, bounded_evidence,
+};
 use crate::bedrock::{append, failure, finish, inference};
 use aws_sdk_bedrockruntime::{
     Client,
@@ -169,8 +171,8 @@ impl Conversation for Session<'_> {
         self.receive(response.stop_reason().as_str(), message)
     }
 
-    fn evidence(&mut self, _: &Call, result: &str) -> Result<()> {
-        let text = bounded(result, self.remaining)?;
+    fn evidence(&mut self, call: &Call, result: &str) -> Result<()> {
+        let text = bounded_evidence(&call.name, &call.arguments, result, self.remaining)?;
         self.remaining -= text.len();
         let block = ToolResultBlock::builder()
             .tool_use_id(self.ids.last().ok_or(BAD)?)

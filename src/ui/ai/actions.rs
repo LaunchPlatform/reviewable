@@ -88,12 +88,17 @@ impl Actions {
                     web::destination(field(args, "url")?)?
                 ),
             ),
-            "read_message" | "read_thread" if self.history.is_some() => (
-                access.files,
-                format!(
-                    "Share earlier questions and answers from this chat and repository?\n{name} {args}"
-                ),
-            ),
+            // Existing file grants never authorize revealing older chat text.
+            "read_message" | "read_thread"
+                if self.history.is_some() && access.files != Permission::Off =>
+            {
+                (
+                    Permission::Ask,
+                    format!(
+                        "Share earlier questions and answers from this chat and repository?\n{name} {args}"
+                    ),
+                )
+            }
             "read_file" | "search_review" => {
                 let files = self.files.as_ref().ok_or(DENIED)?;
                 let scope = if name == "search_review" {

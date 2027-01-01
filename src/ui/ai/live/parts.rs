@@ -145,7 +145,16 @@ impl PreparedRequest {
             .unwrap_or_default();
         let mut room = self.budget().saturating_sub(used);
         if matches!(provider_kind, ProviderKind::Cli) {
-            room = room.min(24000usize.saturating_sub(used));
+            let encoded = self
+                .parts
+                .prompts
+                .iter()
+                .map(|prompt| {
+                    super::cli::prompt(self.system(), prompt, self.tools.as_ref(), &[]).len()
+                })
+                .max()
+                .unwrap_or_default();
+            room = room.min(24_000usize.saturating_sub(encoded));
         }
         for turn in newest_first {
             let cost = if matches!(provider_kind, ProviderKind::Cli) {

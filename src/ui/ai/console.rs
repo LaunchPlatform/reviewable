@@ -275,7 +275,13 @@ impl Console {
             t.status = status;
             t.duration = Some(t.start.elapsed());
             match status {
-                RequestStatus::Complete => result.clone_into(Arc::make_mut(&mut t.answer)),
+                RequestStatus::Complete => {
+                    // Native tool calls return the answer in one piece.
+                    if t.first.is_none() && !result.is_empty() {
+                        t.first = t.duration;
+                    }
+                    result.clone_into(Arc::make_mut(&mut t.answer));
+                }
                 RequestStatus::Failed => result.clone_into(&mut t.error),
                 _ => {}
             }

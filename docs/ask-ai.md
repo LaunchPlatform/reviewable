@@ -48,7 +48,8 @@ bounded excerpt of its question and answer. If space is too tight, the new
 question still carries the reference. Earlier prompts may contain code.
 The selected provider can change between turns. Start a new chat to isolate a topic.
 
-The **Review files and diff** permission also governs these optional lookups.
+Each optional history lookup requires your approval, even with **Review files
+and diff** set to **Allow**. Set it to **Off** to disable these lookups.
 
 - `read_message(turn, offset)` returns up to 2,048 bytes of one turn, starting
   at byte zero. A shortened page gives the next UTF-8 byte offset.
@@ -121,7 +122,8 @@ for lookup attempts, and `reply_target` when applicable (`history`, `excerpt`,
 and current prompts. `initial_request_bytes` measures the initial diagnostic JSON
 across planned parts, excluding subsequent tool rounds and transport headers.
 
-`first_text_ms` measures time to the first visible text. `input_tokens` and
+`first_text_ms` measures time to the first text received by the console,
+which may include reasoning. For a non-streamed answer this is completion time. `input_tokens` and
 `cached_input_tokens` sum provider reports across responses, including tool
 rounds. Missing counts stay null. Some gateways omit usage, and CLI usage
 arriving after completion cannot be attributed to the finished request.

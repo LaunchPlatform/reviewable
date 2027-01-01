@@ -253,19 +253,39 @@ fn append_evidence(
             history -= old.to_string().len();
         }
     }
-    let evidence = bounded(result, budget.saturating_sub(used + history))?;
+    let evidence = bounded_evidence(
+        &call.name,
+        &call.arguments,
+        result,
+        budget.saturating_sub(used + history),
+    )?;
     messages.push(request);
     messages.push(json!({"role":"tool","tool_call_id":id,"content":evidence}));
     Ok(())
 }
 
-fn bounded(result: &str, room: usize) -> Result<String> {
+/// Shorten evidence without dropping a message page's continuation.
+/// The offset counts bytes of the unescaped message, excluding the footer.
+///
+/// # Errors
+/// Returns an error if the context cannot fit a useful result.
+pub fn bounded_evidence(name: &str, args: &Value, result: &str, room: usize) -> Result<String> {
     const MORE: &str = "\n[Result shortened]";
     if result.len() <= room {
         return Ok(result.to_owned());
     }
     if room < 64 {
         return Err(CONTEXT);
+    }
+    if name == "read_message" {
+        // Reserve enough for a full u64 and the footer, including any
+        // shorter footer already present at the end of a partial page.
+        let end = result.floor_char_boundary(room - 36);
+        let next = args["offset"]
+            .as_u64()
+            .and_then(|n| n.checked_add(end as u64))
+            .ok_or(BAD)?;
+        return Ok(format!("{}\n[Next offset {next}]", &result[..end]));
     }
     let end = result.floor_char_boundary(room - MORE.len());
     Ok(format!("{}{MORE}", &result[..end]))
@@ -376,6 +396,28 @@ mod tests {
             Err(LIMIT)
         ));
         assert_eq!(host.0, ROUNDS - 1);
+    }
+
+    #[test]
+    fn shortened_message_preserves_utf8_page_offset() {
+        let mut body = json!({"messages":[{"role":"user","content":"Q"}],"tools":[]});
+        let call = Call {
+            name: "read_message".into(),
+            arguments: json!({"turn":"t4","offset":93}),
+        };
+        append_evidence(
+            &mut body,
+            1,
+            "a",
+            &call,
+            &format!("{}\n[Next offset 2139]", "界".repeat(682)),
+            512,
+        )
+        .unwrap();
+        let text = body["messages"][2]["content"].as_str().unwrap();
+        let (page, next) = text.rsplit_once("\n[Next offset ").unwrap();
+        assert!(page.starts_with('界') && text.len() < 512);
+        assert_eq!(next, format!("{}]", 93 + page.len()));
     }
 
     #[test]

@@ -397,7 +397,19 @@ mod tests {
             );
             s.chat_and_notes.tool_tabs.chats[0].turns.last().unwrap().id
         });
-        ai::tests::wait_for_annotation(&ctx, id);
+        let mut approved = false;
+        ai::tests::poll_annotation(&ctx, id, |turn| {
+            if !approved
+                && let Some(a) = turn
+                    .activity
+                    .as_ref()
+                    .and_then(|calls| calls[0].get())
+                    .and_then(|c| c.approval.get())
+            {
+                a.decision.set(true).unwrap();
+                approved = true;
+            }
+        });
         ai::with(&ctx, |s| {
             let t = s.chat_and_notes.turn(id).unwrap();
             assert_eq!(t.status, RequestStatus::Complete, "{}", t.answer);
@@ -408,6 +420,8 @@ mod tests {
             let r = &logs["requests"][0];
             assert_eq!(r["status"], "Complete");
             assert_eq!(r["history_calls"], 1);
+            assert_eq!((approved, r["first_text_ms"].is_number()), (true, true));
+            assert!(r["first_text_ms"].as_u64() <= r["elapsed_ms"].as_u64());
             assert_eq!(r["input_tokens"], 800);
             assert_eq!(r["cached_input_tokens"], 200);
             assert_eq!(r["reply_target"], "excerpt");
