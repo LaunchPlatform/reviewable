@@ -54,6 +54,13 @@ pub(super) fn stories() -> Vec<Story> {
             folder: "Components/Review",
             tags: &["ai", "markdown"],
             group: "Code annotations",
+            name: "Quoted handoff",
+            make: || Box::new(Handoff::default()),
+        },
+        Story {
+            folder: "Components/Review",
+            tags: &["ai", "markdown"],
+            group: "Code annotations",
             name: "GitHub citations",
             make: || Box::new(Citations::default()),
         },
@@ -287,6 +294,54 @@ impl StoryState for Citations {
         } else if self.job.is_none() {
             self.job = Worker::start("citation-story", ui.ctx().clone(), |cancel| {
                 crate::ui::context::live::links::example(cancel)
+            })
+            .ok();
+        }
+    }
+}
+
+#[derive(Default)]
+struct Handoff {
+    job: Option<crate::ui::worker::Worker<ExampleReply>>,
+    answer: Option<ExampleReply>,
+}
+
+impl StoryState for Handoff {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        use crate::ui::worker::Worker;
+        if let Some(Ok(reply)) = Worker::poll(&mut self.job) {
+            self.answer = Some(reply);
+        }
+        if let Some((text, body)) = &self.answer {
+            ui.set_max_width(ui.available_width().min(620.));
+            ui.spacing_mut().item_spacing.y = 8.;
+            let _ = body.show_answer(ui, None);
+            crate::ui::context::widgets::inline_copy(ui, text, Some(body));
+        } else if self.job.is_none() {
+            self.job = Worker::start("handoff-story", ui.ctx().clone(), |cancel| {
+                let text = "### Handoff prompt
+
+> Review [PR #42](https://github.com/example/project/pull/42), particularly `src/cache.rs`.
+>
+> **Find a simpler way to refresh the cache.**
+>
+> The current implementation calls `refresh()` after every update. Check the following.
+>
+> - Which updates actually change the cached data?
+> - Can we skip duplicate work when updates arrive together?
+> - What happens if a refresh is already running?
+>
+> **Preserve existing behavior.** Include a regression test.
+
+> Separate note for the reviewer.";
+                (
+                    text.to_owned(),
+                    std::sync::Arc::new(crate::shell::markdown::Markdown::agent_reply(
+                        text,
+                        cancel,
+                        |_| None,
+                    )),
+                )
             })
             .ok();
         }

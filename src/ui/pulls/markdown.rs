@@ -11,7 +11,7 @@ mod snippet;
 mod table;
 use super::images::{Images, Source};
 use crate::shell::markdown::{
-    Block, Cell, Diagram, DiagramBudget, Drawing, Link, Markdown as Document, Quote, Span, Style,
+    Block, Cell, Diagram, DiagramBudget, Drawing, Link, Markdown as Document, Span, Style,
 };
 use crate::ui::context::widgets::{Reflow, Rows};
 use egui::{RichText, Ui};
@@ -297,6 +297,7 @@ impl Document {
                 (Some((selection, layout)), blocks)
             });
         let (selection, mut layout) = preview.unzip();
+        let first = blocks.start;
         let mut draw = |ui: &mut Ui, index: usize, block: &Block| match block {
             Block::Plain(source) => {
                 ui.weak("Large table shown as plain text.");
@@ -312,7 +313,11 @@ impl Document {
                     if let Some(key) = key.flatten() {
                         egui::Frame::NONE.show(ui, |ui| prepared_label(ui, cell, key));
                     } else {
-                        line(ui, cell, images, selection, clicked);
+                        let previous = match self.0[first..index].last() {
+                            Some(Block::Line(prev)) => Some(prev),
+                            _ => None,
+                        };
+                        line(ui, cell, previous, images, selection, clicked);
                     }
                 });
             }
@@ -359,10 +364,30 @@ fn prepared_label(ui: &mut Ui, cell: &Cell, key: f32) {
 fn line(
     ui: &mut Ui,
     cell: &Cell,
+    previous: Option<&Cell>,
     images: Option<(&Images, &[Source])>,
     selection: Option<&menu::Selection>,
     clicked: &mut Clicked,
 ) {
+    // Bridge only adjacent lines from the same quote in this rendered range.
+    let mut top = ui.next_widget_position().y;
+    if let Some(quote) = cell.quote
+        && quote.continued
+        && let Some(prev) = previous
+        && prev.quote.is_some_and(|q| q.alert == quote.alert)
+    {
+        let gap = ui.spacing().item_spacing.y;
+        top -= gap;
+        let list_item = |line: &Cell| {
+            matches!(
+                line.spans.first().map(|s| &s.style),
+                Some(Style::Marker | Style::Task(_))
+            )
+        };
+        if list_item(prev) && list_item(cell) {
+            ui.add_space(-gap * 0.5);
+        }
+    }
     let indent = (f32::from(cell.indent) * 18.).min(ui.available_width() * 0.35);
     let margin = if cell.quote.is_some() { 12. } else { 0. };
     let frame = egui::Frame::NONE
@@ -381,15 +406,15 @@ fn line(
         })
         .response
         .rect;
-    if let Some(kind) = cell.quote {
+    if let Some(quote) = cell.quote {
         use pulldown_cmark::BlockQuoteKind as Kind;
-        let color = match kind {
-            Quote::Alert(Kind::Warning | Kind::Caution) => ui.visuals().warn_fg_color,
-            Quote::Alert(_) => ui.visuals().hyperlink_color,
-            Quote::Plain => ui.visuals().weak_text_color(),
+        let color = match quote.alert {
+            Some(Kind::Warning | Kind::Caution) => ui.visuals().warn_fg_color,
+            Some(_) => ui.visuals().hyperlink_color,
+            None => ui.visuals().weak_text_color(),
         };
         ui.painter()
-            .vline(frame.left() + 2., frame.y_range(), (3., color));
+            .vline(frame.left() + 2., top..=frame.bottom(), (3., color));
     }
 }
 
@@ -539,9 +564,10 @@ fn text_job(
                         _ => 1.15,
                     };
                     text = text.strong().size(body_height() * scale);
-                }
-                if strong {
-                    text = text.strong();
+                } else if strong {
+                    // egui's strong() changes color only. Keep the selected body face.
+                    let size = egui::TextStyle::Body.resolve(style).size;
+                    text = text.strong().size(size * 1.1);
                 }
                 if emphasis {
                     text = text.italics();
@@ -635,6 +661,36 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align, clicked: &mut Clicked) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quote_bar_spans_paragraphs_and_bullets_but_stops_between_quotes() {
+        let doc = Document::parse("> **Review**\n>\n> - first\n> - second\n>\n> End\n\n> Separate");
+        let ctx = egui::Context::default();
+        for chat in [false, true] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.spacing_mut().item_spacing.y = 8.;
+                let mut rows = Rows::default();
+                let _ = doc.show_answer(ui, chat.then_some((&mut rows, Reflow::Measure)));
+            });
+            output.textures_delta.clear();
+            let mut bars = Vec::<(f32, f32)>::new();
+            for shape in output.shapes {
+                if let egui::Shape::LineSegment { points: [a, b], .. } = shape.shape
+                    && a.x == b.x
+                {
+                    if let Some(last) = bars.last_mut()
+                        && a.y <= last.1
+                    {
+                        last.1 = last.1.max(b.y);
+                    } else {
+                        bars.push((a.y, b.y));
+                    }
+                }
+            }
+            assert_eq!(bars.len(), 2, "{bars:?}");
+            assert!(bars[0].1 - bars[0].0 > 3. * (bars[1].1 - bars[1].0));
+        }
+    }
 
     #[test]
     fn scrolled_preview_matches_fresh_layout_after_reflow() {
