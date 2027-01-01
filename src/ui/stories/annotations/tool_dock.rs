@@ -613,6 +613,60 @@ mod tests {
     }
 
     #[test]
+    fn queue_icons_show_edit_before_delete_in_chat_and_code() {
+        use super::super::tests::icon;
+        use super::StoryState;
+
+        let examples: [(Box<dyn StoryState>, &str); 2] = [
+            (
+                Box::new(super::Queue::sample()),
+                "What invalidates the cache?",
+            ),
+            (
+                Box::new(super::QueuedAnnotation::default()),
+                "Why clone the tree here?",
+            ),
+        ];
+        for (mut story, question) in examples {
+            let ctx = egui::Context::default();
+            crate::ui::kit::install_fonts(&ctx);
+            ctx.global_style_mut(|style| style.animation_time = 0.);
+            let mut frame = |events| {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.set_width(480.);
+                        story.ui(ui);
+                    },
+                );
+                out.textures_delta.clear();
+                move |label: &str| {
+                    out.shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            egui::Shape::Text(t) if t.galley.text().ends_with(label) => {
+                                Some(t.visual_bounding_rect().center())
+                            }
+                            _ => None,
+                        })
+                        .expect("visible label")
+                }
+            };
+            let hover = frame(vec![])(question);
+            let position = frame(vec![egui::Event::PointerMoved(hover)]);
+            let edit = position(&icon("pencil-simple"));
+            let delete = position(&icon("trash"));
+            assert!(
+                edit.x < delete.x,
+                "{question}: edit {edit:?}, delete {delete:?}"
+            );
+        }
+    }
+
+    #[test]
     fn saving_an_inline_edit_then_deleting_the_last_question_removes_the_card() {
         use super::super::tests::{click_in, icon};
         use super::StoryState;

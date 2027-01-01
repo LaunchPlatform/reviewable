@@ -89,19 +89,28 @@ fn editor(ui: &mut Ui, id: u64, value: &mut String) -> Option<QueueAction> {
 }
 
 fn controls(ui: &mut Ui, actions: HoverActions, id: u64) -> Option<QueueAction> {
-    let delete = actions.show(ui, |ui| {
-        kit::compact_icon_button(ui, "trash", "×", "Delete queued question")
-    });
-    let edit = actions.show(ui, |ui| {
-        kit::compact_icon_button(ui, "pencil-simple", "✎", "Edit question")
-    });
-    if delete.clicked() {
-        Some(QueueAction::Cancel(id))
-    } else if edit.clicked() {
-        Some(QueueAction::Edit(id))
-    } else {
-        None
-    }
+    // Chat right-aligns the group. Keep visual and keyboard order the same in both hosts.
+    let width = 2. * kit::COMPACT_SIZE + ui.spacing().item_spacing.x;
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, kit::COMPACT_SIZE),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            let edit = actions.show(ui, |ui| {
+                kit::compact_icon_button(ui, "pencil-simple", "✎", "Edit question")
+            });
+            let delete = actions.show(ui, |ui| {
+                kit::compact_icon_button(ui, "trash", "×", "Delete queued question")
+            });
+            if edit.clicked() {
+                Some(QueueAction::Edit(id))
+            } else if delete.clicked() {
+                Some(QueueAction::Cancel(id))
+            } else {
+                None
+            }
+        },
+    )
+    .inner
 }
 
 impl Row<'_> {
