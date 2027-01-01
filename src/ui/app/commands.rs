@@ -107,7 +107,7 @@ impl crate::ui::ReviewApp {
             Cmd::CancelOpen => self.cancel_open_repo(),
             Cmd::CancelAnalysis => self.cancel_analysis(),
             Cmd::RecoverDependencies(client, download) => {
-                self.recover_dependencies(&client, download)
+                self.recover_dependencies(&client, download);
             }
             Cmd::CancelDependencies => self.dependency_refresh = None,
             Cmd::CancelReviewAnalysis => self.pulls.cancel_review_analysis(),

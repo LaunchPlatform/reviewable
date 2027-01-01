@@ -88,7 +88,10 @@ pub(in crate::ui) struct PatchState {
     pub(in crate::ui) initial_comment: Option<String>,
     pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
     pub(in crate::ui) initial_source: Option<InspectionSource>,
-    pub(in crate::ui) recovery: Option<(std::sync::Weak<crate::analysis::hover::Client>, bool)>,
+    pub(in crate::ui) recovery: Option<(
+        std::sync::Weak<crate::analysis::hover::Client>,
+        crate::analysis::recovery::Mode,
+    )>,
     chrome: DocumentChrome,
     pub(in crate::ui) project: Option<Arc<SymbolIndex>>,
     pub(in crate::ui) interactive: std::sync::Weak<crate::analysis::hover::Client>,
@@ -2086,8 +2089,8 @@ fn pr_closure_hover_requires_explicit_approval_before_fetch() {
         &AtomicBool::new(false),
     );
     let (client, reply) = crate::analysis::hover::fixture();
-    Arc::make_mut(&mut reviewed.current).rust_hover = Some(client.clone());
-    let _jobs = client.recovery.connect(true);
+    Arc::make_mut(&mut reviewed.current).rust_hover = Some(Arc::clone(&client));
+    client.recovery.missing_fixture(None);
     let center = Center::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
     let mut viewer = PatchState {
         document: Some(center.id()),
@@ -2114,6 +2117,18 @@ fn pr_closure_hover_requires_explicit_approval_before_fetch() {
     frame(&mut viewer, vec![]);
 
     assert_eq!(reply(""), (path.into(), 1, 15));
+    frame(&mut viewer, vec![]);
+    let labels = frame(&mut viewer, vec![]);
+    assert!(
+        labels.keys().any(|text| text.contains("Cargo.lock")),
+        "{labels:?}"
+    );
+    assert!(
+        !labels
+            .keys()
+            .any(|text| text.contains("Download dependencies") || text.contains("Copy command"))
+    );
+    client.recovery.missing_fixture(Some("Cargo.lock"));
     let click = |viewer: &mut PatchState, name: &str| {
         for _ in 0..3 {
             frame(viewer, vec![]);
@@ -2128,9 +2143,9 @@ fn pr_closure_hover_requires_explicit_approval_before_fetch() {
             frame(
                 viewer,
                 vec![
-                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerMoved(*pos),
                     egui::Event::PointerButton {
-                        pos,
+                        pos: *pos,
                         button: egui::PointerButton::Primary,
                         pressed,
                         modifiers: egui::Modifiers::NONE,
@@ -2147,11 +2162,17 @@ fn pr_closure_hover_requires_explicit_approval_before_fetch() {
     assert!(viewer.recovery.is_none());
     click(&mut viewer, "Retry");
     let (server, download) = viewer.recovery.take().unwrap();
-    assert!(!download && server.ptr_eq(&Arc::downgrade(&client)));
+    assert!(
+        download == crate::analysis::recovery::Mode::Reload
+            && server.ptr_eq(&Arc::downgrade(&client))
+    );
     click(&mut viewer, "Download dependencies");
     click(&mut viewer, "Allow once");
     let (server, download) = viewer.recovery.take().unwrap();
-    assert!(download && server.ptr_eq(&Arc::downgrade(&client)));
+    assert!(
+        download == crate::analysis::recovery::Mode::Fetch
+            && server.ptr_eq(&Arc::downgrade(&client))
+    );
 }
 
 #[test]

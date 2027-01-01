@@ -56,6 +56,13 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             folder: "Components/Code",
+            tags: &["inspection", "hover"],
+            group: "Type hover",
+            name: "Missing workspace lockfile",
+            make: || Box::new(Fixture::new(Placement::NoLock)),
+        },
+        Story {
+            folder: "Components/Code",
             tags: &["inspection", "hover", "empty"],
             group: "Type hover",
             name: "Type unavailable",
@@ -128,6 +135,7 @@ pub(super) fn stories() -> Vec<Story> {
 enum Placement {
     Unavailable,
     Missing(bool),
+    NoLock,
     Project(Phase),
     Loading,
     Inline,
@@ -323,7 +331,14 @@ impl StoryState for Fixture {
         let status = match self.placement {
             Placement::Script | Placement::Updates(2 | 3) => Some(Header::Ready(&signature)),
             Placement::Project(phase) => Some(Header::Project(phase)),
-            Placement::Missing(confirm) => Some(Header::Dependencies { confirm }),
+            Placement::NoLock => Some(Header::Dependencies {
+                confirm: false,
+                locked: false,
+            }),
+            Placement::Missing(confirm) => Some(Header::Dependencies {
+                confirm,
+                locked: true,
+            }),
             Placement::Unavailable => Some(Header::Unavailable),
             Placement::Loading | Placement::Updates(1) => Some(Header::Loading),
             _ => info.as_ref().map(Header::Ready),
@@ -335,7 +350,7 @@ impl StoryState for Fixture {
                 DependencyAction::Ask => self.placement = Placement::Missing(true),
                 DependencyAction::Cancel => self.placement = Placement::Missing(false),
                 DependencyAction::Allow | DependencyAction::Reload => {
-                    self.placement = Placement::Typed
+                    self.placement = Placement::Typed;
                 }
                 DependencyAction::Copy => ui.ctx().copy_text("cargo fetch --locked".into()),
             }

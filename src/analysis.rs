@@ -243,6 +243,14 @@ fn run_command_cancellable(
     cmd: &mut Command,
     cancel: &AtomicBool,
 ) -> Result<CommandRun, std::io::Error> {
+    run_command_interactive(cmd, cancel, || {})
+}
+
+fn run_command_interactive(
+    cmd: &mut Command,
+    cancel: &AtomicBool,
+    mut poll: impl FnMut(),
+) -> Result<CommandRun, std::io::Error> {
     if cancel.load(Ordering::Relaxed) {
         return Ok(CommandRun::Cancelled);
     }
@@ -290,6 +298,7 @@ fn run_command_cancellable(
                 stderr,
             }));
         }
+        poll();
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -1264,6 +1273,15 @@ impl Conn {
         true
     }
 
+    fn serve_hover(&mut self, root: &Path) {
+        if let Some(mut inbox) = self.inbox.take() {
+            if inbox.requested() {
+                inbox.serve(self, root);
+            }
+            self.inbox = Some(inbox);
+        }
+    }
+
     fn note(&mut self, message: &Value) {
         if self.kind != AnalyzerKind::Rust {
             self.handle_service_message(message);
@@ -1281,6 +1299,13 @@ impl Conn {
             .and_then(Value::as_bool)
         {
             self.quiescent = quiescent;
+            // During explicit recovery verify the revision before publishing the new epoch.
+            if quiescent
+                && self.inbox.is_none()
+                && let Some(control) = self.rust.control.upgrade()
+            {
+                control.status(&self.rust);
+            }
         }
     }
 }
@@ -1569,7 +1594,7 @@ mod tests {
             next: 1,
             deferred: std::collections::BTreeMap::new(),
             quiescent: false,
-            rust: Default::default(),
+            rust: super::recovery::Workspace::default(),
             stderr: Arc::new(Mutex::new(String::new())),
         };
         let docs = std::collections::HashMap::from([("lib.rs", super::Document::new("foo", uri))]);
@@ -1627,7 +1652,7 @@ mod tests {
             next: 1,
             deferred: std::collections::BTreeMap::new(),
             quiescent: false,
-            rust: Default::default(),
+            rust: super::recovery::Workspace::default(),
             stderr: Arc::new(Mutex::new(String::new())),
         };
         let doc = super::Document::new("a\r\n😀b", uri);
@@ -1679,10 +1704,65 @@ mod tests {
             next: 1,
             deferred: std::collections::BTreeMap::new(),
             quiescent: false,
-            rust: Default::default(),
+            rust: super::recovery::Workspace::default(),
             stderr: Arc::new(Mutex::new(String::new())),
         }
     }
+    #[test]
+    fn dependency_status_follows_late_workspace_events() {
+        use std::sync::mpsc;
+        let root = crate::test_support::TempDir::new("late-status");
+        let (tx, rx) = mpsc::channel();
+        let client = super::hover::start(test_connection(rx), root.to_path_buf(), &[]).unwrap();
+        for (id, message, missing) in [
+            (
+                1,
+                Some("cargo metadata: no matching package named egui found (--offline)"),
+                true,
+            ),
+            (3, None, false),
+        ] {
+            tx.send(json!({"method":"experimental/serverStatus","params":{"quiescent":true,"message":message}})).unwrap();
+            let (wake, done) = mpsc::channel();
+            let _ticket = client
+                .request("lib.rs", 0, 0, move || wake.send(()).unwrap())
+                .unwrap();
+            tx.send(json!({"id":id,"result":{"contents":"let n: usize"}}))
+                .unwrap();
+            tx.send(json!({"id":id+1,"result":null})).unwrap();
+            done.recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap();
+            assert_eq!(client.recovery.missing(), missing);
+        }
+    }
+
+    #[test]
+    fn dependency_recovery_rejects_a_new_head_with_identical_sources() {
+        use super::recovery::{Job, Update};
+        use crate::test_support::{TempDir, git};
+        use std::sync::{Arc, mpsc};
+        let root = TempDir::new("changed-head");
+        let (_tx, rx) = mpsc::channel();
+        let mut conn = test_connection(rx);
+        conn.rust.missing = true;
+        let client = super::hover::start(conn, root.to_path_buf(), &[]).unwrap();
+        git(&root, &["init", "-q"]);
+        git(&root, &["commit", "--allow-empty", "-m", "new"]);
+        let mut index = crate::symbols::SymbolIndex::default();
+        index.set_hover(super::AnalyzerKind::Rust, Some(Arc::clone(&client)));
+        let (updates, changes) = mpsc::channel();
+        assert!(client.recovery.submit(Job {
+            index: Arc::new(index),
+            mode: super::recovery::Mode::Reload,
+            cancel: Arc::default(),
+            updates,
+            wake: Box::new(|| {})
+        }));
+        assert!(
+            matches!(changes.recv_timeout(std::time::Duration::from_secs(3)),Ok(Update::Done(Err(reason))) if reason.contains("changed"))
+        );
+    }
+
     #[test]
     fn dependency_reload_reuses_the_live_client_and_retries_the_closure() {
         use super::recovery::{Job, Update};
@@ -1701,21 +1781,21 @@ mod tests {
                 .unwrap();
         assert!(client.recovery.missing());
         let mut index = crate::symbols::SymbolIndex::default();
-        index.rust_hover = Some(client.clone());
+        index.set_hover(super::AnalyzerKind::Rust, Some(Arc::clone(&client)));
         let (updates, changes) = mpsc::channel();
-        let submit = |download| {
+        let submit = |mode| {
             client.recovery.submit(Job {
                 index: Arc::new(index.clone()),
-                download,
+                mode,
                 cancel: Arc::new(AtomicBool::default()),
                 updates: updates.clone(),
                 wake: Box::new(|| {}),
             })
         };
         let next = || changes.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(submit(true));
+        assert!(submit(super::recovery::Mode::Fetch));
         assert!(matches!(next(),Update::Done(Err(reason)) if reason.contains("lockfile")));
-        assert!(submit(false));
+        assert!(submit(super::recovery::Mode::Reload));
         assert!(matches!(next(), Update::Reloading));
         tx.send(json!({"id":1,"result":null})).unwrap();
         tx.send(json!({"method":"experimental/serverStatus","params":{"quiescent":false,"message":null}})).unwrap();

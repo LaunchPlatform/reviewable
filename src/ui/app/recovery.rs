@@ -1,7 +1,7 @@
 use crate::analysis::{
     TrustChoice,
     hover::Client,
-    recovery::{Job, Update},
+    recovery::{Job, Mode, Update},
 };
 use crate::symbols::SymbolIndex;
 use crate::ui::ReviewApp;
@@ -42,7 +42,7 @@ impl ReviewApp {
         }
     }
 
-    pub(super) fn recover_dependencies(&mut self, client: &Weak<Client>, download: bool) {
+    pub(super) fn recover_dependencies(&mut self, client: &Weak<Client>, mode: Mode) {
         if self.dependency_refresh.is_some() {
             return;
         }
@@ -64,9 +64,9 @@ impl ReviewApp {
         let cancel = Arc::new(AtomicBool::new(false));
         let wake = ctx.clone();
         if !server.recovery.submit(Job {
-            index: index.clone(),
-            download,
-            cancel: cancel.clone(),
+            index: Arc::clone(index),
+            mode,
+            cancel: Arc::clone(&cancel),
             updates,
             wake: Box::new(move || wake.request_repaint()),
         }) {
@@ -79,7 +79,7 @@ impl ReviewApp {
             cancel,
             rx,
             started: Instant::now(),
-            title: if download {
+            title: if mode == Mode::Fetch {
                 "Downloading Rust dependencies…"
             } else {
                 "Reloading Rust workspace…"

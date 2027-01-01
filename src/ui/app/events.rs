@@ -153,8 +153,12 @@ pub(super) fn dependency_action(
             DependencyAction::Allow | DependencyAction::Reload => {
                 pending.confirm = false;
                 cmds.push(Cmd::RecoverDependencies(
-                    pending.client.clone(),
-                    action == DependencyAction::Allow,
+                    std::sync::Weak::clone(&pending.client),
+                    if action == DependencyAction::Allow {
+                        crate::analysis::recovery::Mode::Fetch
+                    } else {
+                        crate::analysis::recovery::Mode::Reload
+                    },
                 ));
             }
         },

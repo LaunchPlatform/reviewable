@@ -1759,7 +1759,10 @@ enum Cmd {
     Drop(drop_overlay::DropOutcome),
     CancelOpen,
     CancelAnalysis,
-    RecoverDependencies(std::sync::Weak<crate::analysis::hover::Client>, bool),
+    RecoverDependencies(
+        std::sync::Weak<crate::analysis::hover::Client>,
+        crate::analysis::recovery::Mode,
+    ),
     CancelDependencies,
     CancelReviewAnalysis,
     CancelViewLoad,

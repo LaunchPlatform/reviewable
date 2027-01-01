@@ -33,7 +33,7 @@ pub(in crate::ui) struct HoverToolbarReport {
 pub(in crate::ui) enum Header<'a> {
     Project(super::type_hover::Phase),
     Unavailable,
-    Dependencies { confirm: bool },
+    Dependencies { confirm: bool, locked: bool },
     Loading,
     Ready(&'a crate::analysis::hover::Info),
 }
@@ -305,9 +305,10 @@ pub(in crate::ui) enum DependencyAction {
     Reload,
 }
 
-fn dependencies(ui: &mut egui::Ui, confirm: bool) -> Option<DependencyAction> {
+fn dependencies(ui: &mut egui::Ui, prompt: Header<'_>) -> Option<DependencyAction> {
     use super::kit;
     use DependencyAction::{Allow, Ask, Cancel, Copy, Reload};
+    let confirm = matches!(prompt, Header::Dependencies { confirm: true, .. });
     if confirm {
         ui.strong("Download missing dependencies once?");
         ui.label(
@@ -373,8 +374,19 @@ fn signature_contents(ui: &mut egui::Ui, top: Header<'_>) -> Option<HoverToolbar
             }
             return event;
         }
-        Header::Dependencies { confirm } => {
-            return dependencies(ui, confirm).map(HoverToolbarEvent::Dependencies);
+        Header::Dependencies { locked: false, .. } => {
+            ui.weak("Rust dependencies missing");
+            ui.label("Automatic downloads require Cargo.toml and Cargo.lock at the project root.");
+            if ui
+                .add(super::kit::button("Retry"))
+                .on_hover_text("Reload after preparing the Cargo cache manually")
+                .clicked()
+            {
+                return Some(HoverToolbarEvent::Dependencies(DependencyAction::Reload));
+            }
+        }
+        Header::Dependencies { .. } => {
+            return dependencies(ui, top).map(HoverToolbarEvent::Dependencies);
         }
         Header::Unavailable => {
             ui.weak("Type unavailable").on_hover_text(UNAVAILABLE_HINT);

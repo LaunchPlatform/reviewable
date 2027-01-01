@@ -199,13 +199,15 @@ impl Pending {
         let info = match self.visible {
             Stage::Hidden => return None,
             Stage::Unavailable => {
-                let header = if self.client.upgrade().is_some_and(|c| c.recovery.missing()) {
-                    Header::Dependencies {
-                        confirm: self.confirm,
-                    }
-                } else {
-                    Header::Unavailable
-                };
+                let header =
+                    if let Some(client) = self.client.upgrade().filter(|c| c.recovery.missing()) {
+                        Header::Dependencies {
+                            confirm: self.confirm,
+                            locked: client.recovery.locked(),
+                        }
+                    } else {
+                        Header::Unavailable
+                    };
                 return Some((header, false));
             }
             Stage::Loading => return Some((Header::Loading, false)),

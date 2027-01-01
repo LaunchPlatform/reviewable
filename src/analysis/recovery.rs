@@ -16,6 +16,7 @@ use std::{
 #[derive(Default, Debug)]
 pub(crate) struct Control {
     missing: AtomicBool,
+    locked: AtomicBool,
     epoch: AtomicU64,
     sender: OnceLock<mpsc::SyncSender<Job>>,
 }
@@ -29,16 +30,44 @@ impl Control {
         self.epoch.load(Ordering::Acquire)
     }
 
-    pub(crate) fn connect(&self, missing: bool) -> mpsc::Receiver<Job> {
+    pub(crate) fn locked(&self) -> bool {
+        self.locked.load(Ordering::Acquire)
+    }
+
+    pub(super) fn status(&self, workspace: &Workspace) {
+        let missing = workspace.missing;
+        if self.missing.swap(missing, Ordering::AcqRel) && !missing {
+            self.epoch.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn missing_fixture(&self, lockfile: Option<&str>) {
+        self.locked.store(lockfile.is_some(), Ordering::Release);
+        self.missing.store(true, Ordering::Release);
+    }
+
+    pub(super) fn connect(&self, workspace: &Workspace) -> mpsc::Receiver<Job> {
         let (tx, rx) = mpsc::sync_channel(1);
         let _ = self.sender.set(tx);
-        self.missing.store(missing, Ordering::Release);
+        self.locked.store(
+            workspace.config.contains_key("Cargo.toml")
+                && workspace.config.contains_key("Cargo.lock"),
+            Ordering::Release,
+        );
+        self.status(workspace);
         rx
     }
 
     pub(crate) fn submit(&self, job: Job) -> bool {
         self.missing() && self.sender.get().is_some_and(|tx| tx.try_send(job).is_ok())
     }
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(crate) enum Mode {
+    Fetch,
+    Reload,
 }
 
 pub(crate) enum Update {
@@ -49,7 +78,7 @@ pub(crate) enum Update {
 
 pub(crate) struct Job {
     pub(crate) index: Arc<SymbolIndex>,
-    pub(crate) download: bool,
+    pub(crate) mode: Mode,
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) updates: mpsc::Sender<Update>,
     pub(crate) wake: Box<dyn Fn() + Send>,
@@ -58,6 +87,8 @@ pub(crate) struct Job {
 #[derive(Default)]
 pub(super) struct Workspace {
     pub(super) config: Config,
+    pub(super) head: Option<String>,
+    pub(super) control: std::sync::Weak<Control>,
     pub(super) toolchain: Option<&'static str>,
     pub(super) missing: bool,
 }
@@ -79,10 +110,12 @@ impl Job {
     fn refresh(&self, conn: &mut Conn, root: &Path) -> Result<Arc<SymbolIndex>, &'static str> {
         let cancel = &self.cancel;
         let config = conn.rust.config.clone();
+        let head = conn.rust.head.clone();
         let provider = Provider::rust(&self.index);
         let verify = || {
             if cancel.load(Ordering::Relaxed)
                 || provider.checkout(root, cancel).as_ref() != Some(&config)
+                || crate::git::commit_id(root, "HEAD") != head
             {
                 return Err("Rust workspace changed. Reopen the review.");
             }
@@ -94,7 +127,7 @@ impl Job {
             .rust_hover
             .as_ref()
             .ok_or("Rust analysis stopped.")?;
-        if self.download {
+        if self.mode == Mode::Fetch && conn.rust.missing {
             if !config.contains_key("Cargo.lock") || !config.contains_key("Cargo.toml") {
                 return Err(
                     "A workspace manifest and lockfile are required for cargo fetch --locked.",
@@ -109,7 +142,7 @@ impl Job {
             if let Some(toolchain) = conn.rust.toolchain {
                 cmd.env("RUSTUP_TOOLCHAIN", toolchain);
             }
-            if !matches!(super::run_command_cancellable(&mut cmd, cancel), Ok(super::CommandRun::Completed(output)) if output.status.success())
+            if !matches!(super::run_command_interactive(&mut cmd, cancel, || conn.serve_hover(root)), Ok(super::CommandRun::Completed(output)) if output.status.success())
             {
                 return Err(
                     "Cargo fetch failed. Run cargo fetch --locked in a matching trusted checkout for details.",
@@ -126,8 +159,7 @@ impl Job {
                 "Rust dependencies are still unavailable. Check the Cargo cache and retry.",
             );
         }
-        client.recovery.missing.store(false, Ordering::Release);
-        client.recovery.epoch.fetch_add(1, Ordering::Release);
+        client.recovery.status(&conn.rust);
         self.send(Update::Refreshing);
         let docs = provider
             .files

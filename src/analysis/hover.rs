@@ -45,7 +45,7 @@ pub(crate) fn hover_position(
 
 #[derive(Debug)]
 pub(crate) struct Client {
-    pub(crate) recovery: super::recovery::Control,
+    pub(crate) recovery: Arc<super::recovery::Control>,
     pub(crate) focus: super::schedule::Focus,
     tx: mpsc::SyncSender<Request>,
     #[cfg(test)]
@@ -112,7 +112,7 @@ impl Client {
             #[cfg(test)]
             worker: None,
             focus: super::schedule::Focus::default(),
-            recovery: Default::default(),
+            recovery: Arc::default(),
         }
     }
 
@@ -172,7 +172,7 @@ impl Inbox {
         Self {
             client: Arc::new(Client {
                 focus: super::schedule::Focus::default(),
-                recovery: Default::default(),
+                recovery: Arc::default(),
                 tx,
                 #[cfg(test)]
                 worker: None,
@@ -221,7 +221,8 @@ pub(super) fn start(
         .inbox
         .take()
         .unwrap_or_else(|| Inbox::new(files.to_vec()));
-    let jobs = client.recovery.connect(conn.rust.missing);
+    conn.rust.control = Arc::downgrade(&client.recovery);
+    let jobs = client.recovery.connect(&conn.rust);
     let worker = std::thread::Builder::new()
         .name("language-hover".into())
         .spawn(move || {
