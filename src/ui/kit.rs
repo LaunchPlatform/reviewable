@@ -238,8 +238,8 @@ pub(super) fn page_icon(page: crate::shell::InternalPage) -> &'static str {
     use crate::shell::InternalPage;
     match page {
         InternalPage::RustSource(_) => "code",
-        InternalPage::Cli => "terminal",
-        InternalPage::Ai => "sparkle",
+        InternalPage::ShellCommand => "terminal",
+        InternalPage::AiModels => "sparkle",
         InternalPage::Settings => "gear",
         InternalPage::GitHub => "github-logo",
         InternalPage::PullRequest(_) => "git-pull-request",
@@ -325,8 +325,8 @@ mod tests {
         let ctx = egui::Context::default();
         super::install_fonts(&ctx);
         for page in [
-            InternalPage::Cli,
-            InternalPage::Ai,
+            InternalPage::ShellCommand,
+            InternalPage::AiModels,
             InternalPage::Settings,
             InternalPage::GitHub,
         ] {

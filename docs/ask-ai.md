@@ -163,7 +163,7 @@ No OpenSSL or new system package requirement.
 
 ## Connections and setup
 
-Use an **AI models** internal page (`InternalPage`, `reviewable://settings/ai`,
+Use an **AI models** internal page (`InternalPage`, `reviewable://settings/ai-models`,
 `kit::internal_page`) reachable from the picker and command panel without a repo.
 Follow the tab, history and new-tab rules in AGENTS.md. Keep edits shared across
 tabs and scroll per tab. Offer Add connection, Test, Edit, Disconnect and Remove.

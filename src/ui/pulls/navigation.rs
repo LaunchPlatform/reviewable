@@ -1,5 +1,5 @@
 //! The PR and commit lists share a Zen level. Opening either leads to its changes.
-use super::{CommitClick, Event, Failure, NavKey, State, Tab};
+use super::{CommitClick, Event, Failure, NavKey, PrTab, State};
 use crate::ui::command_panel::{ZenList, ZenRow, ZenTarget};
 use crate::ui::nav::{
     NavLevel, NavMapModel, NavMotion, NavNodeLabel, StackedViewTab, TransitionKind, TransitionView,
@@ -39,7 +39,7 @@ impl State {
                     (List::Hunks(pull.number, viewer.nav.file_view()), self.hunk)
                 }
             }
-            Some(pull) if self.tab == Tab::Commits => {
+            Some(pull) if self.tab == PrTab::Commits => {
                 (List::Commits(pull.number), Some(self.cursor))
             }
             // A merged or filtered-out anchor disappears when we leave it.
@@ -131,7 +131,7 @@ impl State {
             return (controls.level == NavLevel::Hunk && self.review_document().is_some())
                 .then_some(ZenList::Hunks);
         }
-        (self.commit.is_none() && self.tab != Tab::Commits).then_some(ZenList::Pulls)
+        (self.commit.is_none() && self.tab != PrTab::Commits).then_some(ZenList::Pulls)
     }
 
     pub(in crate::ui) fn zen_rows(&self) -> Vec<ZenRow> {
@@ -221,23 +221,23 @@ impl State {
             return matches!(key, H | Escape).then_some(Event::Back);
         }
         if self.commit.is_some() && self.file.is_none() {
-            return matches!(key, H | Escape).then_some(Event::Tab(Tab::Commits));
+            return matches!(key, H | Escape).then_some(Event::SelectPrTab(PrTab::Commits));
         }
         if matches!(key, NavKey::Tab | ShiftTab) && (self.visible() || self.has_pulls()) {
-            return Some(Event::Tab(match (self.tab, key == ShiftTab) {
-                (Tab::Overview, false) | (Tab::Review, true) => Tab::Commits,
-                (Tab::Commits, false) | (Tab::Overview, true) => Tab::Review,
-                (Tab::Review, false) | (Tab::Commits, true) => Tab::Overview,
+            return Some(Event::SelectPrTab(match (self.tab, key == ShiftTab) {
+                (PrTab::Overview, false) | (PrTab::Review, true) => PrTab::Commits,
+                (PrTab::Commits, false) | (PrTab::Overview, true) => PrTab::Review,
+                (PrTab::Review, false) | (PrTab::Commits, true) => PrTab::Overview,
             }));
         }
-        if self.tab == Tab::Review && matches!(key, H | Escape) {
-            return Some(Event::Tab(Tab::Overview));
+        if self.tab == PrTab::Review && matches!(key, H | Escape) {
+            return Some(Event::SelectPrTab(PrTab::Overview));
         }
-        if self.tab == Tab::Commits && self.visible() {
+        if self.tab == PrTab::Commits && self.visible() {
             let len = self.current()?.commits.len();
             return match key {
                 H | Escape if self.anchor.is_some() => Some(Event::Anchor),
-                H | Escape => Some(Event::Tab(Tab::Overview)),
+                H | Escape => Some(Event::SelectPrTab(PrTab::Overview)),
                 V if len > 0 => Some(Event::Anchor),
                 L | Enter if self.cursor < len => Some(Event::Commit(
                     self.selected?,
@@ -301,9 +301,9 @@ impl State {
                 self.hunk.unwrap_or(0),
                 self.changes()?.hunks.len(),
             )
-        } else if self.tab == Tab::Commits {
+        } else if self.tab == PrTab::Commits {
             ("Commits", "Review", self.cursor, commit_count)
-        } else if self.tab == Tab::Review {
+        } else if self.tab == PrTab::Review {
             ("Review", "PRs", self.map_index(), self.map_rows().count())
         } else {
             ("PRs", "Commits", self.map_index(), self.map_rows().count())
@@ -323,7 +323,7 @@ impl State {
         if in_diff && let Some(model) = self.line_map(anchor, opacity, now) {
             return Some(model);
         }
-        let commits = self.tab == Tab::Commits;
+        let commits = self.tab == PrTab::Commits;
         let (title, other, index, count) = self.list_position(p.commits.len())?;
         let row = |i: usize, key| {
             let text = if in_diff {

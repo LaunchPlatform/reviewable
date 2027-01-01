@@ -36,7 +36,7 @@ fn format_search_progress(progress: crate::search::SearchProgress) -> (String, O
     }
 }
 
-impl crate::ui::GlobalSearchState {
+impl crate::ui::ProjectSearchState {
     fn cancel(&mut self) {
         self.debounce = None;
         if let Some(wait) = self.wait.take() {
@@ -121,79 +121,79 @@ impl crate::ui::ReviewApp {
         )
     }
 
-    pub(super) fn apply_global_search(&mut self, action: crate::ui::GlobalSearchCmd) {
+    pub(super) fn apply_project_search(&mut self, action: crate::ui::ProjectSearchCmd) {
         match action {
-            crate::ui::GlobalSearchCmd::QueryChanged(query) => {
-                self.global_search.query = query;
-                if self.global_search.query.is_empty() {
-                    self.cancel_global_search();
-                    self.global_search.clear_results();
+            crate::ui::ProjectSearchCmd::QueryChanged(query) => {
+                self.project_search.query = query;
+                if self.project_search.query.is_empty() {
+                    self.cancel_project_search();
+                    self.project_search.clear_results();
                 } else {
-                    self.schedule_global_search();
+                    self.schedule_project_search();
                 }
             }
-            crate::ui::GlobalSearchCmd::ToggleCase => {
-                self.global_search.case = self.global_search.case.toggled();
-                if !self.global_search.query.is_empty() {
-                    self.start_global_search();
+            crate::ui::ProjectSearchCmd::ToggleCase => {
+                self.project_search.case = self.project_search.case.toggled();
+                if !self.project_search.query.is_empty() {
+                    self.start_project_search();
                 }
             }
-            crate::ui::GlobalSearchCmd::ToggleWord => {
-                self.global_search.word = self.global_search.word.toggled();
-                if !self.global_search.query.is_empty() {
-                    self.start_global_search();
+            crate::ui::ProjectSearchCmd::ToggleWord => {
+                self.project_search.word = self.project_search.word.toggled();
+                if !self.project_search.query.is_empty() {
+                    self.start_project_search();
                 }
             }
-            crate::ui::GlobalSearchCmd::ToggleFilters => {
-                self.global_search.filters = self.global_search.filters.toggled();
+            crate::ui::ProjectSearchCmd::ToggleFilters => {
+                self.project_search.filters = self.project_search.filters.toggled();
             }
-            crate::ui::GlobalSearchCmd::IncludeChanged(include) => {
-                self.global_search.include = include;
-                if !self.global_search.query.is_empty() {
-                    self.schedule_global_search();
+            crate::ui::ProjectSearchCmd::IncludeChanged(include) => {
+                self.project_search.include = include;
+                if !self.project_search.query.is_empty() {
+                    self.schedule_project_search();
                 }
             }
-            crate::ui::GlobalSearchCmd::ExcludeChanged(exclude) => {
-                self.global_search.exclude = exclude;
-                if !self.global_search.query.is_empty() {
-                    self.schedule_global_search();
+            crate::ui::ProjectSearchCmd::ExcludeChanged(exclude) => {
+                self.project_search.exclude = exclude;
+                if !self.project_search.query.is_empty() {
+                    self.schedule_project_search();
                 }
             }
-            crate::ui::GlobalSearchCmd::Submit => {
-                if !self.global_search.query.is_empty() {
-                    self.start_global_search();
+            crate::ui::ProjectSearchCmd::Submit => {
+                if !self.project_search.query.is_empty() {
+                    self.start_project_search();
                 }
             }
-            crate::ui::GlobalSearchCmd::Clear => {
-                self.cancel_global_search();
-                self.global_search.query.clear();
-                self.global_search.clear_results();
-                self.global_search.focus = crate::ui::global_search::FocusRequest::Query;
+            crate::ui::ProjectSearchCmd::Clear => {
+                self.cancel_project_search();
+                self.project_search.query.clear();
+                self.project_search.clear_results();
+                self.project_search.focus = crate::ui::project_search::FocusRequest::Query;
             }
-            crate::ui::GlobalSearchCmd::Cancel => {
-                self.cancel_global_search();
+            crate::ui::ProjectSearchCmd::Cancel => {
+                self.cancel_project_search();
             }
-            crate::ui::GlobalSearchCmd::ToggleFileCollapsed(path) => {
-                if !self.global_search.collapsed.remove(&path) {
-                    self.global_search.collapsed.insert(path);
+            crate::ui::ProjectSearchCmd::ToggleFileCollapsed(path) => {
+                if !self.project_search.collapsed.remove(&path) {
+                    self.project_search.collapsed.insert(path);
                 }
             }
-            crate::ui::GlobalSearchCmd::CollapseAll => {
-                for file in &self.global_search.results.files {
-                    self.global_search.collapsed.insert(file.path.clone());
+            crate::ui::ProjectSearchCmd::CollapseAll => {
+                for file in &self.project_search.results.files {
+                    self.project_search.collapsed.insert(file.path.clone());
                 }
             }
-            crate::ui::GlobalSearchCmd::ExpandAll => {
-                self.global_search.collapsed.clear();
+            crate::ui::ProjectSearchCmd::ExpandAll => {
+                self.project_search.collapsed.clear();
             }
-            crate::ui::GlobalSearchCmd::OpenHit {
+            crate::ui::ProjectSearchCmd::OpenHit {
                 path,
                 line,
                 start,
                 end,
                 new_tab,
             } => {
-                self.global_search.active_hit = Some(crate::ui::ActiveSearchHit {
+                self.project_search.active_hit = Some(crate::ui::ActiveSearchHit {
                     path: path.clone(),
                     line,
                     start,
@@ -224,46 +224,46 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    pub(super) fn cancel_global_search(&mut self) {
-        self.global_search.cancel();
+    pub(super) fn cancel_project_search(&mut self) {
+        self.project_search.cancel();
     }
 
     /// Schedules a project search after a short debounce window while the user types.
-    pub(super) fn schedule_global_search(&mut self) {
-        self.cancel_global_search();
+    pub(super) fn schedule_project_search(&mut self) {
+        self.cancel_project_search();
         if self.session.is_none() {
             return;
         }
-        if self.global_search.query.is_empty() {
-            self.global_search.clear_results();
+        if self.project_search.query.is_empty() {
+            self.project_search.clear_results();
             return;
         }
-        self.global_search.debounce = Some(std::time::Instant::now() + super::SEARCH_DEBOUNCE);
+        self.project_search.debounce = Some(std::time::Instant::now() + super::SEARCH_DEBOUNCE);
         if let Some(ctx) = self.repaint_ctx.get() {
             ctx.request_repaint_after(super::SEARCH_DEBOUNCE);
         }
     }
 
-    pub(super) fn start_global_search(&mut self) {
-        self.global_search.cancel();
+    pub(super) fn start_project_search(&mut self) {
+        self.project_search.cancel();
         let Some(root) = self.session.as_ref().map(|session| session.root.clone()) else {
             return;
         };
         let tree = if self.in_review() {
             let Some(tree) = self.pulls.snapshot_tree() else {
-                self.global_search.clear_results();
+                self.project_search.clear_results();
                 return;
             };
             Some(Arc::clone(tree))
         } else {
             None
         };
-        let query = self.global_search.search_query();
+        let query = self.project_search.search_query();
         if query.text.is_empty() {
-            self.global_search.clear_results();
+            self.project_search.clear_results();
             return;
         }
-        let generation = self.global_search.generation;
+        let generation = self.project_search.generation;
         let query_text = query.text.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -299,7 +299,7 @@ impl crate::ui::ReviewApp {
                 wake_ui(&notify);
             }) {
             Ok(_) => {
-                self.global_search.wait = Some(crate::ui::SearchWait {
+                self.project_search.wait = Some(crate::ui::SearchWait {
                     generation,
                     started_at: std::time::Instant::now(),
                     detail: "Collecting files…".to_owned(),
@@ -309,7 +309,7 @@ impl crate::ui::ReviewApp {
                 });
             }
             Err(err) => {
-                self.global_search.wait = None;
+                self.project_search.wait = None;
                 self.error = Some(format!("Could not start project search: {err}"));
             }
         }
@@ -323,21 +323,21 @@ impl crate::ui::ReviewApp {
                 self.pulls.snapshot_tree().is_some(),
             )
         });
-        if self.global_search.scope != scope {
-            self.global_search.scope = scope;
-            self.global_search.clear_results();
-            self.schedule_global_search();
+        if self.project_search.scope != scope {
+            self.project_search.scope = scope;
+            self.project_search.clear_results();
+            self.schedule_project_search();
         }
-        if let Some(deadline) = self.global_search.debounce {
+        if let Some(deadline) = self.project_search.debounce {
             let now = std::time::Instant::now();
             if now >= deadline {
-                self.global_search.debounce = None;
-                self.start_global_search();
+                self.project_search.debounce = None;
+                self.start_project_search();
             } else {
                 ctx.request_repaint_after(deadline.saturating_duration_since(now));
             }
         }
 
-        self.global_search.poll(ctx);
+        self.project_search.poll(ctx);
     }
 }

@@ -106,7 +106,7 @@ mod tests {
     #[test]
     fn returning_to_overview_keeps_the_preview() {
         let mut state = previewing();
-        state.switch_view(crate::ui::pulls::Tab::Overview, &egui::Context::default());
+        state.switch_view(crate::ui::pulls::PrTab::Overview, &egui::Context::default());
         assert!(state.changes().is_some());
         state.close_review();
         assert!(state.changes().is_none());

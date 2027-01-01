@@ -348,7 +348,7 @@ fn reconstructed_sides(parsed: &crate::diff::ParsedDiff) -> (String, String) {
 /// deletion changes both the natural rail height and the review gutter.
 struct Transition {
     viewer: crate::ui::text_view::PatchState,
-    center: crate::ui::Center,
+    center: crate::ui::SourceDocument,
     repeat: bool,
     next: f64,
     hunk: usize,
@@ -371,7 +371,7 @@ impl Transition {
         }
         Self {
             viewer: crate::ui::text_view::PatchState::default(),
-            center: crate::ui::Center::diff(
+            center: crate::ui::SourceDocument::diff(
                 "src/items.rs".into(),
                 parse_unified(&patch),
                 crate::ui::DiffOrigin::GitHub,

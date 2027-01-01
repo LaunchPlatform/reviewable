@@ -599,7 +599,7 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
         if !tabs
             .tabs()
             .iter()
-            .any(|tab| tab.view.kind == ViewKind::Internal(crate::shell::InternalPage::Ai))
+            .any(|tab| tab.view.kind == ViewKind::Internal(crate::shell::InternalPage::AiModels))
         {
             s.settings.leave();
         }
@@ -682,7 +682,7 @@ impl super::ReviewApp {
         } else {
             self.session.as_ref().map(|session| {
                 let blob = match &session.center {
-                    super::Center::File {
+                    super::SourceDocument::File {
                         blob:
                             Some(
                                 crate::worktree::LoadedBlob::Source { sha256, .. }
@@ -691,7 +691,7 @@ impl super::ReviewApp {
                             ),
                         ..
                     } => Some(sha256.clone()),
-                    super::Center::File { id, .. } => {
+                    super::SourceDocument::File { id, .. } => {
                         Some(format!("unindexed-{}-{id}", std::process::id()))
                     }
                     _ => None,
@@ -814,7 +814,7 @@ impl super::ReviewApp {
             }) {
                 dest.split =
                     dest.highlight_source == Some(crate::diff::SourceSide::Before) || view.split;
-                dest.split_ratio = view.split_ratio;
+                dest.before_pane_width_share = view.before_pane_width_share;
             } else if let Some(endpoints) = &dest.endpoints {
                 // A saved branch may now point elsewhere. Restore the immutable comparison.
                 dest.compare = crate::git::CompareKind::Commits;
@@ -845,7 +845,7 @@ impl super::ReviewApp {
     }
 }
 
-pub(super) fn source_path(ctx: &Context, path: Option<&str>, center: &super::Center) {
+pub(super) fn source_path(ctx: &Context, path: Option<&str>, center: &super::SourceDocument) {
     with(ctx, |s| {
         s.live.source = s
             .document

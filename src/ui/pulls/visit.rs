@@ -1,6 +1,6 @@
 //! A tab visit names a remote path and comparison. File indices and global
 //! hunk offsets are transient and can change as full documents arrive.
-use super::{CommitSelection, Event, State, Tab};
+use super::{CommitSelection, Event, PrTab, State};
 use crate::git::CompareKind;
 use crate::shell::{InternalPage, PullVisit, ViewKind, ViewSnapshot};
 use crate::ui::context::panel::ContextPane;
@@ -64,7 +64,7 @@ impl State {
         });
         let viewer = self.viewer.borrow();
         view.split = viewer.split;
-        view.split_ratio = viewer.ratio.unwrap_or(0.5);
+        view.before_pane_width_share = viewer.ratio.unwrap_or(0.5);
         view
     }
 
@@ -120,10 +120,10 @@ impl State {
             } else {
                 view.address = scope;
             }
-        } else if self.tab == Tab::Review {
+        } else if self.tab == PrTab::Review {
             view.kind = ViewKind::PullReview(n);
             view.address = format!("{root}/review");
-        } else if self.tab == Tab::Commits {
+        } else if self.tab == PrTab::Commits {
             view.kind = ViewKind::PullCommits(n);
             view.address = format!("{root}/commits");
         }
@@ -366,14 +366,14 @@ impl State {
             }
         } else {
             if continuing {
-                self.switch_view(Tab::Overview, ctx);
+                self.switch_view(PrTab::Overview, ctx);
             } else {
                 self.handle(Event::Open(i), ctx, root);
             }
             if matches!(view.kind, ViewKind::PullReview(_)) {
-                self.tab = Tab::Review;
+                self.tab = PrTab::Review;
             } else if matches!(view.kind, ViewKind::PullCommits(_)) {
-                self.tab = Tab::Commits;
+                self.tab = PrTab::Commits;
                 self.expanded.insert(n);
             }
         }
@@ -389,7 +389,7 @@ impl State {
         }
         let viewer = self.viewer.get_mut();
         viewer.split = view.split;
-        viewer.ratio = Some(view.split_ratio);
+        viewer.ratio = Some(view.before_pane_width_share);
         if let Some(file) = view.pull.as_ref().and_then(|v| v.file.clone()) {
             self.browse(file);
         } else if !view.path.is_empty()
@@ -479,7 +479,7 @@ impl State {
         self.visit.changed = true;
         if self
             .changes()
-            .is_some_and(|c| matches!(c.patches.get(i), Some(super::Center::None)))
+            .is_some_and(|c| matches!(c.patches.get(i), Some(super::SourceDocument::None)))
         {
             self.visit.requested_hunk = view.hunk_index;
         }
@@ -535,7 +535,7 @@ impl State {
         }
         let viewer = self.viewer.borrow();
         view.split = viewer.split;
-        view.split_ratio = viewer.ratio.unwrap_or(0.5);
+        view.before_pane_width_share = viewer.ratio.unwrap_or(0.5);
     }
 }
 

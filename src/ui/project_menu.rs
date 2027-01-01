@@ -278,8 +278,8 @@ fn menu(ui: &mut Ui, props: &Header<'_>) -> Option<Event> {
     }
     ui.separator();
     for (page, title, shortcut) in [
-        (InternalPage::Cli, "Manage CLI", ""),
-        (InternalPage::Ai, "AI models…", ""),
+        (InternalPage::ShellCommand, "Manage CLI", ""),
+        (InternalPage::AiModels, "AI models…", ""),
         (InternalPage::Settings, "Settings", key.settings()),
     ] {
         let response = ui.add(item(ui, super::kit::page_icon(page), title, shortcut));
@@ -776,13 +776,13 @@ impl Document {
     }
 
     pub(super) fn capture(
-        center: &super::Center,
+        center: &super::SourceDocument,
         mode: super::DiffMode,
         code: &super::CodeState,
         search: &super::app::find_bar::DocumentFind,
     ) -> Option<Self> {
-        if matches!(center, super::Center::None)
-            || matches!(center,super::Center::Diff{parsed,..} if parsed.lines.is_empty())
+        if matches!(center, super::SourceDocument::None)
+            || matches!(center,super::SourceDocument::Diff{parsed,..} if parsed.lines.is_empty())
         {
             return None;
         }
@@ -796,7 +796,7 @@ impl Document {
                 MarkdownView::Rendered
             }),
             compose: false,
-            mode: matches!(center, super::Center::Diff { .. }).then_some(mode),
+            mode: matches!(center, super::SourceDocument::Diff { .. }).then_some(mode),
             selection: !active && code.selection.is_some_and(|s| s.anchor != s.head),
             matches: !active
                 && search.find.is_open()

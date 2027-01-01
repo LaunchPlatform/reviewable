@@ -1,7 +1,7 @@
 //! Exercise the production gutter with an unequal replacement and a single addition.
 use super::{Story, StoryState};
 use crate::ui::{
-    Center, DiffOrigin,
+    DiffOrigin, SourceDocument,
     text_view::{PatchState, ReviewAccess},
 };
 
@@ -17,7 +17,7 @@ pub(super) fn stories() -> Vec<Story> {
 
 struct Example {
     viewer: PatchState,
-    center: Center,
+    center: SourceDocument,
 }
 
 impl Example {
@@ -42,7 +42,7 @@ impl Example {
  struct Item;";
         Self {
             viewer,
-            center: Center::diff(
+            center: SourceDocument::diff(
                 "src/cart.rs".into(),
                 crate::diff::parse_unified(patch),
                 DiffOrigin::GitHub,

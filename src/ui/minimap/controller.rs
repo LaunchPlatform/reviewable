@@ -1,5 +1,5 @@
 //! One cancellable minimap per code viewport, independent of the document's origin.
-use crate::ui::{Center, FileHighlights};
+use crate::ui::{FileHighlights, SourceDocument};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -8,14 +8,14 @@ use std::sync::{
 
 impl crate::ui::MinimapSourceKey {
     pub(in crate::ui) fn for_document(
-        center: &Center,
+        center: &SourceDocument,
         highlights: Option<&FileHighlights>,
         mode: crate::ui::DiffMode,
         shade: crate::ui::appearance::Shade,
     ) -> Option<Self> {
         match center {
-            Center::None => None,
-            Center::Diff { path, parsed, .. } => {
+            SourceDocument::None => None,
+            SourceDocument::Diff { path, parsed, .. } => {
                 if crate::diff::empty_diff_message(parsed).is_some() {
                     return None;
                 }
@@ -51,7 +51,7 @@ impl crate::ui::MinimapSourceKey {
                     old_side,
                 })
             }
-            Center::File { path, lines, .. } => {
+            SourceDocument::File { path, lines, .. } => {
                 if lines.is_empty() {
                     return None;
                 }

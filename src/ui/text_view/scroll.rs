@@ -21,12 +21,12 @@ impl CodeState {
     /// unified frame. Preserve its source position across that boundary.
     pub(super) fn remap_pending(
         &self,
-        center: &super::Center,
+        center: &super::SourceDocument,
         mode: DiffMode,
     ) -> Option<crate::ui::PendingMinimapScroll> {
         use crate::ui::PendingMinimapScroll::{Fraction, Row};
         let pending = self.pending_minimap_scroll?;
-        let super::Center::Diff { id, cache, .. } = center else {
+        let super::SourceDocument::Diff { id, cache, .. } = center else {
             return None;
         };
         let previous = &self.viewer_layout.as_ref()?.key;
@@ -66,11 +66,11 @@ impl CodeState {
     /// sub-row offset, including wraps. Explicit navigation takes precedence.
     pub(super) fn layout_land(
         &self,
-        center: &super::Center,
+        center: &super::SourceDocument,
         mode: DiffMode,
     ) -> Option<crate::ui::ScrollRequest> {
         use crate::ui::{ScrollMotion, ScrollPolicy, ScrollRequest, viewer::Strip};
-        let super::Center::Diff { id, cache, .. } = center else {
+        let super::SourceDocument::Diff { id, cache, .. } = center else {
             return None;
         };
         let previous = self.viewer_layout.as_ref()?;

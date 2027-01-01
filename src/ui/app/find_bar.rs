@@ -1,9 +1,9 @@
 //! Glue between the find bar model and the open diff or file.
 
-use crate::ui::Center;
 use crate::ui::DiffMode;
 use crate::ui::FindCache;
 use crate::ui::FindCacheKey;
+use crate::ui::SourceDocument;
 use crate::ui::find::CaseMatching;
 use crate::ui::find::FindAction;
 use crate::ui::find::FindPlace;
@@ -45,7 +45,7 @@ impl DocumentFind {
         }
     }
 
-    fn find_key(&self, center: Option<&Center>, mode: DiffMode) -> Option<FindCacheKey> {
+    fn find_key(&self, center: Option<&SourceDocument>, mode: DiffMode) -> Option<FindCacheKey> {
         if !self.find.is_open() {
             return None;
         }
@@ -84,7 +84,7 @@ impl DocumentFind {
 
     fn ensure_find_cache(
         &mut self,
-        center: Option<&Center>,
+        center: Option<&SourceDocument>,
         mode: DiffMode,
         ctx: &egui::Context,
     ) -> bool {
@@ -158,7 +158,7 @@ impl DocumentFind {
         false
     }
 
-    pub(in crate::ui) fn sync_view(&mut self, center: Option<&Center>, mode: DiffMode) {
+    pub(in crate::ui) fn sync_view(&mut self, center: Option<&SourceDocument>, mode: DiffMode) {
         let split = mode == DiffMode::Split;
         let key = center.map_or_else(String::new, |c| crate::ui::text_view::document_key(c, mode));
         if !self.find.same_view(&key) {
@@ -170,7 +170,7 @@ impl DocumentFind {
         &mut self,
         ctx: &egui::Context,
         mode: DiffMode,
-        center: Option<&Center>,
+        center: Option<&SourceDocument>,
         code: &mut crate::ui::CodeState,
     ) {
         if Self::consume_shortcut(ctx) {
@@ -188,7 +188,7 @@ impl DocumentFind {
     pub(in crate::ui) fn open(
         &mut self,
         mode: DiffMode,
-        center: Option<&Center>,
+        center: Option<&SourceDocument>,
         code: &mut crate::ui::CodeState,
     ) {
         let place = if mode == DiffMode::Split {
@@ -209,7 +209,12 @@ impl DocumentFind {
     }
 
     /// Paints the open bar over its pane and applies what it reports.
-    fn show_find_bar(&mut self, ui: &mut egui::Ui, center: Option<&Center>, mode: DiffMode) {
+    fn show_find_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        center: Option<&SourceDocument>,
+        mode: DiffMode,
+    ) {
         if !self.find.is_open() || center.is_none() {
             self.find.on_report(&FindReport::default(), 0);
             return;
@@ -260,7 +265,7 @@ impl DocumentFind {
     /// Apply navigation against the same cache that supplies the painted matches.
     fn prepare_find_scroll(
         &mut self,
-        center: Option<&Center>,
+        center: Option<&SourceDocument>,
         mode: DiffMode,
         ctx: &egui::Context,
     ) -> (Option<usize>, Option<crate::ui::find::FindAnchor>) {
@@ -333,7 +338,7 @@ impl DocumentFind {
     pub(in crate::ui) fn show(
         &mut self,
         ui: &mut egui::Ui,
-        center: Option<&Center>,
+        center: Option<&SourceDocument>,
         mode: DiffMode,
         code: &crate::ui::CodeState,
     ) -> (Option<usize>, Option<crate::ui::ScrollRequest>) {
@@ -344,7 +349,7 @@ impl DocumentFind {
 }
 
 impl crate::ui::ReviewApp {
-    pub(super) fn take_global_search_shortcut(&mut self, ctx: &egui::Context) {
+    pub(super) fn take_project_search_shortcut(&mut self, ctx: &egui::Context) {
         let shift_cmd = egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT);
         let shift_ctrl = egui::Modifiers::CTRL.plus(egui::Modifiers::SHIFT);
         let pressed = ctx.input_mut(|input| {
@@ -359,10 +364,10 @@ impl crate::ui::ReviewApp {
 
     pub(super) fn open_project_search(&mut self) {
         self.sidebar_hidden = false;
-        self.side_tab = crate::ui::sidebar::SideTab::Search;
+        self.sidebar_tab = crate::ui::sidebar::SidebarTab::Search;
         self.context_ui.expanded = false;
         self.fullscreen = crate::ui::Fullscreen::Off;
-        self.global_search.focus = crate::ui::global_search::FocusRequest::Query;
+        self.project_search.focus = crate::ui::project_search::FocusRequest::Query;
         self.code.focused = false;
         let selection = if self.in_review() {
             self.pulls.menu_selection()
@@ -376,15 +381,15 @@ impl crate::ui::ReviewApp {
             None
         };
         if let Some(selection) = selection
-            && self.global_search.query != selection
+            && self.project_search.query != selection
         {
-            self.global_search.query = selection;
-            self.start_global_search();
-        } else if !self.global_search.query.is_empty()
-            && self.global_search.searched_query != self.global_search.query
-            && self.global_search.wait.is_none()
+            self.project_search.query = selection;
+            self.start_project_search();
+        } else if !self.project_search.query.is_empty()
+            && self.project_search.searched_query != self.project_search.query
+            && self.project_search.wait.is_none()
         {
-            self.start_global_search();
+            self.start_project_search();
         }
     }
 
@@ -431,7 +436,7 @@ impl crate::ui::ReviewApp {
 /// Matches and captured line labels on the side the bar is open on. Split view drops the other pane.
 #[cfg(test)]
 fn search_on_side(
-    center: &Center,
+    center: &SourceDocument,
     mode: DiffMode,
     query: &str,
     case: CaseMatching,
@@ -448,7 +453,7 @@ fn search_on_side(
 }
 
 fn search_cancellable(
-    center: &Center,
+    center: &SourceDocument,
     mode: DiffMode,
     query: &str,
     case: CaseMatching,
@@ -464,7 +469,7 @@ fn search_cancellable(
 
 #[cfg(test)]
 fn hits_on_side(
-    center: &Center,
+    center: &SourceDocument,
     mode: DiffMode,
     query: &str,
     case: CaseMatching,
@@ -478,16 +483,16 @@ mod tests {
     use super::CaseMatching;
     use super::hits_on_side;
     use super::search_on_side;
-    use crate::ui::Center;
     use crate::ui::DiffMode;
+    use crate::ui::SourceDocument;
     use crate::ui::find::FindAction;
     use crate::ui::find::FindEvent;
     use crate::ui::find::FindPlace;
     use crate::ui::find::FindState;
     use crate::ui::text_view::line_at;
 
-    fn file(lines: &[&str]) -> Center {
-        Center::file(
+    fn file(lines: &[&str]) -> SourceDocument {
+        SourceDocument::file(
             "src/a.rs".to_owned(),
             lines
                 .iter()
@@ -497,8 +502,8 @@ mod tests {
         )
     }
 
-    fn diff(text: &str) -> Center {
-        Center::diff(
+    fn diff(text: &str) -> SourceDocument {
+        SourceDocument::diff(
             "src/a.rs".to_owned(),
             crate::diff::parse_unified(text),
             crate::ui::DiffOrigin::Gitoxide,
@@ -534,7 +539,7 @@ mod tests {
             app.open_find_here();
             assert_eq!(app.search.find.query_on(FindPlace::Single), "東é");
             app.open_project_search();
-            assert_eq!(app.global_search.query, "東é");
+            assert_eq!(app.project_search.query, "東é");
             app.code.selection = None;
         }
     }
@@ -559,7 +564,7 @@ mod tests {
 
     #[test]
     fn opening_find_restores_the_source_view_for_the_bar() {
-        let center = Center::file(
+        let center = SourceDocument::file(
             "notes.md".into(),
             vec!["# Notes".to_owned()],
             crate::ui::FileExtent::Full,
@@ -722,7 +727,7 @@ mod tests {
     #[test]
     #[ignore = "manual performance baseline"]
     fn perf_find_100k() {
-        let center = Center::file(
+        let center = SourceDocument::file(
             "large.rs".into(),
             vec!["let value = value + 1;".to_owned(); 100_000],
             crate::ui::FileExtent::Full,

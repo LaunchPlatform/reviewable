@@ -1,13 +1,13 @@
 //! A snapshot of the active Zen list. Only the worker scans diff text.
 use crate::ui::command_panel::{LIST_CAP, ZenList, ZenRow, ZenTarget};
 use crate::ui::nav::{NavEffect, NavLevel, TargetView};
-use crate::ui::{Center, NavMode, ReviewApp};
+use crate::ui::{NavMode, ReviewApp, SourceDocument};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(in crate::ui) enum Source {
     Branches(Vec<String>),
     Pulls(Vec<ZenRow>),
-    Hunks(Center),
+    Hunks(SourceDocument),
 }
 
 impl Source {
@@ -42,7 +42,7 @@ impl Source {
                 }
             }
             Self::Hunks(center) => {
-                if let Center::Diff {
+                if let SourceDocument::Diff {
                     id, parsed, cache, ..
                 } = center
                 {
@@ -103,7 +103,9 @@ impl ReviewApp {
             NavLevel::Target if self.nav.target_view() == TargetView::Branches => {
                 Some(ZenList::Branches)
             }
-            NavLevel::Hunk if matches!(session.center, Center::Diff { .. }) => Some(ZenList::Hunks),
+            NavLevel::Hunk if matches!(session.center, SourceDocument::Diff { .. }) => {
+                Some(ZenList::Hunks)
+            }
             _ => None,
         }
     }

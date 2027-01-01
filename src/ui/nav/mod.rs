@@ -3,7 +3,7 @@
 //! [`NavState`] owns the current level, active views, visual line selection, transition
 //! animations, keystroke flash, and idle auto-hide timer. [`show`] paints the floating
 //! bottom-center navigation map from a borrowed [`NavMapModel`] and reports clicks in a
-//! [`NavMapReport`]. Neither knows `ReviewApp` or `Session`.
+//! [`NavMapReport`]. Neither knows `ReviewApp` or `RepositorySession`.
 
 mod free;
 mod map;

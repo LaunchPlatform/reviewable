@@ -347,7 +347,7 @@ impl StoryState for Fixture {
 
 struct Receiver {
     viewer: crate::ui::text_view::PatchState,
-    center: crate::ui::Center,
+    center: crate::ui::SourceDocument,
     client: std::sync::Arc<crate::analysis::hover::Client>,
     poll: Box<dyn Fn()>,
 }
@@ -367,7 +367,7 @@ impl Receiver {
         });
         Self {
             viewer: crate::ui::text_view::PatchState::default(),
-            center: crate::ui::Center::diff(
+            center: crate::ui::SourceDocument::diff(
                 "src/shell/history.rs".into(),
                 crate::diff::parse_unified(patch),
                 crate::ui::DiffOrigin::GitHub,

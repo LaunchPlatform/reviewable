@@ -6,8 +6,8 @@ mod paint;
 mod route;
 mod scene;
 
-use super::Center;
 use super::EdgeCursor;
+use super::SourceDocument;
 use crate::symbols::CallPath;
 use crate::symbols::SymbolIndex;
 use crate::symbols::TestVisibility;
@@ -322,7 +322,7 @@ impl super::ReviewApp {
         let source = if self
             .session
             .as_ref()
-            .is_some_and(|session| matches!(session.center, Center::Diff { .. }))
+            .is_some_and(|session| matches!(session.center, SourceDocument::Diff { .. }))
         {
             super::tabs::JumpSource::Diff
         } else {
@@ -417,10 +417,10 @@ impl super::ReviewApp {
     }
 }
 
-pub(super) fn open_path(session: &super::Session) -> String {
+pub(super) fn open_path(session: &super::RepositorySession) -> String {
     match &session.center {
-        Center::Diff { path, .. } | Center::File { path, .. } => path.clone(),
-        Center::None => String::new(),
+        SourceDocument::Diff { path, .. } | SourceDocument::File { path, .. } => path.clone(),
+        SourceDocument::None => String::new(),
     }
 }
 

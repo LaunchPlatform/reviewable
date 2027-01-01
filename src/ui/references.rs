@@ -502,7 +502,7 @@ impl super::ReviewApp {
             self.error = Some("This reference is stale. Refresh the reference list.".to_owned());
             return;
         };
-        let source = if matches!(session.center, super::Center::Diff { .. }) {
+        let source = if matches!(session.center, super::SourceDocument::Diff { .. }) {
             JumpSource::Diff
         } else {
             JumpSource::File
@@ -514,7 +514,7 @@ impl super::ReviewApp {
 }
 
 pub(super) fn reference_target(
-    session: &super::Session,
+    session: &super::RepositorySession,
     pane: ContextPane,
     path: &str,
     line: u32,
@@ -535,22 +535,22 @@ pub(super) fn reference_target(
 
 /// A caret at column zero, guarded by the same source check as a token.
 pub(super) fn line_target(
-    session: &super::Session,
+    session: &super::RepositorySession,
     pane: ContextPane,
     path: &str,
 ) -> Option<crate::shell::ReferenceTarget> {
     let source = match session.center {
-        super::Center::Diff { .. } => {
+        super::SourceDocument::Diff { .. } => {
             let oid = match pane {
                 ContextPane::Before => session.before_oid()?,
                 ContextPane::Current => &session.head_oid,
             };
             crate::shell::ReferenceSource::Commit(oid.to_owned())
         }
-        super::Center::File { .. } => crate::shell::ReferenceSource::Worktree(
+        super::SourceDocument::File { .. } => crate::shell::ReferenceSource::Worktree(
             session.index_for(pane)?.source_blob_id(path)?.to_owned(),
         ),
-        super::Center::None => return None,
+        super::SourceDocument::None => return None,
     };
     Some(crate::shell::ReferenceTarget {
         source_path: path.to_owned(),

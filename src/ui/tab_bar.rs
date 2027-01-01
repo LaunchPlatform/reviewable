@@ -884,7 +884,7 @@ mod tests {
             for (page, name) in [
                 (InternalPage::GitHub, "github-logo"),
                 (InternalPage::Settings, "gear"),
-                (InternalPage::Cli, "terminal"),
+                (InternalPage::ShellCommand, "terminal"),
             ] {
                 let (glyph, _) = crate::ui::kit::phosphor_icon(name).expect("page icon");
                 let (row, accessible_name) = super::history_row(ui, &page.snapshot());
@@ -1142,7 +1142,7 @@ mod tests {
             ),
         ] {
             let mut strip = TabStrip::new(InternalPage::Settings.snapshot());
-            strip.record_jump(InternalPage::Cli.snapshot());
+            strip.record_jump(InternalPage::ShellCommand.snapshot());
             strip.record_jump(InternalPage::GitHub.snapshot());
             let _ = strip.go_back();
 

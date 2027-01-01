@@ -2,11 +2,11 @@
 mod diff;
 mod picker;
 use super::{
-    Center, Markdown, State, Worker,
+    Markdown, SourceDocument, State, Worker,
     images::{Images, Local, MAX_IMAGES, Source},
 };
 use crate::ui::kit;
-use crate::ui::{Session, worker::Priority};
+use crate::ui::{RepositorySession, worker::Priority};
 pub(in crate::ui) use diff::Layout;
 use std::{
     path::Path,
@@ -103,7 +103,7 @@ impl From<Markdown> for Prepared {
 }
 
 fn parse(
-    center: &Center,
+    center: &SourceDocument,
     project: Project,
     base: String,
     head: String,
@@ -112,7 +112,7 @@ fn parse(
 ) -> Option<Prepared> {
     let lines;
     let (path, text, revision) = match center {
-        Center::Diff {
+        SourceDocument::Diff {
             path,
             parsed,
             cache,
@@ -156,12 +156,12 @@ fn parse(
                 sources,
             });
         }
-        Center::File {
+        SourceDocument::File {
             path,
             markdown: Some(source),
             ..
         } => (path, source.as_ref(), head),
-        Center::File {
+        SourceDocument::File {
             path,
             lines: source,
             ..
@@ -169,14 +169,15 @@ fn parse(
             lines = source.join("\n");
             (path, lines.as_str(), head)
         }
-        Center::None => return None,
+        SourceDocument::None => return None,
     };
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
     // The Files tab shows the working tree. Diffs and GitHub files
     // always refer to a specific revision, even for deleted Markdown.
-    let worktree = matches!(project, Project::Local(_)) && matches!(center, Center::File { .. });
+    let worktree =
+        matches!(project, Project::Local(_)) && matches!(center, SourceDocument::File { .. });
     parse_document(
         project,
         (!worktree).then_some(revision),
@@ -261,24 +262,28 @@ pub(in crate::ui) fn opening_mode(
 }
 
 impl Preview {
-    pub(in crate::ui) fn supported(center: &Center) -> bool {
+    pub(in crate::ui) fn supported(center: &SourceDocument) -> bool {
         let path = match center {
-            Center::File {
+            SourceDocument::File {
                 path,
                 truncated: false,
                 ..
             } => path,
-            Center::Diff { path, parsed, .. } if !parsed.binary && parsed.sources.is_some() => path,
+            SourceDocument::Diff { path, parsed, .. }
+                if !parsed.binary && parsed.sources.is_some() =>
+            {
+                path
+            }
             _ => return false,
         };
         crate::shell::markdown::supported(path)
     }
 
-    pub(in crate::ui) fn active(&self, center: &Center) -> bool {
+    pub(in crate::ui) fn active(&self, center: &SourceDocument) -> bool {
         self.id == Some(center.id()) && !self.source
     }
 
-    fn bind(&mut self, center: &Center) {
+    fn bind(&mut self, center: &SourceDocument) {
         if self.id != Some(center.id()) {
             *self = Self {
                 id: Some(center.id()),
@@ -287,26 +292,26 @@ impl Preview {
         }
     }
 
-    pub(in crate::ui) fn source(&mut self, center: &Center) {
+    pub(in crate::ui) fn source(&mut self, center: &SourceDocument) {
         self.bind(center);
         self.source = true;
         self.linked = false;
         self.last = None;
     }
 
-    pub(in crate::ui) fn render(&mut self, center: &Center) {
+    pub(in crate::ui) fn render(&mut self, center: &SourceDocument) {
         self.bind(center);
         self.source = false;
         self.automatic = false;
         self.linked = false;
     }
 
-    pub(in crate::ui) fn link(&mut self, center: &Center) {
+    pub(in crate::ui) fn link(&mut self, center: &SourceDocument) {
         self.render(center);
         self.linked = true;
     }
 
-    pub(in crate::ui) fn toggle(&mut self, center: &Center) {
+    pub(in crate::ui) fn toggle(&mut self, center: &SourceDocument) {
         if self.active(center) {
             self.source(center);
         } else {
@@ -317,7 +322,7 @@ impl Preview {
     // Bind once per document. Explicit source navigation must survive subsequent polls.
     fn open(
         &mut self,
-        center: &Center,
+        center: &SourceDocument,
         ctx: &egui::Context,
         views: crate::settings::MarkdownViews,
         kind: DocumentKind,
@@ -360,7 +365,7 @@ impl Preview {
     pub(in crate::ui) fn local(
         &mut self,
         ctx: &egui::Context,
-        session: Option<&Session>,
+        session: Option<&RepositorySession>,
         settings: &crate::settings::UserSettings,
         mode: &mut crate::ui::DiffMode,
         hunk_index: Option<usize>,
@@ -382,7 +387,7 @@ impl Preview {
             &s.center,
             ctx,
             settings.markdown_views,
-            if matches!(s.center, Center::File { .. }) {
+            if matches!(s.center, SourceDocument::File { .. }) {
                 DocumentKind::File
             } else {
                 DocumentKind::Diff
@@ -400,7 +405,7 @@ impl Preview {
                 s.before_oid().unwrap_or_default().into(),
                 s.head_oid.clone(),
                 match &s.center {
-                    Center::Diff { path, .. } => Some(
+                    SourceDocument::Diff { path, .. } => Some(
                         s.source_path(crate::ui::context::panel::ContextPane::Before, path)
                             .to_owned(),
                     ),
@@ -413,7 +418,7 @@ impl Preview {
     fn poll(
         &mut self,
         ctx: &egui::Context,
-        center: &Center,
+        center: &SourceDocument,
         rules: &[String],
         location: impl FnOnce() -> (Project, String, String, Option<String>),
     ) -> Option<Action> {
@@ -528,7 +533,8 @@ impl Preview {
                     old: blob(before),
                     new: blob(after),
                 });
-                let center = Center::diff("release.md".into(), parsed, super::DiffOrigin::GitHub);
+                let center =
+                    SourceDocument::diff("release.md".into(), parsed, super::DiffOrigin::GitHub);
                 parse(
                     &center,
                     Project::Local(Arc::from(Path::new("."))),
@@ -872,7 +878,8 @@ mod tests {
             old: blob(old),
             new: blob(&new),
         });
-        let center = Center::diff("guide.md".into(), parsed, super::super::DiffOrigin::GitHub);
+        let center =
+            SourceDocument::diff("guide.md".into(), parsed, super::super::DiffOrigin::GitHub);
         let preview = Preview {
             ready: parse(
                 &center,
@@ -985,7 +992,8 @@ mod tests {
             )
             .unwrap();
         }
-        let center = Center::file("notes.md".into(), vec![source], crate::ui::FileExtent::Full);
+        let center =
+            SourceDocument::file("notes.md".into(), vec![source], crate::ui::FileExtent::Full);
         let ctx = egui::Context::default();
         let mut preview = Preview::default();
         let start = Instant::now();
@@ -1028,7 +1036,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut views = crate::settings::MarkdownViews::default();
         let mut preview = Preview::default();
-        let file = Center::file(
+        let file = SourceDocument::file(
             "notes.md".into(),
             vec!["# Title".into()],
             crate::ui::FileExtent::Full,
@@ -1044,7 +1052,8 @@ mod tests {
             old: None,
             new: None,
         });
-        let diff = Center::diff("change.md".into(), parsed, super::super::DiffOrigin::GitHub);
+        let diff =
+            SourceDocument::diff("change.md".into(), parsed, super::super::DiffOrigin::GitHub);
         views.order.rotate_left(2);
         assert_eq!(
             preview.open(&diff, &ctx, views, DocumentKind::Diff),
@@ -1088,7 +1097,8 @@ mod tests {
             old: blob("Intro\n\nUse **red** ink."),
             new: blob("Intro\n\nUse **blue** ink."),
         });
-        let center = Center::diff("guide.md".into(), parsed, super::super::DiffOrigin::GitHub);
+        let center =
+            SourceDocument::diff("guide.md".into(), parsed, super::super::DiffOrigin::GitHub);
         let mut preview = Preview {
             ready: parse(
                 &center,
@@ -1180,7 +1190,7 @@ mod tests {
     #[test]
     fn worktree_images_do_not_require_a_github_remote_or_consent() {
         let root = tempfile::tempdir().unwrap();
-        let center = Center::file(
+        let center = SourceDocument::file(
             "docs/guide.md".into(),
             vec!["![demo](../a%20b.gif?raw=1) ![other](https://example.org/test.png)".into()],
             crate::ui::FileExtent::Full,
@@ -1266,7 +1276,8 @@ mod tests {
             )),
             new: None,
         });
-        let center = Center::diff("docs/a.md".into(), parsed, super::super::DiffOrigin::GitHub);
+        let center =
+            SourceDocument::diff("docs/a.md".into(), parsed, super::super::DiffOrigin::GitHub);
         let doc = parse(
             &center,
             Project::GitHub("org/project".into()),

@@ -3,7 +3,7 @@ use super::{ComparisonIndexes, PatchNavigation, PatchState};
 use crate::symbols::{ReferenceLookup, SymbolIndex, SymbolMark};
 use crate::ui::context::widgets::ToolTab;
 use crate::ui::{
-    Center, Cmd, CursorInfo, EdgeCursor, Hover, IdentHit, SymbolPin, app, call_path,
+    Cmd, CursorInfo, EdgeCursor, Hover, IdentHit, SourceDocument, SymbolPin, app, call_path,
     context::panel::{self, ContextEvent, ContextPane, ContextUiState},
     text_view::DragState,
 };
@@ -131,7 +131,7 @@ impl PatchState {
     pub(super) fn interact(
         &mut self,
         ui: &egui::Ui,
-        center: &Center,
+        center: &SourceDocument,
         path: &str,
         hit: Option<IdentHit>,
         cmds: &mut Vec<Cmd>,

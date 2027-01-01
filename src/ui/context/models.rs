@@ -1122,7 +1122,7 @@ impl Settings {
         let mut dirty = false;
         // Each step owns its scroll offset and keyboard focus.
         ui.push_id((self.view, self.editor.is_some()), |ui| {
-            kit::internal_page(ui, crate::shell::InternalPage::Ai, |ui| {
+            kit::internal_page(ui, crate::shell::InternalPage::AiModels, |ui| {
                 self.content(ui, r, &mut dirty);
             });
         });

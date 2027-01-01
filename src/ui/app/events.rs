@@ -9,13 +9,13 @@ use crate::diff::ScanScope;
 use crate::diff::SourceSide;
 use crate::diff::UnifiedModel;
 use crate::shell::file_click_opens_new_tab;
-use crate::ui::Center;
 use crate::ui::Cmd;
-use crate::ui::GlobalSearchCmd;
 use crate::ui::Hover;
 use crate::ui::PickerState;
 use crate::ui::PickerWait;
-use crate::ui::Session;
+use crate::ui::ProjectSearchCmd;
+use crate::ui::RepositorySession;
+use crate::ui::SourceDocument;
 use crate::ui::about::AboutEvent;
 use crate::ui::about::AboutProps;
 use crate::ui::about::VersionBadgeEvent;
@@ -32,11 +32,6 @@ use crate::ui::folder_picker::FolderPickerEvent;
 use crate::ui::folder_picker::FolderPickerFolder;
 use crate::ui::folder_picker::FolderPickerLoading;
 use crate::ui::folder_picker::FolderPickerProps;
-use crate::ui::global_search::ActiveHitRef;
-use crate::ui::global_search::GlobalSearchEvent;
-use crate::ui::global_search::GlobalSearchProps;
-use crate::ui::global_search::GlobalSearchRepo;
-use crate::ui::global_search::SearchProgressView;
 use crate::ui::hover_toolbar::HoverToolbarEvent;
 use crate::ui::hover_toolbar::HoverToolbarProps;
 use crate::ui::minimap::MinimapEvent;
@@ -45,6 +40,11 @@ use crate::ui::minimap::MinimapTextureCache;
 use crate::ui::nav::NavHover;
 use crate::ui::nav::NavMapEvent;
 use crate::ui::nav::ZenDiffView;
+use crate::ui::project_search::ActiveHitRef;
+use crate::ui::project_search::ProjectSearchEvent;
+use crate::ui::project_search::ProjectSearchProps;
+use crate::ui::project_search::ProjectSearchRepo;
+use crate::ui::project_search::SearchProgressView;
 
 use crate::ui::sidebar::SidebarEvent;
 use crate::ui::sidebar::SidebarProps;
@@ -271,19 +271,19 @@ pub(in crate::ui) struct SidebarFocus {
     pub(in crate::ui) search_input_focused: bool,
 }
 
-/// Draws the Git view (branch switcher, commit history, changed files), file tree, or global search.
+/// Draws the Git view (branch switcher, commit history, changed files), file tree, or project search.
 pub(in crate::ui) fn sidebar(
     ui: &mut egui::Ui,
     app: &crate::ui::ReviewApp,
     cmds: &mut Vec<Cmd>,
 ) -> SidebarFocus {
     let session = app.session.as_ref();
-    let search = &app.global_search;
+    let search = &app.project_search;
     let props = SidebarProps {
         pulls: &app.pulls,
         review: app.in_review(),
-        tab: app.side_tab,
-        git_split_ratio: app.git_split_ratio,
+        tab: app.sidebar_tab,
+        sidebar_upper_height_share: app.sidebar_upper_height_share,
         repo: session.map(|session| SidebarRepo {
             branches: &session.branches,
             remote_tips: &session.remote_tips,
@@ -303,7 +303,7 @@ pub(in crate::ui) fn sidebar(
             commit_selection: &session.history.selection,
             selected: super::selected_path(session),
             hunks: match &session.center {
-                Center::Diff { cache, .. } => Some((
+                SourceDocument::Diff { cache, .. } => Some((
                     cache
                         .active_hunk_index(app.hunk_index, app.hunk_at)
                         .map_or(0, |i| i + 1),
@@ -312,8 +312,8 @@ pub(in crate::ui) fn sidebar(
                 _ => None,
             },
         }),
-        search: GlobalSearchProps {
-            repo: session.map(|_| GlobalSearchRepo {
+        search: ProjectSearchProps {
+            repo: session.map(|_| ProjectSearchRepo {
                 query: &search.query,
                 case: search.case,
                 word: search.word,
@@ -345,7 +345,9 @@ pub(in crate::ui) fn sidebar(
         cmds.push(sidebar_event_to_cmd(event));
     }
     for search_event in report.search.events {
-        cmds.push(Cmd::GlobalSearch(global_search_event_to_cmd(search_event)));
+        cmds.push(Cmd::ProjectSearch(project_search_event_to_cmd(
+            search_event,
+        )));
     }
     SidebarFocus {
         took_search_focus: report.search.took_focus,
@@ -406,7 +408,7 @@ fn sidebar_event_to_cmd(event: SidebarEvent) -> Cmd {
     match event {
         SidebarEvent::StepHunk(key) => Cmd::StepHunk(key),
         SidebarEvent::PullRequest(event) => Cmd::PullRequest(event),
-        SidebarEvent::Tab(tab) => Cmd::SideTab(tab),
+        SidebarEvent::Tab(tab) => Cmd::SidebarTab(tab),
         SidebarEvent::Change { path, command } => {
             let modifiers = if command {
                 crate::shell::ClickModifiers::CtrlOrCmd
@@ -437,25 +439,27 @@ fn sidebar_event_to_cmd(event: SidebarEvent) -> Cmd {
         SidebarEvent::SwapCommitSelection => Cmd::SwapCommitSelection,
         SidebarEvent::ClearCommitSelection => Cmd::ClearCommitSelection,
         SidebarEvent::LoadMoreCommits => Cmd::LoadMoreCommits,
-        SidebarEvent::GitSplitRatio(ratio) => Cmd::GitSplitRatio(ratio),
+        SidebarEvent::SidebarUpperHeightShare(ratio) => Cmd::SidebarUpperHeightShare(ratio),
     }
 }
 
-fn global_search_event_to_cmd(event: GlobalSearchEvent) -> GlobalSearchCmd {
+fn project_search_event_to_cmd(event: ProjectSearchEvent) -> ProjectSearchCmd {
     match event {
-        GlobalSearchEvent::QueryChanged(query) => GlobalSearchCmd::QueryChanged(query),
-        GlobalSearchEvent::ToggleCase => GlobalSearchCmd::ToggleCase,
-        GlobalSearchEvent::ToggleWord => GlobalSearchCmd::ToggleWord,
-        GlobalSearchEvent::ToggleFilters => GlobalSearchCmd::ToggleFilters,
-        GlobalSearchEvent::IncludeChanged(include) => GlobalSearchCmd::IncludeChanged(include),
-        GlobalSearchEvent::ExcludeChanged(exclude) => GlobalSearchCmd::ExcludeChanged(exclude),
-        GlobalSearchEvent::Submit => GlobalSearchCmd::Submit,
-        GlobalSearchEvent::Clear => GlobalSearchCmd::Clear,
-        GlobalSearchEvent::Cancel => GlobalSearchCmd::Cancel,
-        GlobalSearchEvent::ToggleFileCollapsed(path) => GlobalSearchCmd::ToggleFileCollapsed(path),
-        GlobalSearchEvent::CollapseAll => GlobalSearchCmd::CollapseAll,
-        GlobalSearchEvent::ExpandAll => GlobalSearchCmd::ExpandAll,
-        GlobalSearchEvent::OpenHit {
+        ProjectSearchEvent::QueryChanged(query) => ProjectSearchCmd::QueryChanged(query),
+        ProjectSearchEvent::ToggleCase => ProjectSearchCmd::ToggleCase,
+        ProjectSearchEvent::ToggleWord => ProjectSearchCmd::ToggleWord,
+        ProjectSearchEvent::ToggleFilters => ProjectSearchCmd::ToggleFilters,
+        ProjectSearchEvent::IncludeChanged(include) => ProjectSearchCmd::IncludeChanged(include),
+        ProjectSearchEvent::ExcludeChanged(exclude) => ProjectSearchCmd::ExcludeChanged(exclude),
+        ProjectSearchEvent::Submit => ProjectSearchCmd::Submit,
+        ProjectSearchEvent::Clear => ProjectSearchCmd::Clear,
+        ProjectSearchEvent::Cancel => ProjectSearchCmd::Cancel,
+        ProjectSearchEvent::ToggleFileCollapsed(path) => {
+            ProjectSearchCmd::ToggleFileCollapsed(path)
+        }
+        ProjectSearchEvent::CollapseAll => ProjectSearchCmd::CollapseAll,
+        ProjectSearchEvent::ExpandAll => ProjectSearchCmd::ExpandAll,
+        ProjectSearchEvent::OpenHit {
             path,
             line,
             start,
@@ -467,7 +471,7 @@ fn global_search_event_to_cmd(event: GlobalSearchEvent) -> GlobalSearchCmd {
             } else {
                 crate::shell::ClickModifiers::None
             };
-            GlobalSearchCmd::OpenHit {
+            ProjectSearchCmd::OpenHit {
                 path,
                 line,
                 start,
@@ -485,7 +489,7 @@ pub(in crate::ui) fn show_context(
     state: &mut ContextUiState,
     indexing: Option<&super::super::IndexWait>,
     processing_paths: crate::ui::kit::Toggle,
-    session: Option<&Session>,
+    session: Option<&RepositorySession>,
     editor_symbol: Option<&str>,
     cmds: &mut Vec<Cmd>,
 ) -> Option<String> {
@@ -498,7 +502,9 @@ pub(in crate::ui) fn show_context(
             indexing: indexing.is_some(),
             processing_paths: processing_paths.is_on(),
             diff: match &session.center {
-                Center::Diff { path, parsed, .. } => Some((path.as_str(), parsed.lines.as_slice())),
+                SourceDocument::Diff { path, parsed, .. } => {
+                    Some((path.as_str(), parsed.lines.as_slice()))
+                }
                 _ => None,
             },
         }),
@@ -882,7 +888,7 @@ impl crate::ui::ReviewApp {
                 if self.menu_document().is_some_and(|d| d.preview.is_some())
                     && let Some(session) = &self.session
                 {
-                    if matches!(session.center, crate::ui::Center::Diff { .. }) {
+                    if matches!(session.center, crate::ui::SourceDocument::Diff { .. }) {
                         self.code.preview.render(&session.center);
                     } else {
                         self.code.preview.toggle(&session.center);
@@ -987,8 +993,8 @@ pub(super) fn internal_page(
         crate::shell::InternalPage::RustSource(id) => {
             crate::ui::type_hover::source_page(ui, id, &app.tabs.active().view);
         }
-        crate::shell::InternalPage::Cli => cli_install(ui, app, cmds),
-        crate::shell::InternalPage::Ai => crate::ui::context::models::page(ui),
+        crate::shell::InternalPage::ShellCommand => cli_install(ui, app, cmds),
+        crate::shell::InternalPage::AiModels => crate::ui::context::models::page(ui),
         crate::shell::InternalPage::Settings => settings_page(ui, &app.preferences, cmds),
         crate::shell::InternalPage::PullRequest(n) => {
             if app.pulls.number() == Some(n) {
@@ -1054,7 +1060,7 @@ impl crate::ui::ReviewApp {
             && !self.search.find.is_open()
         {
             let index = match center {
-                Center::Diff { cache, .. } => {
+                SourceDocument::Diff { cache, .. } => {
                     cache.active_hunk_index(self.hunk_index, self.hunk_at)
                 }
                 _ => None,

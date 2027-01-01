@@ -1,7 +1,7 @@
 //! Source selection for code intelligence. Only one active comparison is retained.
 use crate::symbols::SymbolIndex;
-use crate::ui::Center;
-use crate::ui::Session;
+use crate::ui::RepositorySession;
+use crate::ui::SourceDocument;
 use crate::ui::context::panel::ContextPane;
 
 #[derive(PartialEq, Eq, Hash)]
@@ -10,12 +10,12 @@ pub(super) struct IndexRevisions {
     pub(super) before: Option<String>,
 }
 
-impl Session {
+impl RepositorySession {
     pub(in crate::ui) fn index_oid(&self) -> Option<&str> {
         match self.center {
-            Center::Diff { .. } => Some(&self.head_oid),
-            Center::None => self.suspended_revision.as_deref(),
-            Center::File { .. } => None,
+            SourceDocument::Diff { .. } => Some(&self.head_oid),
+            SourceDocument::None => self.suspended_revision.as_deref(),
+            SourceDocument::File { .. } => None,
         }
     }
 
@@ -40,7 +40,7 @@ impl Session {
     /// A matching line does not prove that the enclosing scope, imports or
     /// declarations still agree with the file that the worker indexed.
     pub(super) fn worktree_changed(&self, index: &SymbolIndex) -> bool {
-        let Center::File {
+        let SourceDocument::File {
             path,
             blob: Some(blob),
             ..
@@ -57,7 +57,7 @@ impl Session {
     pub(in crate::ui) fn index_for(&self, pane: ContextPane) -> Option<&SymbolIndex> {
         match pane {
             ContextPane::Current => {
-                if let Center::File {
+                if let SourceDocument::File {
                     path,
                     blob: Some(blob),
                     ..
@@ -95,7 +95,7 @@ impl crate::ui::ReviewApp {
         let Some(session) = &self.session else {
             return;
         };
-        if !matches!(session.center, Center::Diff { .. }) {
+        if !matches!(session.center, SourceDocument::Diff { .. }) {
             return;
         }
         let deleted = session

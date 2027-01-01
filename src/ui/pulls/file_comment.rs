@@ -1,5 +1,5 @@
 //! GitHub file threads for expanded context. See LaunchPlatform/reviewable#140.
-use super::{Center, Changes, Failure};
+use super::{Changes, Failure, SourceDocument};
 use crate::diff::ParsedDiff;
 use crate::diff::SourceSide;
 use crate::shell::{Delivery, InlineDraft};
@@ -24,7 +24,7 @@ pub(super) struct Source {
 
 impl Source {
     pub(super) fn new(changes: &Changes, i: usize, draft: &InlineDraft) -> Result<Self, Delivery> {
-        let Some(Center::Diff { parsed, .. }) = changes.patches.get(i) else {
+        let Some(SourceDocument::Diff { parsed, .. }) = changes.patches.get(i) else {
             return Err(Delivery::Failed(
                 "Reopen the diff to quote the selected lines.".into(),
             ));
@@ -232,7 +232,7 @@ fn pinned_source<'a>(
     path: &str,
 ) -> Option<std::borrow::Cow<'a, str>> {
     use std::borrow::Cow;
-    if let Some(Center::Diff { parsed, .. }) = changes.patches.get(index)
+    if let Some(SourceDocument::Diff { parsed, .. }) = changes.patches.get(index)
         && let Some(sources) = &parsed.sources
     {
         let blob = if origin.is_before() {

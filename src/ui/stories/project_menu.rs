@@ -313,7 +313,7 @@ impl StoryState for Fixture {
                     NavMode::Zen
                 };
             }
-            Some(project_menu::Event::Page(crate::shell::InternalPage::Ai, _)) => {
+            Some(project_menu::Event::Page(crate::shell::InternalPage::AiModels, _)) => {
                 self.ai = Some(Box::default());
             }
             Some(project_menu::Event::Browse) => self.surface = Surface::Picker,

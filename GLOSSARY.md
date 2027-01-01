@@ -98,7 +98,7 @@ comes from **Before**, even when you open it in the Unified popup.
 ## Navigation and search
 
 - A **visit** records a destination in a document tab's **tab history**. Back and Forward restore visits. **Commit history** lists Git commits. **Chat history** reopens conversations and their drafts.
-- An **internal page** has an app route such as the current `reviewable://settings/ai` for **AI models**. A **source address** identifies a commit or working-tree file and optionally a line, range or symbol. A **view snapshot** holds additional restoration state such as the diff layout.
+- An **internal page** has an app route such as the current `reviewable://settings/ai-models` for **AI models**. A **source address** identifies a commit or working-tree file and optionally a line, range or symbol. A **view snapshot** holds additional restoration state such as the diff layout.
 - The **PR workspace** is the destination for a pull request. Its **PR tabs** are Overview, Commits and Review. A **PR diff** is a separate file destination within that workspace.
 - **Find** searches loaded text in the focused pane. **Project search** scans the active file tree. The **command panel** opens files, diffs or commands. **Zen search** filters the active navigation list, such as branches, PRs or hunks.
 - **Zen mode** enables keyboard navigation and the **navigation map**. A **level** sets what you move through, such as hunks or lines. At hunk level, **Split left** and **Split right** select focus within Split. At line level, **Lines** and **Free-form** control cursor movement and selection. **Fullscreen** changes the window display independently of panel expansion.

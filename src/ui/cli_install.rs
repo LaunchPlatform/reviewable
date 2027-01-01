@@ -68,7 +68,7 @@ pub(in crate::ui) fn show(
         ControlsState::Enabled
     };
 
-    super::kit::internal_page(ui, crate::shell::InternalPage::Cli, |ui| {
+    super::kit::internal_page(ui, crate::shell::InternalPage::ShellCommand, |ui| {
         ui.label(format!(
             "Install the optional '{COMMAND_NAME}' command to launch Reviewable from a terminal."
         ));

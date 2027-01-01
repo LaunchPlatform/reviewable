@@ -3,7 +3,8 @@ use crate::ui::worker::Priority;
 mod composer;
 mod inspection;
 use super::{
-    Center, CenterChrome, CenterPaint, Cmd, CodeState, DiffMode, LineWrap, paint_document,
+    Cmd, CodeState, DiffMode, DocumentChrome, DocumentPaint, LineWrap, SourceDocument,
+    paint_document,
 };
 use crate::symbols::SymbolIndex;
 use crate::ui::{
@@ -87,7 +88,7 @@ pub(in crate::ui) struct PatchState {
     pub(in crate::ui) initial_comment: Option<String>,
     pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
     pub(in crate::ui) initial_pane: Option<ContextPane>,
-    chrome: CenterChrome,
+    chrome: DocumentChrome,
     pub(in crate::ui) project: Option<Arc<SymbolIndex>>,
     pub(in crate::ui) interactive: std::sync::Weak<crate::analysis::hover::Client>,
     pub(in crate::ui) phase: Option<crate::ui::type_hover::Phase>,
@@ -169,7 +170,7 @@ impl PatchState {
         self.first_color = self.first_text;
         self.complete = self.first_text;
     }
-    pub(in crate::ui) fn open_find(&mut self, center: &Center) {
+    pub(in crate::ui) fn open_find(&mut self, center: &SourceDocument) {
         self.search
             .open(self.painted_mode(), Some(center), &mut self.code);
     }
@@ -295,7 +296,7 @@ impl PatchState {
         composer::AnnotationSource {
             path,
             before_path: change
-                .filter(|_| self.chrome != CenterChrome::ReviewFile)
+                .filter(|_| self.chrome != DocumentChrome::ReviewFile)
                 .and_then(|file| file.old_path.as_deref())
                 .unwrap_or(path),
             before_oid,
@@ -307,7 +308,7 @@ impl PatchState {
     pub(in crate::ui) fn show(
         &mut self,
         ui: &mut egui::Ui,
-        center: &Center,
+        center: &SourceDocument,
         index: Option<usize>,
         change: Option<&crate::git::ChangedFile>,
         (before_oid, after_oid): (&str, &str),
@@ -327,12 +328,12 @@ impl PatchState {
         &mut self,
         ui: &mut egui::Ui,
         history: &mut crate::ui::tab_bar::HistoryControls<'_>,
-        (center, change): (&Center, Option<&crate::git::ChangedFile>),
+        (center, change): (&SourceDocument, Option<&crate::git::ChangedFile>),
         index: Option<usize>,
         (before_oid, after_oid): (&str, &str),
         avatar: &dyn Fn(&str) -> Option<egui::TextureId>,
     ) -> Option<usize> {
-        let Center::Diff {
+        let SourceDocument::Diff {
             id,
             parsed,
             cache,
@@ -383,7 +384,7 @@ impl PatchState {
             self.colors.as_ref(),
             Some(&self.indexes),
             change,
-            CenterPaint {
+            DocumentPaint {
                 session: None,
                 mode: &mut next_mode,
                 scroll,
@@ -395,7 +396,7 @@ impl PatchState {
                 zen_level: (self.zen == crate::ui::NavMode::Zen).then(|| self.nav.level()),
                 zen_cursor: self.nav.cursor(),
                 code: &mut self.code,
-                split_ratio: self.ratio.unwrap_or(0.5),
+                before_pane_width_share: self.ratio.unwrap_or(0.5),
                 cmds: &mut cmds,
                 tab_id: *id,
                 occurrence: self.interactions.occurrence.as_deref(),
@@ -497,7 +498,7 @@ impl PatchState {
         } else {
             self.clear_document();
         }
-        if self.chrome != super::CenterChrome::Code {
+        if self.chrome != super::DocumentChrome::Code {
             history.placeholder(ui, |ui| {
                 crate::ui::context::widgets::title(
                     ui,
@@ -516,10 +517,10 @@ impl PatchState {
     fn prepare_document(
         &mut self,
         ui: &egui::Ui,
-        center: &Center,
+        center: &SourceDocument,
         source: &composer::AnnotationSource<'_>,
     ) -> Option<ScrollRequest> {
-        let Center::Diff {
+        let SourceDocument::Diff {
             id, parsed, cache, ..
         } = center
         else {
@@ -541,7 +542,7 @@ impl PatchState {
     fn prepare_scroll(
         &mut self,
         ui: &mut egui::Ui,
-        center: &Center,
+        center: &SourceDocument,
         mode: DiffMode,
         mark: Option<&crate::diff::HunkMark>,
         jump: Option<ScrollRequest>,
@@ -566,7 +567,7 @@ impl PatchState {
         ui: &egui::Ui,
         scroll: Option<ScrollRequest>,
     ) -> Option<super::ScrollInput> {
-        if self.chrome != CenterChrome::Patch {
+        if self.chrome != DocumentChrome::Patch {
             return None;
         }
         if scroll.is_some() {
@@ -698,12 +699,12 @@ impl PatchState {
     }
 
     // Full-context unified rows map directly to head lines, even in split mode.
-    pub(in crate::ui) fn initial_hunk(&self, center: &Center) -> Option<usize> {
+    pub(in crate::ui) fn initial_hunk(&self, center: &SourceDocument) -> Option<usize> {
         let (line, _) = self.initial_line?;
         if self.initial_pane != Some(ContextPane::Current) {
             return None;
         }
-        let Center::Diff { cache, .. } = center else {
+        let SourceDocument::Diff { cache, .. } = center else {
             return None;
         };
         let row = crate::idx(line.checked_sub(1)?);
@@ -712,20 +713,20 @@ impl PatchState {
 
     pub(in crate::ui) fn file_mode(&mut self) {
         self.access = ReviewAccess::ReadOnly;
-        self.chrome = CenterChrome::ReviewFile;
+        self.chrome = DocumentChrome::ReviewFile;
     }
 
     pub(in crate::ui) fn diff_mode(&mut self) {
-        self.chrome = CenterChrome::Patch;
+        self.chrome = DocumentChrome::Patch;
     }
 
-    pub(in crate::ui) fn menu_selection(&self, center: &Center) -> Option<String> {
+    pub(in crate::ui) fn menu_selection(&self, center: &SourceDocument) -> Option<String> {
         super::selection_query(Some(center), self.painted_mode(), self.code.selection)
     }
 
     pub(in crate::ui) fn menu_document(
         &self,
-        center: &Center,
+        center: &SourceDocument,
     ) -> Option<crate::ui::project_menu::Document> {
         let mut doc = crate::ui::project_menu::Document::capture(
             center,
@@ -733,7 +734,7 @@ impl PatchState {
             &self.code,
             &self.search,
         )?;
-        if self.chrome == CenterChrome::ReviewFile {
+        if self.chrome == DocumentChrome::ReviewFile {
             doc.mode = None;
         }
         Some(doc)
@@ -741,7 +742,7 @@ impl PatchState {
     pub(in crate::ui) fn menu_action(
         &mut self,
         ctx: &egui::Context,
-        center: &Center,
+        center: &SourceDocument,
         event: &crate::ui::project_menu::Event,
     ) {
         use crate::ui::project_menu::{Edit, Event, View};
@@ -762,10 +763,10 @@ impl PatchState {
                 });
             }
             Event::View(View::Linked)
-                if self.chrome != CenterChrome::ReviewFile
+                if self.chrome != DocumentChrome::ReviewFile
                     && crate::ui::pulls::file_preview::Preview::supported(center) =>
             {
-                if let Center::Diff { parsed, .. } = center {
+                if let SourceDocument::Diff { parsed, .. } = center {
                     self.code.preview.link(center);
                     if self.mode() != DiffMode::Unified {
                         self.switch_header(ctx, parsed, DiffMode::Unified);
@@ -775,14 +776,14 @@ impl PatchState {
             Event::View(View::Preview)
                 if crate::ui::pulls::file_preview::Preview::supported(center) =>
             {
-                if self.chrome == CenterChrome::ReviewFile {
+                if self.chrome == DocumentChrome::ReviewFile {
                     self.code.preview.toggle(center);
                 } else {
                     self.code.preview.render(center);
                 }
             }
-            Event::View(View::Layout(mode)) if self.chrome != CenterChrome::ReviewFile => {
-                if let Center::Diff { parsed, .. } = center {
+            Event::View(View::Layout(mode)) if self.chrome != DocumentChrome::ReviewFile => {
+                if let SourceDocument::Diff { parsed, .. } = center {
                     self.code.preview.source(center);
                     if *mode != self.mode() {
                         self.switch_header(ctx, parsed, *mode);
@@ -822,7 +823,7 @@ impl PatchState {
     }
 
     fn finish_mode(&mut self, mode: DiffMode) {
-        if self.chrome != CenterChrome::ReviewFile {
+        if self.chrome != DocumentChrome::ReviewFile {
             self.split = mode == DiffMode::Split;
         }
     }
@@ -832,7 +833,7 @@ impl PatchState {
     }
 
     fn mode(&self) -> DiffMode {
-        if self.split && self.chrome != CenterChrome::ReviewFile {
+        if self.split && self.chrome != DocumentChrome::ReviewFile {
             DiffMode::Split
         } else {
             DiffMode::Unified
@@ -858,7 +859,7 @@ impl PatchState {
     fn jump_scroll(
         &mut self,
         ui: &egui::Ui,
-        center: &Center,
+        center: &SourceDocument,
         parsed: &crate::diff::ParsedDiff,
         cache: &crate::ui::DiffCache,
     ) -> Option<ScrollRequest> {
@@ -902,14 +903,14 @@ impl PatchState {
     pub(in crate::ui) fn show_context(
         &mut self,
         ui: &mut egui::Ui,
-        center: Option<&Center>,
+        center: Option<&SourceDocument>,
         state: &mut panel::ContextUiState,
         processing_paths: crate::ui::kit::Toggle,
     ) {
         let (path, diff) = match center {
-            Some(Center::Diff { path, parsed, .. }) if !parsed.lines.is_empty() => (
+            Some(SourceDocument::Diff { path, parsed, .. }) if !parsed.lines.is_empty() => (
                 path.as_str(),
-                (self.chrome != CenterChrome::ReviewFile)
+                (self.chrome != DocumentChrome::ReviewFile)
                     .then_some((path.as_str(), parsed.lines.as_slice())),
             ),
             // Loading and empty diffs have no local scroll target. Route all
@@ -1126,7 +1127,7 @@ impl PatchState {
         }
     }
 
-    fn finish(&mut self, ui: &mut egui::Ui, center: &Center, mode: DiffMode) {
+    fn finish(&mut self, ui: &mut egui::Ui, center: &SourceDocument, mode: DiffMode) {
         self.code.quote_selection(ui.ctx(), center, mode);
         if (std::mem::take(&mut self.code.copy_menu)
             || !ui.ctx().egui_wants_keyboard_input()
@@ -1319,7 +1320,7 @@ fn review_document(
 
 #[test]
 fn patch_find_and_project_search_read_the_still_visible_split_pane() {
-    let center = Center::diff(
+    let center = SourceDocument::diff(
         "a.rs".into(),
         crate::diff::parse_unified("@@ -1 +1 @@\n-λ東é!\n+left\n"),
         crate::ui::DiffOrigin::GitHub,
@@ -1395,12 +1396,12 @@ impl PatchState {
 
     pub(in crate::ui) fn ctrl_click_in_diff(
         &mut self,
-        center: &Center,
+        center: &SourceDocument,
         side: u8,
         line: u32,
         col: usize,
     ) {
-        let Center::Diff { path, parsed, .. } = center else {
+        let SourceDocument::Diff { path, parsed, .. } = center else {
             panic!("expected diff")
         };
         let (colors, indexes) = review_document(
@@ -1464,7 +1465,7 @@ fn pr_context_inspects_both_sides_of_a_renamed_file() {
         &parsed,
         &AtomicBool::new(false),
     );
-    let center = Center::diff("current.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let center = SourceDocument::diff("current.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
     let mut viewer = PatchState {
         split: true,
         document: Some(center.id()),
@@ -1559,7 +1560,7 @@ fn pr_context_inspects_both_sides_of_a_renamed_file() {
 #[cfg(test)]
 fn hover_frame(
     ctx: &egui::Context,
-    center: &Center,
+    center: &SourceDocument,
     viewer: &mut PatchState,
     events: Vec<egui::Event>,
 ) -> std::collections::HashMap<String, egui::Pos2> {
@@ -1598,7 +1599,7 @@ fn reviewed_file_flashes_the_definition_when_it_first_comes_into_view() {
         "// setting\n".repeat(75)
     );
     let diff = crate::git::full_file_diff(Some(&text), Some(&text)).unwrap();
-    let center = Center::diff(
+    let center = SourceDocument::diff(
         "src/settings.rs".into(),
         crate::diff::parse_unified(&diff),
         crate::ui::DiffOrigin::GitHub,
@@ -1653,7 +1654,7 @@ fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
         let parsed = crate::diff::parse_unified(
             "@@ -1,2 +1,3 @@\n+// added\n fn functions() {}\n-fn old() { functions(); }\n+fn caller() { functions(); }",
         );
-        let center = Center::diff("lib.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+        let center = SourceDocument::diff("lib.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
         let mut viewer = PatchState {
             split,
             document: Some(center.id()),
@@ -1694,7 +1695,7 @@ fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
         assert_eq!(hunk_visible, !zen, "{pane:?}, split={split}");
         assert_eq!(flashed, [definition.rect], "{pane:?}, split={split}");
         if split && pane == ContextPane::Before {
-            let Center::Diff { parsed, .. } = &center else {
+            let SourceDocument::Diff { parsed, .. } = &center else {
                 unreachable!()
             };
             viewer.switch_header(&ctx, parsed, DiffMode::Unified);
@@ -1736,7 +1737,7 @@ fn pr_rust_self_hover_requests_the_receiver_type() {
     );
     let (client, reply) = crate::analysis::hover::fixture();
     Arc::make_mut(&mut indexes.after).rust_hover = Some(client);
-    let center = Center::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let center = SourceDocument::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
     let mut viewer = PatchState {
         document: Some(center.id()),
         indexes,
@@ -1809,7 +1810,7 @@ fn pr_file_binding_keeps_the_type_row_after_a_reply() {
         );
         let (client, reply) = crate::analysis::hover::fixture();
         Arc::make_mut(&mut indexes.after).rust_hover = Some(client);
-        let center = Center::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
+        let center = SourceDocument::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
         let mut viewer = PatchState {
             document: Some(center.id()),
             indexes,
@@ -1878,7 +1879,7 @@ fn pr_file_binding_keeps_the_type_row_after_a_reply() {
 #[cfg(test)]
 fn check_zen_symbol_hover(
     ctx: &egui::Context,
-    center: &Center,
+    center: &SourceDocument,
     viewer: &mut PatchState,
     pos: egui::Pos2,
 ) {
@@ -1934,7 +1935,7 @@ fn pr_hover_offers_call_paths_references_and_definition() {
         &parsed,
         &AtomicBool::new(false),
     );
-    let center = Center::diff("lib.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let center = SourceDocument::diff("lib.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
     let mut viewer = PatchState {
         document: Some(center.id()),
         indexes,
@@ -2026,7 +2027,7 @@ fn pr_hover_offers_call_paths_references_and_definition() {
 #[test]
 fn pr_reference_selects_the_exact_occurrence_in_the_before_pane() {
     let parsed = crate::diff::parse_unified("@@ -1 +1 @@\n-fn f() { go(); go(); }\n+fn f() {}");
-    let center = Center::diff("lib.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let center = SourceDocument::diff("lib.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
     let mut viewer = PatchState {
         document: Some(center.id()),
         ..Default::default()
@@ -2090,7 +2091,7 @@ fn check_pr_gutter(
     });
     let base = "a".repeat(40);
     let head = "b".repeat(40);
-    let center = Center::diff("new.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let center = SourceDocument::diff("new.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
     let ctx = egui::Context::default();
     crate::ui::context::select_fixture_model(&ctx);
     let mut viewer = PatchState {
@@ -2235,7 +2236,7 @@ fn review_file_preserves_split_preference_and_routes_external_references() {
 fn pr_deletion_drag_uses_the_press_even_when_motion_arrives_in_the_same_frame() {
     use egui::{Event, OutputCommand, PointerButton};
     let ctx = egui::Context::default();
-    let center = Center::diff(
+    let center = SourceDocument::diff(
         "lib.rs".into(),
         crate::diff::parse_unified(
             "@@ -1,3 +1 @@\n-    let previous_value = 123;\n-    let second_value = 456;\n-    print(value);\n+replacement();\n",
@@ -2319,7 +2320,7 @@ fn pr_deletion_drag_uses_the_press_even_when_motion_arrives_in_the_same_frame() 
 #[test]
 fn github_diff_reserves_the_same_minimap_rail_as_a_commit() {
     let ctx = egui::Context::default();
-    let center = Center::diff(
+    let center = SourceDocument::diff(
         "example.txt".into(),
         crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new"),
         crate::ui::DiffOrigin::GitHub,
@@ -2347,7 +2348,7 @@ fn github_diff_reserves_the_same_minimap_rail_as_a_commit() {
 #[test]
 fn github_find_shortcut_focuses_search_in_the_diff() {
     let ctx = egui::Context::default();
-    let center = Center::diff(
+    let center = SourceDocument::diff(
         "example.txt".into(),
         crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new"),
         crate::ui::DiffOrigin::GitHub,
@@ -2387,7 +2388,7 @@ fn github_minimap_builds_and_clicks_the_second_hunk_in_both_layouts() {
     use std::time::{Duration, Instant};
     let context = " context\n".repeat(20);
     let patch = format!("@@ -1,22 +1,22 @@\n-a\n+b\n{context}-c\n+d");
-    let center = Center::diff(
+    let center = SourceDocument::diff(
         "sample.txt".into(),
         crate::diff::parse_unified(&patch),
         crate::ui::DiffOrigin::GitHub,
@@ -2501,12 +2502,12 @@ fn pr_pins_offscreen_functions_in_unified_and_split_views() {
         "@@ -1,83 +1,82 @@\n-// removed\n-fn before() {{\n+fn after() {{\n{} }}",
         "     work();\n".repeat(80)
     );
-    let center = Center::diff(
+    let center = SourceDocument::diff(
         "code.rs".into(),
         crate::diff::parse_unified(&diff),
         crate::ui::DiffOrigin::GitHub,
     );
-    let Center::Diff { id, parsed, .. } = &center else {
+    let SourceDocument::Diff { id, parsed, .. } = &center else {
         unreachable!()
     };
     for split in [false, true] {
@@ -2679,7 +2680,8 @@ fn rust_review_first_color() {
             )
             .unwrap()
             .unwrap();
-            let center = Center::diff("probe.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+            let center =
+                SourceDocument::diff("probe.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
             let frame = |viewer: &mut PatchState| {
                 let mut output = ctx.run_ui(
                     egui::RawInput {
@@ -2762,7 +2764,7 @@ fn rust_viewports_route_unified_and_split_source_lines() {
     let ctx = egui::Context::default();
     let parsed =
         crate::diff::parse_unified("@@ -1,2 +1,2 @@\n-fn old() {}\n+fn new() {}\n fn next() {}\n");
-    let center = Center::diff("a.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let center = SourceDocument::diff("a.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
     hover_frame(&ctx, &center, &mut viewer, vec![]);
     let mut left = viewer.code.geoms.pop().unwrap();
     left.display_pane = crate::ui::CodePane::Left;
@@ -2796,7 +2798,7 @@ fn rust_viewports_route_unified_and_split_source_lines() {
 fn menu_select_all_tracks_the_zen_review_pane_without_a_pointer_click() {
     use crate::ui::project_menu::{Edit, Event};
     let parsed = crate::diff::parse_unified("@@ -1 +1 @@\n-before\n+after");
-    let center = Center::diff("lib.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let center = SourceDocument::diff("lib.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
     let mut viewer = PatchState {
         split: true,
         zen: crate::ui::NavMode::Zen,
@@ -2820,7 +2822,7 @@ fn intraline_washes_cover_only_replaced_columns_in_both_layouts() {
     use crate::diff::LineKind;
     use crate::ui::appearance::Shade;
     let parsed = crate::diff::parse_unified("@@ -42 +57 @@\n-π = old;\n+π = new;");
-    let center = Center::diff("lib.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let center = SourceDocument::diff("lib.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
     for split in [false, true] {
         let ctx = egui::Context::default();
         let mut viewer = PatchState {

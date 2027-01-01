@@ -51,14 +51,14 @@ fn change_bitmap(output: &egui::FullOutput, vp: egui::Rect) -> Option<Rail> {
         .max_by(|a, b| a.rect.right().total_cmp(&b.rect.right()))
 }
 
-fn deletion_fixture(origin: DiffOrigin) -> Center {
+fn deletion_fixture(origin: DiffOrigin) -> SourceDocument {
     let patch = format!(
         "@@ -1,60 +1,40 @@\n{}{}{}",
         " line\n".repeat(10),
         "-removed text\n".repeat(20),
         " more text\n".repeat(30)
     );
-    Center::diff(
+    SourceDocument::diff(
         "sample.txt".into(),
         crate::diff::parse_unified(&patch),
         origin,
@@ -166,7 +166,7 @@ fn header_switch_keeps_the_scrolled_review_row_across_a_deletion() {
         "-removed\n".repeat(20),
         " after\n".repeat(140)
     );
-    let center = Center::diff(
+    let center = SourceDocument::diff(
         "sample.txt".into(),
         crate::diff::parse_unified(&patch),
         crate::ui::DiffOrigin::GitHub,

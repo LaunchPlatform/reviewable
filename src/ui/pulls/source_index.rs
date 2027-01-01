@@ -1,6 +1,6 @@
 //! One immutable tree per active PR comparison. Replacing the index state drops its
 //! worker receivers, so late results cannot be published into the next tab.
-use super::{Center, CommitSelection, State, Worker, tree};
+use super::{CommitSelection, SourceDocument, State, Worker, tree};
 use crate::symbols::SymbolIndex;
 use crate::ui::type_hover::Phase;
 use std::sync::Arc;
@@ -29,9 +29,9 @@ pub(super) struct Parked {
 #[derive(Default)]
 pub(super) struct Browser {
     pub target: Option<crate::shell::PullFile>,
-    pub center: Option<Center>,
+    pub center: Option<SourceDocument>,
     pub error: Option<&'static str>,
-    worker: Option<Worker<Option<Center>>>,
+    worker: Option<Worker<Option<SourceDocument>>>,
 }
 
 impl State {
@@ -308,7 +308,7 @@ impl State {
                         new: Some(Arc::clone(&blob)),
                         old: Some(blob),
                     });
-                    Some(Center::prepare_diff(
+                    Some(SourceDocument::prepare_diff(
                         path,
                         parsed,
                         super::DiffOrigin::GitHub,
@@ -691,7 +691,7 @@ pub(super) mod tests {
 
     #[test]
     fn markdown_first_frame_opens_in_preview_from_review_tree() {
-        use crate::ui::{Cmd, ReviewApp, SideTab, fixtures};
+        use crate::ui::{Cmd, ReviewApp, SidebarTab, fixtures};
         let ctx = egui::Context::default();
         let mut app = ReviewApp::new(None);
         app.repaint_ctx.set(ctx.clone()).ok();
@@ -707,7 +707,7 @@ pub(super) mod tests {
             .sources
             .insert("docs/file-switch.md".into(), "# Timing files".into());
         app.apply(Cmd::PullRequest(Event::File(0)));
-        app.apply(Cmd::SideTab(SideTab::Files));
+        app.apply(Cmd::SidebarTab(SidebarTab::Files));
         app.apply(Cmd::File {
             path: "docs/file-switch.md".into(),
             new_tab: false,
@@ -717,7 +717,7 @@ pub(super) mod tests {
             app.poll_background(&ctx);
             if let Some(center) = app.pulls.review_document() {
                 assert!(
-                    matches!(center, Center::Diff { path, .. } if path == "docs/file-switch.md")
+                    matches!(center, SourceDocument::Diff { path, .. } if path == "docs/file-switch.md")
                 );
                 assert!(app.pulls.viewer.borrow_mut().preview().active(center));
                 return;
@@ -729,7 +729,7 @@ pub(super) mod tests {
 
     #[test]
     fn sidebar_file_opens_in_the_review_and_working_tree_exits() {
-        use crate::ui::{Cmd, ReviewApp, SideTab, fixtures};
+        use crate::ui::{Cmd, ReviewApp, SidebarTab, fixtures};
         let mut app = ReviewApp::new(None);
         app.repaint_ctx.set(egui::Context::default()).ok();
         app.session = Some(fixtures::file_session(
@@ -741,9 +741,9 @@ pub(super) mod tests {
         app.pulls = ready();
         let head = app.pulls.list[0].head_oid.clone();
         app.apply(Cmd::PullRequest(Event::File(0)));
-        app.apply(Cmd::SideTab(SideTab::Git));
+        app.apply(Cmd::SidebarTab(SidebarTab::Git));
         assert_eq!(app.pulls.snapshot_oid(), Some(head.as_str()));
-        app.apply(Cmd::SideTab(SideTab::Files));
+        app.apply(Cmd::SidebarTab(SidebarTab::Files));
         app.apply(Cmd::File {
             path: "src/helper.rs".into(),
             new_tab: true,
@@ -1080,7 +1080,7 @@ pub(super) mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(
-            matches!(state.review_document(),Some(Center::Diff{parsed,..}) if parsed.lines.iter().any(|l|l.text.contains("remote_only")))
+            matches!(state.review_document(),Some(SourceDocument::Diff{parsed,..}) if parsed.lines.iter().any(|l|l.text.contains("remote_only")))
         );
         assert_eq!(
             state.viewer.get_mut().initial_line,

@@ -2596,7 +2596,7 @@ mod tests {
             state.poll(&ctx, &[]);
             if matches!(
                 state.changes().unwrap().patches[0],
-                crate::ui::Center::Diff { .. }
+                crate::ui::SourceDocument::Diff { .. }
             ) {
                 break;
             }
@@ -2606,7 +2606,7 @@ mod tests {
         state.handle(Event::File(0), &ctx, root);
         assert!(state.worker.is_some());
         assert!(
-            matches!(state.review_document(),Some(crate::ui::Center::Diff{cache,..}) if cache.unified.rows.len()==4)
+            matches!(state.review_document(),Some(crate::ui::SourceDocument::Diff{cache,..}) if cache.unified.rows.len()==4)
         );
     }
 
@@ -2629,7 +2629,7 @@ mod tests {
         state.handle(Event::File(0), &ctx, root);
         for _ in 0..100 {
             state.poll(&ctx, &[]);
-            if let crate::ui::Center::Diff { cache, parsed, .. } =
+            if let crate::ui::SourceDocument::Diff { cache, parsed, .. } =
                 &state.changes().unwrap().patches[0]
             {
                 let lines: Vec<_> = cache
@@ -2759,7 +2759,7 @@ mod tests {
         }
         assert!(matches!(
             state.review_document(),
-            Some(crate::ui::Center::Diff { .. })
+            Some(crate::ui::SourceDocument::Diff { .. })
         ));
         eprintln!("local diff ready after {:?}", start.elapsed());
         assert!(state.changes().unwrap().review_ranges.get().is_none());

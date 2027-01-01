@@ -3,8 +3,8 @@
 //! Find searches these cells, so a hit's row and side are the row and pane the
 //! text view draws.
 
-use super::super::Center;
 use super::super::DiffMode;
+use super::super::SourceDocument;
 #[cfg(test)]
 use super::SPLIT_GAP;
 use crate::diff::LineKind;
@@ -65,15 +65,15 @@ impl PaneFrame {
 /// Split yields both panes. A split hunk row is only its left cell.
 /// Unified rows omit deletions, which are gutter marks.
 pub(in crate::ui) fn painted_cells(
-    center: &Center,
+    center: &SourceDocument,
     mode: DiffMode,
 ) -> impl Iterator<Item = (usize, u8, &str)> {
     let file = match center {
-        Center::File { lines, .. } => Some(lines.as_ref()),
+        SourceDocument::File { lines, .. } => Some(lines.as_ref()),
         _ => None,
     };
     let diff = match center {
-        Center::Diff { parsed, cache, .. } => Some((parsed, cache)),
+        SourceDocument::Diff { parsed, cache, .. } => Some((parsed, cache)),
         _ => None,
     };
     let split = diff.filter(|_| mode == DiffMode::Split);
@@ -108,11 +108,16 @@ pub(in crate::ui) fn painted_cells(
 }
 
 /// Text of one painted cell. Borrows the center in O(1) without copying.
-pub(in crate::ui) fn line_at(center: &Center, mode: DiffMode, row: usize, side: u8) -> &str {
+pub(in crate::ui) fn line_at(
+    center: &SourceDocument,
+    mode: DiffMode,
+    row: usize,
+    side: u8,
+) -> &str {
     match center {
-        Center::None => "",
-        Center::File { lines, .. } => lines.get(row).map_or("", String::as_str),
-        Center::Diff { parsed, cache, .. } => {
+        SourceDocument::None => "",
+        SourceDocument::File { lines, .. } => lines.get(row).map_or("", String::as_str),
+        SourceDocument::Diff { parsed, cache, .. } => {
             if mode == DiffMode::Split {
                 let Some(split) = parsed.rows.get(row) else {
                     return "";
@@ -138,8 +143,8 @@ mod tests {
     use super::PaneFrame;
     use super::line_at;
     use super::painted_cells;
-    use crate::ui::Center;
     use crate::ui::DiffMode;
+    use crate::ui::SourceDocument;
 
     #[test]
     fn split_find_anchor_stays_on_its_pane() {
@@ -165,7 +170,7 @@ mod tests {
 @@ -20,2 +20,2 @@ fn later
  tail
 ";
-        let center = Center::diff(
+        let center = SourceDocument::diff(
             "src/a.rs".to_owned(),
             crate::diff::parse_unified(diff),
             crate::ui::DiffOrigin::Gitoxide,
@@ -193,7 +198,7 @@ mod tests {
  pre alpha mid
  tail alpha end
 ";
-        let center = Center::diff(
+        let center = SourceDocument::diff(
             "src/a.rs".to_owned(),
             crate::diff::parse_unified(diff),
             crate::ui::DiffOrigin::Gitoxide,

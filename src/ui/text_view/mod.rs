@@ -1,12 +1,12 @@
 //! Diff and file text: selection, scrolling, and syntax color.
 
-use super::Center;
 use super::Cmd;
 use super::CodeState;
 use super::DiffMode;
 use super::FileHighlights;
 use super::IdentHit;
-use super::Session;
+use super::RepositorySession;
+use super::SourceDocument;
 use crate::diff::LineKind;
 use crate::diff::ParsedDiff;
 use crate::diff::SplitRow;
@@ -172,7 +172,7 @@ pub(super) struct PaintEnv<'a> {
     zen_cursor: Option<super::nav::Cursor>,
     nav_hunk: Option<&'a crate::diff::HunkMark>,
     scroll: Option<crate::ui::ScrollRequest>,
-    split_ratio: f32,
+    before_pane_width_share: f32,
     /// `0.0` hides the left pane. `1.0` is the resting split. The open stops there.
     split_reveal: f32,
     find_hits: &'a [super::find::TextHit],
@@ -192,7 +192,7 @@ pub(super) struct PaintEnv<'a> {
     active_hunk_line: u32,
     /// `0.0..=1.0` arrival highlight on `active_hunk_line`. Zero means the flash has faded.
     hunk_flash: f32,
-    chrome: CenterChrome,
+    chrome: DocumentChrome,
     line_wrap: LineWrap,
     wrap: wrap::WrapPlan,
     metrics: crate::ui::appearance::CodeMetrics,
@@ -200,7 +200,7 @@ pub(super) struct PaintEnv<'a> {
 
 /// Chrome above the code rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub(super) enum CenterChrome {
+pub(super) enum DocumentChrome {
     /// Path, view buttons, and comments.
     Full,
     /// Remote changes have their own revision state.
@@ -211,8 +211,8 @@ pub(super) enum CenterChrome {
     Code,
 }
 
-pub(super) struct CenterPaint<'a> {
-    pub(super) session: Option<&'a Session>,
+pub(super) struct DocumentPaint<'a> {
+    pub(super) session: Option<&'a RepositorySession>,
     pub(super) mode: &'a mut DiffMode,
     pub(super) scroll: Option<crate::ui::ScrollRequest>,
     pub(super) pulse: f32,
@@ -221,7 +221,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) zen_cursor: Option<super::nav::Cursor>,
     pub(super) zen_level: Option<super::nav::NavLevel>,
     pub(super) code: &'a mut CodeState,
-    pub(super) split_ratio: f32,
+    pub(super) before_pane_width_share: f32,
     pub(super) cmds: &'a mut Vec<Cmd>,
     pub(super) tab_id: u64,
     pub(super) occurrence: Option<&'a str>,
@@ -239,7 +239,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) annotations: super::inline_annotations::InlineAnnotationUi<'a>,
     /// Hover toolbar rect. The wheel over it belongs to the code scroll.
     pub(super) hover_bar: Option<egui::Rect>,
-    pub(super) chrome: CenterChrome,
+    pub(super) chrome: DocumentChrome,
     pub(super) line_wrap: LineWrap,
 }
 
@@ -266,31 +266,31 @@ impl DiffMode {
 fn paint_center_header(
     ui: &mut egui::Ui,
     history: &mut super::tab_bar::HistoryControls<'_>,
-    center: &Center,
+    center: &SourceDocument,
     mode: &mut DiffMode,
-    chrome: CenterChrome,
+    chrome: DocumentChrome,
     preview: Option<(&mut bool, &mut bool)>,
     change: Option<&crate::git::ChangedFile>,
 ) -> Option<super::context::widgets::ToolbarEvent> {
     let (path, diff, notice) = match center {
-        Center::None => {
+        SourceDocument::None => {
             history.placeholder(ui, |ui| {
                 ui.label("No file selected");
             });
             return None;
         }
-        Center::Diff { path, parsed, .. }
+        SourceDocument::Diff { path, parsed, .. }
             if parsed.binary || (parsed.lines.is_empty() && parsed.rows.is_empty()) =>
         {
             (path, false, "")
         }
-        Center::Diff { path, .. } if chrome == CenterChrome::ReviewFile => {
+        SourceDocument::Diff { path, .. } if chrome == DocumentChrome::ReviewFile => {
             (path, false, "Read only")
         }
-        Center::Diff { path, fallback, .. } => {
+        SourceDocument::Diff { path, fallback, .. } => {
             (path, true, if *fallback { "Loaded with git." } else { "" })
         }
-        Center::File {
+        SourceDocument::File {
             path, truncated, ..
         } => (
             path,
@@ -318,7 +318,7 @@ fn paint_center_header(
 fn paint_center_body(
     ui: &mut egui::Ui,
     source: (
-        &Center,
+        &SourceDocument,
         &crate::scope_headers::SideScopes,
         Option<&FileHighlights>,
     ),
@@ -328,13 +328,13 @@ fn paint_center_body(
 ) -> Option<IdentHit> {
     let (center, scopes, highlights) = source;
     match center {
-        Center::None => {
+        SourceDocument::None => {
             env.code.viewport = None;
             env.code.sticky_rects = sticky::no_pins();
             ui.label("Pick a changed file, or open one from the file list.");
             None
         }
-        Center::Diff {
+        SourceDocument::Diff {
             id,
             path,
             parsed,
@@ -348,7 +348,7 @@ fn paint_center_body(
 
                 return None;
             }
-            if env.chrome != CenterChrome::Code
+            if env.chrome != DocumentChrome::Code
                 && let Some(note) = parsed.note
             {
                 ui.label(note);
@@ -371,7 +371,7 @@ fn paint_center_body(
                 env,
             )
         }
-        Center::File {
+        SourceDocument::File {
             id,
             path,
             lines,
@@ -391,9 +391,9 @@ fn paint_center_body(
     }
 }
 
-pub(super) fn before_path(session: &Session) -> Option<&str> {
+pub(super) fn before_path(session: &RepositorySession) -> Option<&str> {
     match &session.center {
-        Center::Diff { path, .. } => {
+        SourceDocument::Diff { path, .. } => {
             Some(session.source_path(super::context::panel::ContextPane::Before, path))
         }
         _ => None,
@@ -408,7 +408,7 @@ fn clear_row_geometry(code: &mut CodeState) {
     code.viewport = None;
 }
 
-impl CenterPaint<'_> {
+impl DocumentPaint<'_> {
     fn line_focus(&self) -> (Option<super::nav::Cursor>, Option<u32>) {
         let cursor = self.zen_cursor.filter(|_| {
             matches!(
@@ -424,21 +424,24 @@ impl CenterPaint<'_> {
 
     fn hunk_focus<'a>(
         &self,
-        center: &'a Center,
+        center: &'a SourceDocument,
     ) -> (Option<usize>, Option<&'a crate::diff::HunkMark>) {
         let (index, mark) = self.focused_hunk(center).unzip();
         (index.or(self.hunk_index), mark)
     }
 
-    fn focused_hunk<'a>(&self, center: &'a Center) -> Option<(usize, &'a crate::diff::HunkMark)> {
+    fn focused_hunk<'a>(
+        &self,
+        center: &'a SourceDocument,
+    ) -> Option<(usize, &'a crate::diff::HunkMark)> {
         if self.zen_level != Some(super::nav::NavLevel::Hunk)
-            && !(self.chrome == CenterChrome::Patch
+            && !(self.chrome == DocumentChrome::Patch
                 && self.zen_level.is_none()
                 && self.hunk_index.is_some())
         {
             return None;
         }
-        let Center::Diff { cache, .. } = center else {
+        let SourceDocument::Diff { cache, .. } = center else {
             return None;
         };
         let index = cache.active_hunk_index(self.hunk_index, self.hunk_at)?;
@@ -449,20 +452,20 @@ impl CenterPaint<'_> {
 pub(super) fn paint_center(
     ui: &mut egui::Ui,
     history: &mut super::tab_bar::HistoryControls<'_>,
-    view: CenterPaint<'_>,
+    view: DocumentPaint<'_>,
 ) -> Option<IdentHit> {
     let Some(session) = view.session else {
-        if view.chrome == CenterChrome::Full {
+        if view.chrome == DocumentChrome::Full {
             history.page(ui);
         }
         clear_closed_center(ui, view.code);
         return None;
     };
     let change = match &session.center {
-        Center::Diff { path, .. } | Center::File { path, .. } => {
+        SourceDocument::Diff { path, .. } | SourceDocument::File { path, .. } => {
             session.changes.iter().find(|file| file.path == *path)
         }
-        Center::None => None,
+        SourceDocument::None => None,
     };
     paint_document(
         ui,
@@ -478,13 +481,13 @@ pub(super) fn paint_center(
 fn preview_header(
     ui: &mut egui::Ui,
     history: &mut super::tab_bar::HistoryControls<'_>,
-    center: &Center,
+    center: &SourceDocument,
     mode: &mut DiffMode,
-    chrome: CenterChrome,
+    chrome: DocumentChrome,
     change: Option<&crate::git::ChangedFile>,
     code: &mut CodeState,
 ) -> bool {
-    if chrome != CenterChrome::Code
+    if chrome != DocumentChrome::Code
         && let Some(super::context::quotes::Restore { y }) =
             super::context::quotes::take_preview(ui.ctx())
     {
@@ -498,7 +501,7 @@ fn preview_header(
     let mut linked = code.preview.linked;
     let toggle = super::pulls::file_preview::Preview::supported(center)
         .then_some((&mut active, &mut linked));
-    if chrome != CenterChrome::Code
+    if chrome != DocumentChrome::Code
         && let Some(super::context::widgets::ToolbarEvent::Ask) =
             paint_center_header(ui, history, center, mode, chrome, toggle, change)
     {
@@ -521,15 +524,15 @@ fn preview_header(
 fn paint_document(
     ui: &mut egui::Ui,
     history: &mut super::tab_bar::HistoryControls<'_>,
-    center: &Center,
+    center: &SourceDocument,
     highlights: Option<&FileHighlights>,
     indexes: Option<&patch::ComparisonIndexes>,
     change: Option<&crate::git::ChangedFile>,
-    view: CenterPaint<'_>,
+    view: DocumentPaint<'_>,
 ) -> Option<IdentHit> {
     let (focus, nav_hunk) = view.hunk_focus(center);
     let (zen_cursor, line) = view.line_focus();
-    let CenterPaint {
+    let DocumentPaint {
         session,
         code,
         cmds,
@@ -552,7 +555,7 @@ fn paint_document(
     *annotations.edit_id = None;
     *deletion_popup = None;
     search.find_frame = None;
-    let side = matches!(center, Center::Diff { .. })
+    let side = matches!(center, SourceDocument::Diff { .. })
         .then_some(view.nav_split_focus)
         .flatten();
     if view.line_wrap == LineWrap::Wrap {
@@ -575,14 +578,14 @@ fn paint_document(
         return None;
     }
     reset_code_for_view(code, document_key(center, paint_mode), open_deletion);
-    if let Center::File { path, .. } | Center::Diff { path, .. } = center {
+    if let SourceDocument::File { path, .. } | SourceDocument::Diff { path, .. } = center {
         super::context::blocks(ui.ctx(), path, code);
     }
     let (active_hunk_line, hunk_flash) = code.prepare_minimap(ui, center, highlights, paint_mode);
     let scroll = view.scroll.or_else(|| code.layout_land(center, paint_mode));
     let mut env = PaintEnv {
         edits: match center {
-            Center::Diff { parsed, .. } => Some(&parsed.intraline),
+            SourceDocument::Diff { parsed, .. } => Some(&parsed.intraline),
             _ => None,
         },
         nav_hunk,
@@ -606,12 +609,12 @@ fn paint_document(
             .filter(|(pulse, _)| {
                 !matches!(pulse.phase, super::LinePulsePhase::Immediate)
                     || (zen_cursor.is_none()
-                        && (nav_hunk.is_none() || chrome == CenterChrome::Patch))
+                        && (nav_hunk.is_none() || chrome == DocumentChrome::Patch))
             })
             .map(|(pulse, intensity)| (pulse.side, pulse.line, intensity)),
         nav_split_focus: view.nav_split_focus,
         scroll,
-        split_ratio: view.split_ratio,
+        before_pane_width_share: view.before_pane_width_share,
         split_reveal: reveal,
         tab_id: view.tab_id,
         occurrence: view.occurrence,
@@ -642,13 +645,13 @@ fn paint_document(
     };
     let empty = crate::scope_headers::SideScopes::default();
     let scopes = match (session, center) {
-        (Some(s), Center::Diff { path, .. } | Center::File { path, .. }) => {
+        (Some(s), SourceDocument::Diff { path, .. } | SourceDocument::File { path, .. }) => {
             open_scopes(s, path, &empty)
         }
         _ => indexes.map_or(&empty, |r| &r.scopes),
     };
     let hit = paint_center_body(ui, (center, scopes, highlights), paint_mode, cmds, &mut env);
-    if let Center::Diff { cache, .. } = center {
+    if let SourceDocument::Diff { cache, .. } = center {
         code.show_hunk_actions(ui, &cache.hunk_marks, paint_mode);
     }
     search.finish(ui, code);
@@ -659,7 +662,7 @@ impl CodeState {
     fn prepare_minimap(
         &mut self,
         ui: &egui::Ui,
-        center: &Center,
+        center: &SourceDocument,
         highlights: Option<&FileHighlights>,
         paint_mode: DiffMode,
     ) -> (u32, f32) {
@@ -746,7 +749,11 @@ fn update_diff_viewport(
     if diff_layout == crate::diff::DiffLayout::Split {
         const SPLIT_DIVIDER_HALF_W: f32 = 6.0;
         const DIVIDER_MIN_LEFT: f32 = 40.0;
-        let columns = split_columns(viewport.width(), env.split_ratio, env.split_reveal);
+        let columns = split_columns(
+            viewport.width(),
+            env.before_pane_width_share,
+            env.split_reveal,
+        );
         let frame = PaneFrame::split_gap(viewport, columns.left, columns.gap);
         *env.find_frame = Some(frame);
         let x = viewport.left() + columns.left + columns.gap * 0.5;
@@ -967,9 +974,13 @@ fn paint_focus_strokes(painter: &egui::Painter, frame: egui::Rect) {
 
 /// Returns the screen rect for the left (`0`) or right (`1`) pane of a resting split diff.
 #[cfg(any(test, feature = "storybook"))]
-pub(super) fn split_pane_rect(viewport: egui::Rect, split_ratio: f32, side: u8) -> egui::Rect {
+pub(super) fn split_pane_rect(
+    viewport: egui::Rect,
+    before_pane_width_share: f32,
+    side: u8,
+) -> egui::Rect {
     let inner = (viewport.width() - SPLIT_GAP).max(1.0);
-    let left_w = split_left_width(inner, split_ratio);
+    let left_w = split_left_width(inner, before_pane_width_share);
     if side == 0 {
         egui::Rect::from_min_max(
             viewport.left_top(),
@@ -1006,7 +1017,7 @@ struct MinimapRailGeometry<'a> {
 }
 
 fn open_scopes<'a>(
-    session: &'a Session,
+    session: &'a RepositorySession,
     path: &str,
     empty: &'a crate::scope_headers::SideScopes,
 ) -> &'a crate::scope_headers::SideScopes {
@@ -1039,7 +1050,7 @@ fn pinned_diff_rect(
         sticky::DiffBody::Split(rows)
     };
     let split = unified.is_none().then_some(sticky::SplitPins {
-        ratio: env.split_ratio,
+        ratio: env.before_pane_width_share,
         reveal: env.split_reveal,
         review_inset: env
             .wrap
@@ -1107,7 +1118,7 @@ fn diff_wrap_lines<'a>(
     // split so row heights do not reflow on every frame of that move.
     let kind = if split {
         wrap::PaneKind::Split {
-            ratio: env.split_ratio,
+            ratio: env.before_pane_width_share,
             reveal: 1.0,
             gutter_extra: 0.0,
         }
@@ -1721,14 +1732,14 @@ pub(super) fn hunk_span(row: &SplitRow) -> [Span<'_>; 1] {
     }]
 }
 
-pub(super) fn view_key(session: &Session, mode: DiffMode) -> String {
+pub(super) fn view_key(session: &RepositorySession, mode: DiffMode) -> String {
     document_key(&session.center, mode)
 }
 
-pub(super) fn document_key(center: &Center, mode: DiffMode) -> String {
+pub(super) fn document_key(center: &SourceDocument, mode: DiffMode) -> String {
     match center {
-        Center::None => "none".to_owned(),
-        Center::Diff { path, .. } => {
+        SourceDocument::None => "none".to_owned(),
+        SourceDocument::Diff { path, .. } => {
             let layout = if mode == DiffMode::Split {
                 "split"
             } else {
@@ -1736,7 +1747,7 @@ pub(super) fn document_key(center: &Center, mode: DiffMode) -> String {
             };
             format!("diff:{}:{path}:{layout}", center.id())
         }
-        Center::File { path, .. } => format!("file:{}:{path}", center.id()),
+        SourceDocument::File { path, .. } => format!("file:{}:{path}", center.id()),
     }
 }
 
@@ -1782,7 +1793,11 @@ pub(super) fn diff_row_for_side_line(
         .map(|index| index.saturating_add(1))
 }
 
-pub(super) fn dragged_split_ratio(area_left: f32, area_width: f32, pointer_x: f32) -> f32 {
+pub(super) fn dragged_before_pane_width_share(
+    area_left: f32,
+    area_width: f32,
+    pointer_x: f32,
+) -> f32 {
     if area_width <= 1.0 {
         return 0.5;
     }

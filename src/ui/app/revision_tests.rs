@@ -6,10 +6,10 @@ use std::time::Instant;
 use crate::symbols::NameRole;
 use crate::test_support::TempDir;
 use crate::test_support::git;
-use crate::ui::Center;
 use crate::ui::Cmd;
 use crate::ui::DiffMode;
 use crate::ui::ReviewApp;
+use crate::ui::SourceDocument;
 use crate::ui::context::panel::ContextPane;
 
 const JOBS: &str = "src/ui/app/jobs.rs";
@@ -150,7 +150,7 @@ fn check_pane(
             output.textures_delta.clear();
         }
         let session = app.session.as_ref().unwrap();
-        let Center::Diff { path, parsed, .. } = &session.center else {
+        let SourceDocument::Diff { path, parsed, .. } = &session.center else {
             panic!("reference left the diff");
         };
         assert_eq!(path, &site.path);
