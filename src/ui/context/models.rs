@@ -34,7 +34,7 @@ pub(in crate::ui) struct Registry {
     #[serde(skip)]
     ephemeral: usize,
     #[serde(skip)]
-    pub(in crate::ui) efforts: HashMap<usize, Vec<String>>,
+    pub(in crate::ui) efforts: HashMap<usize, reviewable_ai::connection::ReasoningEfforts>,
     pub(super) default: usize,
     next: usize,
 }

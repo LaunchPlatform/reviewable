@@ -15,7 +15,15 @@ enum Client {
     Codex(Codex),
     Grok(grok::Signed),
 }
-type Efforts = std::collections::HashMap<String, Vec<String>>;
+/// Reasoning options advertised together for one model.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReasoningEfforts {
+    /// Supported levels in provider order.
+    pub levels: Vec<String>,
+    /// The advertised default when it is also supported.
+    pub default: Option<String>,
+}
+pub(crate) type Efforts = std::collections::HashMap<String, ReasoningEfforts>;
 type Catalog = (Capabilities, Efforts);
 enum Command {
     Turn(Request),
@@ -314,7 +322,15 @@ impl Connection {
     /// Reasoning levels offered for this model at sign-in.
     #[must_use]
     pub fn efforts(&self, model: &str) -> &[String] {
-        self.efforts.get(model).map_or(&[], Vec::as_slice)
+        self.efforts
+            .get(model)
+            .map_or(&[], |options| options.levels.as_slice())
+    }
+
+    /// Model-specific options from the current connection catalog.
+    #[must_use]
+    pub fn reasoning_efforts(&self, model: &str) -> Option<&ReasoningEfforts> {
+        self.efforts.get(model)
     }
 
     /// Send an approved request using a provider-advertised effort.

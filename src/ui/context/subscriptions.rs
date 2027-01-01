@@ -927,20 +927,24 @@ impl Subscriptions {
                 if !setup.registered.contains(&target.id) {
                     continue;
                 }
-                let levels = if setup.fixture && preset.agent == Agent::Codex {
-                    vec!["low".into(), "medium".into(), "high".into()]
+                let options = if setup.fixture && preset.agent == Agent::Codex {
+                    Some(&reviewable_ai::connection::ReasoningEfforts {
+                        levels: vec!["low".into(), "medium".into(), "high".into()],
+                        default: Some("medium".into()),
+                    })
                 } else {
                     setup
                         .connection
                         .as_ref()
-                        .map(|c| c.efforts(&target.model).to_vec())
-                        .unwrap_or_default()
+                        .and_then(|c| c.reasoning_efforts(&target.model))
                 };
-                if levels.is_empty() {
+                if let Some(options) = options {
+                    if registry.efforts.get(&target.id) != Some(options) {
+                        registry.efforts.insert(target.id, options.clone());
+                        dirty = true;
+                    }
+                } else {
                     dirty |= registry.efforts.remove(&target.id).is_some();
-                } else if registry.efforts.get(&target.id) != Some(&levels) {
-                    registry.efforts.insert(target.id, levels);
-                    dirty = true;
                 }
                 let prefs = &registry.cli[index];
                 let name = prefs
@@ -992,6 +996,25 @@ mod tests {
         settings.poll(&mut Registry::default());
         settings.startup(&ctx, Some(Path::new("/third")), |_| None);
         assert!(!settings.restoring(0));
+    }
+
+    #[test]
+    fn composer_uses_provider_effort_until_overridden() {
+        let mut registry = Registry::default();
+        let mut settings = Subscriptions::default();
+        settings.codex.fixture = true;
+        settings.codex.example_check(Check::Account, &CODEX);
+        registry.cli[0].selected.push("example-large".into());
+        settings.sync_models(&mut registry);
+        let id = registry.connected[0].id;
+        let ctx = egui::Context::default();
+        let selected = || super::super::surface::effort(&ctx, id, &registry);
+        assert_eq!(selected().as_deref(), Some("medium"));
+        let key = egui::Id::unique(("ai-effort", id));
+        ctx.data_mut(|d| d.insert_temp(key, "high".to_owned()));
+        assert_eq!(selected().as_deref(), Some("high"));
+        ctx.data_mut(|d| d.insert_temp(key, "obsolete".to_owned()));
+        assert_eq!(selected().as_deref(), Some("medium"));
     }
 
     #[test]
