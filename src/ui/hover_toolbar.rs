@@ -354,7 +354,7 @@ fn dependencies(ui: &mut egui::Ui, prompt: Header<'_>) -> Option<DependencyActio
                     kit::icon_control("arrow-clockwise", "", 15.),
                     "Retry",
                 )))
-                .on_hover_text("Reload the workspace offline and retry type inference")
+                .on_hover_text("Reload the Cargo workspace offline and retry type inference")
                 .clicked()
             {
                 return Some(Reload);

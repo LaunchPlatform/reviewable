@@ -629,7 +629,7 @@ where
         next: 1,
         deferred: std::collections::BTreeMap::new(),
         quiescent: false,
-        rust: recovery::Workspace {
+        rust: recovery::CargoWorkspace {
             toolchain: launch.toolchain,
             ..Default::default()
         },
@@ -685,7 +685,7 @@ pub(crate) struct Conn {
     // while an interactive request owns the reader.
     deferred: std::collections::BTreeMap<i64, Option<Value>>,
     quiescent: bool,
-    rust: recovery::Workspace,
+    rust: recovery::CargoWorkspace,
     stderr: Arc<Mutex<String>>,
 }
 
@@ -1606,7 +1606,7 @@ mod tests {
             next: 1,
             deferred: std::collections::BTreeMap::new(),
             quiescent: false,
-            rust: super::recovery::Workspace::default(),
+            rust: super::recovery::CargoWorkspace::default(),
             stderr: Arc::new(Mutex::new(String::new())),
         };
         let docs = std::collections::HashMap::from([("lib.rs", super::Document::new("foo", uri))]);
@@ -1664,7 +1664,7 @@ mod tests {
             next: 1,
             deferred: std::collections::BTreeMap::new(),
             quiescent: false,
-            rust: super::recovery::Workspace::default(),
+            rust: super::recovery::CargoWorkspace::default(),
             stderr: Arc::new(Mutex::new(String::new())),
         };
         let doc = super::Document::new("a\r\n😀b", uri);
@@ -1716,7 +1716,7 @@ mod tests {
             next: 1,
             deferred: std::collections::BTreeMap::new(),
             quiescent: false,
-            rust: super::recovery::Workspace::default(),
+            rust: super::recovery::CargoWorkspace::default(),
             stderr: Arc::new(Mutex::new(String::new())),
         }
     }

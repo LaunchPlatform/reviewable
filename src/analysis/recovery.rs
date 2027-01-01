@@ -1,4 +1,4 @@
-//! One explicit Cargo operation for the verified workspace owned by a live Rust server.
+//! One explicit Cargo operation for the verified Cargo workspace owned by a live Rust server.
 use super::{AnalyzerKind, Conn, Document, DriveError, file_uri, providers::Provider};
 use crate::symbols::SymbolIndex;
 use std::{
@@ -34,7 +34,7 @@ impl Control {
         self.locked.load(Ordering::Acquire)
     }
 
-    pub(super) fn status(&self, workspace: &Workspace) {
+    pub(super) fn status(&self, workspace: &CargoWorkspace) {
         let missing = workspace.missing;
         if self.missing.swap(missing, Ordering::AcqRel) && !missing {
             self.epoch.fetch_add(1, Ordering::Release);
@@ -47,7 +47,7 @@ impl Control {
         self.missing.store(true, Ordering::Release);
     }
 
-    pub(super) fn connect(&self, workspace: &Workspace) -> mpsc::Receiver<Job> {
+    pub(super) fn connect(&self, workspace: &CargoWorkspace) -> mpsc::Receiver<Job> {
         let (tx, rx) = mpsc::sync_channel(1);
         let _ = self.sender.set(tx);
         self.locked.store(
@@ -85,7 +85,7 @@ pub(crate) struct Job {
 }
 
 #[derive(Default)]
-pub(super) struct Workspace {
+pub(super) struct CargoWorkspace {
     pub(super) config: Config,
     pub(super) head: Option<String>,
     pub(super) control: std::sync::Weak<Control>,
@@ -117,7 +117,7 @@ impl Job {
                 || provider.checkout(root, cancel).as_ref() != Some(&config)
                 || crate::git::commit_id(root, "HEAD") != head
             {
-                return Err("Rust workspace changed. Reopen the review.");
+                return Err("Cargo workspace changed. Reopen the project or PR.");
             }
             Ok(())
         };
@@ -130,7 +130,7 @@ impl Job {
         if self.mode == Mode::Fetch && conn.rust.missing {
             if !config.contains_key("Cargo.lock") || !config.contains_key("Cargo.toml") {
                 return Err(
-                    "A workspace manifest and lockfile are required for cargo fetch --locked.",
+                    "A Cargo workspace manifest and lockfile are required for cargo fetch --locked.",
                 );
             }
             let mut cmd = Command::new("cargo");
@@ -152,7 +152,7 @@ impl Job {
         }
         self.send(Update::Reloading);
         reload(conn, cancel)
-            .map_err(|_| "Rust workspace reload failed. Retry or reopen the review.")?;
+            .map_err(|_| "Cargo workspace reload failed. Retry or reopen the project or PR.")?;
         verify()?;
         if conn.rust.missing {
             return Err(
@@ -197,11 +197,13 @@ fn reload(conn: &mut Conn, cancel: &AtomicBool) -> Result<(), DriveError> {
         .map_err(DriveError::Failed)?;
     let response = conn.wait_id(id, cancel, Duration::from_secs(30))?;
     if response.get("error").is_some() {
-        return Err(DriveError::Failed("Workspace reload rejected".into()));
+        return Err(DriveError::Failed("Cargo workspace reload rejected".into()));
     }
     super::wait_quiescent(conn, cancel)?;
     if !conn.quiescent {
-        return Err(DriveError::Failed("Workspace reload timed out".into()));
+        return Err(DriveError::Failed(
+            "Cargo workspace reload timed out".into(),
+        ));
     }
     Ok(())
 }

@@ -360,18 +360,25 @@ toolchain overrides. Check `rustup show active-toolchain` outside the checkout a
 install the components for that toolchain too if it differs. Fetch dependencies
 from a trusted checkout matching the After revision.
 
-When Cargo reports missing dependencies on a trusted review, hover over an
-unresolved type and choose **Download dependencies**. **Allow once** runs
-`cargo fetch --locked` for that revision. It may contact registries and Git
-hosts and requires a workspace lockfile. The language server stays offline.
-You can also choose **Copy command**, run it in a matching trusted checkout,
-then choose **Retry**. Reviewable reloads the existing Rust workspace, retries
-the active hover and refreshes navigation in the background. You can cancel
-from the progress indicator.
+Rust type hover requires **project trust**. For a **PR snapshot**, it also
+requires **PR author trust**. **Review once** and the **Before** side of a
+diff use syntax only.
+
+When Cargo reports missing dependencies, the **symbol hover toolbar** offers
+**Download dependencies** and **Copy command** if the project root contains
+both `Cargo.toml` and `Cargo.lock`. Choose **Allow once** to run
+`cargo fetch --locked` for the active revision. Cargo may contact registries
+and Git hosts. The Rust language service stays offline.
+
+To fetch manually, run the copied command in a trusted checkout matching the
+active file or the **After** revision of the diff. Then choose **Retry**.
+Reviewable reloads the Cargo workspace in the existing rust-analyzer process,
+retries the active hover and refreshes the Rust results in the symbol index.
+You can cancel from the progress indicator.
 
 For other unavailable types, **Retry** repeats the hover query. If standard
-types such as `Option` are missing, check `rust-src` and reopen the review after
-installing it. The Before side of a diff uses syntax only.
+types such as `Option` are missing, check `rust-src` and reopen the project
+or PR after installing it.
 
 ## Indexing performance
 

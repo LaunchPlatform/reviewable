@@ -174,7 +174,7 @@ impl State {
     }
 
     pub(in crate::ui) fn recovery_index(&self, trust: TrustChoice) -> Option<&Arc<SymbolIndex>> {
-        let analysis = &self.context.analysis;
+        let analysis = &self.source_index.analysis;
         if !self.can_analyze(trust) || analysis.worker.is_some() {
             return None;
         }
@@ -186,7 +186,7 @@ impl State {
             .get_mut()
             .inspection_mut()
             .refresh_async(ctx, &index);
-        self.context.analysis.result = Some(Ok(index));
+        self.source_index.analysis.result = Some(Ok(index));
     }
 
     pub(super) fn project_index(&self) -> Option<Arc<SymbolIndex>> {

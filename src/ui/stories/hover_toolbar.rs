@@ -58,7 +58,7 @@ pub(super) fn stories() -> Vec<Story> {
             folder: "Components/Code",
             tags: &["inspection", "hover"],
             group: "Type hover",
-            name: "Missing workspace lockfile",
+            name: "Missing Cargo workspace lockfile",
             make: || Box::new(Fixture::new(Placement::NoLock)),
         },
         Story {

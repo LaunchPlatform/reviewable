@@ -2080,7 +2080,7 @@ fn pr_closure_hover_requires_explicit_approval_before_fetch() {
     let parsed = crate::diff::parse_unified(
         "@@ -0,0 +1,3 @@\n+fn sample(ctx: &egui::Context) {\n+    ctx.input(|i| i.time);\n+}",
     );
-    let (colors, mut reviewed) = review_document(
+    let (colors, mut indexes) = review_document(
         path.into(),
         path.into(),
         "abc",
@@ -2089,16 +2089,16 @@ fn pr_closure_hover_requires_explicit_approval_before_fetch() {
         &AtomicBool::new(false),
     );
     let (client, reply) = crate::analysis::hover::fixture();
-    Arc::make_mut(&mut reviewed.current).rust_hover = Some(Arc::clone(&client));
+    Arc::make_mut(&mut indexes.after).rust_hover = Some(Arc::clone(&client));
     client.recovery.missing_fixture(None);
-    let center = Center::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let document = SourceDocument::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
     let mut viewer = PatchState {
-        document: Some(center.id()),
-        reviewed,
+        document: Some(document.id()),
+        indexes,
         colors: Some(colors),
         ..Default::default()
     };
-    let frame = |v: &mut PatchState, events| hover_frame(&ctx, &center, v, events);
+    let frame = |v: &mut PatchState, events| hover_frame(&ctx, &document, v, events);
     frame(&mut viewer, vec![]);
     let row = viewer
         .code

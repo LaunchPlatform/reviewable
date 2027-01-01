@@ -70,8 +70,9 @@ impl ReviewApp {
             updates,
             wake: Box::new(move || wake.request_repaint()),
         }) {
-            self.error =
-                Some("Could not refresh Rust dependencies. Retry or reopen the review.".into());
+            self.error = Some(
+                "Could not refresh Rust dependencies. Retry or reopen the project or PR.".into(),
+            );
             return;
         }
         self.dependency_refresh = Some(Refresh {
@@ -82,7 +83,7 @@ impl ReviewApp {
             title: if mode == Mode::Fetch {
                 "Downloading Rust dependencies…"
             } else {
-                "Reloading Rust workspace…"
+                "Reloading Cargo workspace…"
             },
         });
         ctx.request_repaint_after(self.progress_show_delay());
@@ -100,14 +101,14 @@ impl ReviewApp {
         }
         loop {
             match job.rx.try_recv() {
-                Ok(Update::Reloading) => job.title = "Reloading Rust workspace…",
+                Ok(Update::Reloading) => job.title = "Reloading Cargo workspace…",
                 Ok(Update::Refreshing) => job.title = "Refreshing Rust navigation…",
                 Ok(Update::Done(Ok(index))) => {
                     if self.in_review() {
                         self.pulls.install_recovery(ctx, index);
                     } else if let Some(session) = &mut self.session {
                         session.index = index;
-                        session.context.refresh_async(ctx, &session.index);
+                        session.inspections.refresh_async(ctx, &session.index);
                         self.edge_cursor = None;
                     }
                     break;
