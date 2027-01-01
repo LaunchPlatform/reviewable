@@ -14,6 +14,7 @@ use super::{
 use crate::{diff::SourceSide, ui::SourceDocument};
 pub(super) use parts::Parts;
 pub(super) use parts::{Cursor, PARTS};
+use reviewable_ai::connection::Connection;
 use reviewable_ai::provider::tools;
 use reviewable_ai::{
     Backend,
@@ -28,7 +29,26 @@ pub(super) const MAX: usize = 64 * 1024;
 const LARGE: &str = "Input exceeds 64 KiB. Shorten the question or select fewer lines.";
 const STALE: &str =
     "The selected text no longer matches this note. Start a new revision from the current note.";
+const UNAVAILABLE: &str = "This model is unavailable for this account. Choose another model.";
 const TARGET: &str = "Model disabled, edited or removed. Select a model again.";
+
+fn prepare_cli(
+    session: Option<super::cli_providers::Session>,
+    model: &str,
+    effort_override: Option<String>,
+    cancel: &AtomicBool,
+) -> Result<(Option<Connection>, Option<String>)> {
+    let Some(session) = session else {
+        return Ok((None, None));
+    };
+    let cli = session.connect(cancel)?;
+    if !cli.capabilities().models.iter().any(|id| id == model) {
+        return Err(UNAVAILABLE);
+    }
+    // Resolve the default after reconnecting. The saved catalog may be stale.
+    let effort = effort_override.or_else(|| cli.reasoning_efforts(model)?.default.clone());
+    Ok((Some(cli), effort))
+}
 
 #[derive(Clone)]
 pub(super) enum Source {
@@ -1064,7 +1084,8 @@ impl State {
         } else {
             None
         };
-        let effort = super::surface::effort(ctx, target.id(), &self.chat_and_notes.models);
+        let effort_override =
+            super::surface::effort_override(ctx, target.id(), &self.chat_and_notes.models);
         let prompt = parts.prompts.join("\n\n--- Next request ---\n\n");
         let body = self.console.begin(id, chat, &target, &system, &prompt);
         let usage = self.console.record_history(&parts.history, parts.reply);
@@ -1088,6 +1109,12 @@ impl State {
         let model = target.id();
         let access = target.access();
         match Worker::start("ask-ai", ctx.clone(), move |cancel| {
+            let (connection, effort) = prepare_cli(
+                connection,
+                target.provider_model_id(),
+                effort_override,
+                cancel,
+            )?;
             let mut actions = actions;
             if let Some(host) = &mut actions {
                 host.wake = Some(wake.clone());
@@ -1209,7 +1236,15 @@ impl State {
                 .find(job.target)
                 .is_none_or(|m| m.access() != job.access)
             {
-                self.cancel(job.id);
+                if self
+                    .settings
+                    .cli_providers
+                    .unavailable(job.target, &self.chat_and_notes.models)
+                {
+                    self.fail_live(job.id, UNAVAILABLE);
+                } else {
+                    self.cancel(job.id);
+                }
                 continue;
             }
             if let Ok(mut delta) = job.delta.try_lock() {
@@ -1337,7 +1372,7 @@ mod tests {
             let id = s
                 .chat_and_notes
                 .models
-                .connect(reviewable_ai::CliProvider::Codex, "example");
+                .register_cli_model(reviewable_ai::CliProvider::Codex, "example");
             input.model = s.chat_and_notes.models.selection(id);
             input.text = "Compare".into();
             s.send(&ctx, None, input);

@@ -108,7 +108,10 @@ For local PR performance traces and benchmark methodology, see [file-switch timi
 The same `--log-file` capture includes Codex dispatch events when you use
 Ask AI. For a missing model, check `codex` records with `event` set to
 `models`. Their `detail` includes `signed_in`, `saved` and `active`, without
-model names. For a failed turn, find the last `reject` or `transport` line
+model names. For Codex, `active` counts registered models. With a remembered
+sign-in, it can be positive while `signed_in` is false. **Send**, **Retry**
+and **Refresh models** can open and verify the CLI connection.
+For a failed turn, find the last `reject` or `transport` line
 before `session closing`. For example, `invalid stream_thread_mismatch`
 means a notification carried a different thread ID. An `account/read`
 alone is a verification check. A browser login starts with `account/login/start`.

@@ -75,7 +75,7 @@ fn actions(
                     ui,
                     selected,
                     models,
-                    &models.connected_cli_models,
+                    &models.registered_cli_models,
                     selection,
                 );
                 ui.horizontal_wrapped(|ui| {
@@ -90,7 +90,7 @@ fn actions(
         ui,
         selected,
         models,
-        &models.connected_cli_models,
+        &models.registered_cli_models,
         selection,
     );
     if effort {
@@ -107,10 +107,17 @@ pub(super) fn effort(
     id: usize,
     models: &super::models::ModelRegistry,
 ) -> Option<String> {
+    effort_override(ctx, id, models).or_else(|| models.efforts.get(&id)?.default.clone())
+}
+
+pub(super) fn effort_override(
+    ctx: &Context,
+    id: usize,
+    models: &super::models::ModelRegistry,
+) -> Option<String> {
     let options = models.efforts.get(&id)?;
     ctx.data(|d| d.get_temp(egui::Id::unique(("ai-effort", id))))
         .filter(|level| options.levels.contains(level))
-        .or_else(|| options.default.clone())
 }
 
 fn effort_picker(ui: &mut Ui, model: usize, models: &super::models::ModelRegistry) {
@@ -166,7 +173,7 @@ pub(super) fn model_picker(
     ui: &mut Ui,
     selected: &mut usize,
     models: &super::models::ModelRegistry,
-    cli_models: &[super::models::ConnectedCliModel],
+    cli_models: &[super::models::RegisteredCliModel],
     selection: Option<&super::ModelSelection>,
 ) {
     let width = ui.available_width().min(if ui.available_width() < 284. {
@@ -1081,7 +1088,7 @@ mod tests {
                 let model = s
                     .chat_and_notes
                     .models
-                    .connect(reviewable_ai::CliProvider::Codex, name);
+                    .register_cli_model(reviewable_ai::CliProvider::Codex, name);
                 s.chat_and_notes.models.remember(model);
                 ctx.data_mut(|d| {
                     d.insert_temp(

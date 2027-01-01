@@ -19,7 +19,7 @@ enum Client {
     Grok(grok::Signed),
 }
 /// Reasoning options advertised together for one model.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReasoningEfforts {
     /// Supported levels in provider order.
     pub levels: Vec<String>,

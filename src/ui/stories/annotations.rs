@@ -111,8 +111,10 @@ fn inline_examples() -> Vec<Story> {
             name: "Model and effort",
             make: || {
                 let mut models = ModelRegistry::default();
-                let selected = models.connect(reviewable_ai::CliProvider::Codex, "gpt-6.3-astra");
-                let fast = models.connect(reviewable_ai::CliProvider::Codex, "example-fast");
+                let selected =
+                    models.register_cli_model(reviewable_ai::CliProvider::Codex, "gpt-6.3-astra");
+                let fast =
+                    models.register_cli_model(reviewable_ai::CliProvider::Codex, "example-fast");
                 models.efforts.insert(
                     fast,
                     reviewable_ai::connection::ReasoningEfforts {
@@ -835,7 +837,7 @@ impl Conversation {
             let mut models = ModelRegistry::default();
             let options = [EXPLANATION_MODEL, FOLLOW_UP_MODEL, ALTERNATE_MODEL].map(|name| {
                 (
-                    models.connect(reviewable_ai::CliProvider::Codex, name),
+                    models.register_cli_model(reviewable_ai::CliProvider::Codex, name),
                     name,
                 )
             });

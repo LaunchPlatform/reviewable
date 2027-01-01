@@ -20,9 +20,9 @@ The keyring service names under `com.launchplatform.reviewable` keep their [API]
 ## Settings and model identity
 
 - Code and PR settings use `deleted_lines_popup_height`, `symbol_hover_delay_ms`, `annotation_width`, `pr_page_width` (`auto`, `custom`, `full`), `custom_pr_width`, `allow_outside_diff_file_comments` and `github_review_attribution`.
-- [ModelRegistry](../src/ui/ai/models.rs) stores `api_models`, `default_api_model_id`, `last_allocated_api_id` and `cli_providers`. Connected CLI registrations and reasoning effort state stay in memory. [CLI preferences](../src/ui/ai/cli_providers.rs) are keyed by `codex` and `grok` with `catalog`, `selected_model_ids`, `display_names` and `access`.
+- [ModelRegistry](../src/ui/ai/models.rs) stores `api_models`, `default_api_model_id`, `last_allocated_api_id` and `cli_providers`. CLI model registrations and manual reasoning effort choices stay in memory. [CLI preferences](../src/ui/ai/cli_providers.rs) are keyed by `codex` and `grok` with `catalog`, `selected_model_ids`, `display_names` and `access`. The optional `catalog_efforts` maps provider model IDs to the supported `levels` and `default` from the last verified catalog. A successful refresh replaces this map even when the model IDs stay the same.
 - [API configurations](../reviewable-ai/src/models.rs) use `api_root`, `provider_model_id`, `display_name` and `credential_id`. Protocols are `chat_completions` and `bedrock_converse`. Secrets stay out of JSON.
-- Drafts and the last-choice file use tagged selections. An API choice looks like `{"kind":"api","config_id":7}`. A CLI choice looks like `{"kind":"cli","provider_id":"codex","model_id":"example"}`. Only a matching live connection can resolve that CLI choice. Creating a missing registry reserves API IDs still referenced by saved chats and notes before publishing it.
+- Drafts and the last-choice file use tagged selections. An API choice looks like `{"kind":"api","config_id":7}`. A CLI choice looks like `{"kind":"cli","provider_id":"codex","model_id":"example"}`. A matching registered CLI model resolves that choice, including offline for a remembered Codex sign-in. Sending requires verification on the live connection. Creating a missing registry reserves API IDs still referenced by saved chats and notes before publishing it.
 
 ## Conversations and source locations
 

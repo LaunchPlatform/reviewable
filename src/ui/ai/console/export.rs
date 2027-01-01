@@ -505,7 +505,8 @@ mod tests {
             console.finish(RAW, RequestStatus::Complete, "private answer");
         }
         let mut registry = super::super::ModelRegistry::default();
-        let cli = registry.connect(reviewable_ai::CliProvider::GrokBuild, "private model");
+        let cli =
+            registry.register_cli_model(reviewable_ai::CliProvider::GrokBuild, "private model");
         console.begin(
             2,
             Some(1),

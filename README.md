@@ -109,6 +109,9 @@ check the signed-in account again if a model is missing. In chat and annotations
 and, where available, its reasoning effort. Effort applies to this model across
 the window. The picker starts at the provider’s advertised default. If no
 supported default is reported, choose **Auto** to let the provider decide.
+With a remembered Codex sign-in, the picker shows the last verified levels
+and default offline. On reconnect, the live default applies unless you picked
+another level in this window.
 **Send** and **Retry** share your question
 and attached code immediately, without a second confirmation.
 The CLI sends it to its cloud service and uses your account's quota.
@@ -120,8 +123,10 @@ desktop fallback locations (including NixOS profiles). To pick another file,
 choose **Custom path…** and **Check path**. Verify the resolved executable.
 Use **Approve once** for temporary access. **Approve and remember**
 saves the preferred CLI across restarts. For Codex, sign in once after
-choosing this option. Reviewable saves the login in your OS keyring, then
-checks the account and restores available models at startup, even without a checkout.
+choosing this option. Reviewable saves the login in your OS keyring.
+Your selected models appear at startup, even offline or without a checkout. Codex starts
+and verifies your account, quota and model list when you first **Send**, **Retry**
+or **Refresh models**. If the connection fails, retry when you are back online.
 Grok and Codex without a working keyring stay signed in for this window.
 A changed executable requires fresh
 approval. Checkout-local CLIs are blocked. Check the protocol
