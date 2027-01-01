@@ -37,7 +37,7 @@ Git                    Document toolbar                    ┌──────
 
 | Term | Meaning |
 | --- | --- |
-| **Navigation sidebar** | Left region. Its **sidebar tabs** are PRs, Git, Files and Search. The **Git divider** separates commits from changed files. |
+| **Navigation sidebar** | Left region. Its **sidebar tabs** are PRs, Git, Files and Search. The **changed-files divider** separates the PR list or commit list from the changed files below. PRs and Git share its position. |
 | **Document area** | Main destination for files, diffs and pages. A **document tab** in the top strip owns a navigation history. The **document toolbar** includes Back and Forward beside the path on source views. |
 | **Tool dock** | Right region including the rail and any docked panels. Drag the **dock boundary** to change its width. Collapsing the dock leaves the rail available. |
 | **Tool rail** | Vertical strip of Context and AI buttons. A button can focus a detached tool window. |
@@ -75,7 +75,7 @@ A standalone file uses the current file's inspection without a second revision.
 | **File view / diff view** | One source file versus a comparison of versions. A **changed file** belongs to the comparison. A file reached via a definition jump can have an unchanged diff. |
 | **Unified / Split** | Diff layouts. Unified shows the reviewed file with deletion markers that open a deleted-lines popup. Split aligns the original diff pane on the left with the reviewed diff pane on the right. The **diff divider** changes their widths. |
 | **Source side / display pane** | A side tells you which version owns the text. A pane tells you where the app draws it. A deleted line in Unified belongs to the original side even without a left pane. |
-| **Hunk / hunk header** | A navigation hunk groups adjacent edits. A Git patch section starts with an `@@` header and can contain multiple edit groups separated by unchanged **context lines**. |
+| **Navigation hunk / patch hunk** | A navigation hunk groups adjacent edits. A patch hunk starts with an `@@` header and can contain multiple edit groups separated by unchanged **context lines**. |
 | **Source line / display row** | A source line is numbered from 1 on a particular side and path. A display row is indexed from 0 in a layout. An alignment gap can occupy a row without a source line. |
 | **Text column** | A position within a source line. Specify the unit in code. Zen tracks grapheme clusters, inline excerpts use half-open Unicode scalar offsets, and symbol addresses use byte offsets. |
 
@@ -114,9 +114,13 @@ when the same file appears in several tabs.
 | **Inline composer / inline draft** | The editor and its unsent text. **Ask AI** and **Review comment** can share the same draft. The active mode determines where submission goes. |
 | **AI annotation / local note** | An AI annotation links a conversation to source. A local note records the anchor, draft and any saved revisions. A proposed note is a suggestion tied to quoted text. Dismissing an annotation can leave it in local history. |
 | **Review comment / thread / reply** | A GitHub review comment starts a discussion on lines or a file. Replies belong to the root thread. **Resolved** describes discussion state. **Outdated** describes the location relative to newer code. |
+| **GitHub patch hunk / file comment** | A new line thread must fit within one patch hunk on the selected side, which can include several navigation hunks. With the default settings, a selection outside that range can become a file comment that Reviewable displays inline. |
 | **PR discussion** | General comments on the pull request, separate from line and file review threads. |
-| **Pending review** | **Add to review** sends a private comment or reply to GitHub. It has left the local editor. **Submit review** publishes the pending review with a verdict such as Approve. |
+| **Pending GitHub review** | **Add to review** sends a private comment or reply to GitHub. It has left the local editor. **Submit review** publishes the pending review with a verdict such as Approve. |
 | **Immediate comment** | **Comment now** or **Reply now** publishes directly when allowed. A pending review must be submitted first. A **draft PR** describes the PR's readiness, independent of these comment states. |
+
+The **PR access prompt** holds a request locally while you decide whether to review once, trust the author for this repository or go back.
+Approving access lets the request proceed. It does not give the PR an Approve verdict.
 
 **Project trust** governs local language analysis. **PR author trust** governs reuse of review
 objects and caches for that author and repository. **Review once** uses temporary Git storage.

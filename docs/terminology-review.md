@@ -32,7 +32,8 @@ already calls the buttons a rail and treats Context and AI as peers. The shared
 | --- | --- | --- |
 | [layout](../src/ui/app/layout.rs) `ColumnRects`, `ColumnWidths`, `left / center / right` | `WorkspaceRects`, `WorkspaceWidths`, `sidebar / document / tool_dock` | Scope physical columns to the main window. |
 | Same file, `ContextColumn`, `CONTEXT_MIN`, `CONTEXT_COLLAPSED` | `ToolDockMode`, `TOOL_DOCK_MIN`, `TOOL_RAIL_WIDTH` | AI alone uses the same layout. |
-| [window state](../src/ui/mod.rs) `context_width`, `split_ratio`, `git_split_ratio` | `tool_dock_width`, `original_pane_width_share`, `commit_list_height_share` | Three independent dimensions. Keep the existing `sidebar_width`. |
+| [window state](../src/ui/mod.rs) `context_width`, `split_ratio`, `git_split_ratio` | `tool_dock_width`, `original_pane_width_share`, `sidebar_upper_height_share` | Three independent dimensions. Keep the existing `sidebar_width`. |
+| [sidebar](../src/ui/sidebar.rs) `SidebarEvent::GitSplitRatio` | `SidebarEvent::SidebarUpperHeightShare` | The [PR list](../src/ui/pulls/view.rs) and Git tab share the changed-files divider. Check that dragging in either tab updates both. |
 | [panel](../src/ui/context/panel.rs) `ContextUiState`, `dock_ratio`, `stack_ratio` | `ToolDockState`, `top_tool_height_share`, `current_inspection_height_share` | Separate the tool stack from the pair of inspections. Move the last field to inspection layout state when separating owners. |
 | Same file, `ContextLayout::Vertical`, `ContextPane::{Before, Current}` | `InspectionLayout::SideBySide`, `InspectionSide::{Original, Current}` | Current can also be a standalone file. Keep physical `ContextRegion` separate. |
 | [dock](../src/ui/context/dock.rs) `Tool`, `Windows` | `DockTool`, `DetachedTools` | Includes detached Context and AI windows. AI tool calls are unrelated. |
@@ -124,6 +125,7 @@ a numeric ID was reused. Keep provider-wide CLI permissions separate from per-mo
 | [composer](../src/shell/review.rs) `ReviewDraft`, `ComposerMode::{Ask, Review}` | `InlineDraft`, `AskAi / ReviewComment` | The same unsent text can change modes. |
 | [local drafts](../src/ui/app/local_reviews.rs) `LocalReviews` | `LocalInlineDrafts` | Parks in-memory drafts by comparison and path. |
 | [PR composer](../src/ui/text_view/patch/composer.rs) `Book` | `PrThreadState` | Holds threads, comments and parked drafts, independent of the chat book. |
+| [PR access prompt](../src/ui/pulls/mod.rs) `State.pending_review`, `start_pending_review()` | `request_awaiting_trust`, `start_approved_request()` | The app holds a request while the user decides whether to grant access. A pending GitHub review comes from the `PENDING` query in [reviews](../src/ui/pulls/reviews.rs). |
 | [review state](../src/ui/pulls/reviews.rs) `Review`, [subject](../src/shell/review.rs) `ReviewSubject` | `PrReviewState`, `CommentSubject` | Separate a review and verdict from the location of a comment. |
 | [delivery](../src/shell/review.rs) `Delivery::Queue / Publish` | `AddToPendingReview / PublishNow` | Both request GitHub writes. Queue can sound like local background work. |
 | Same file, `ReviewComment.reply_to`, `thread_id` | `root_comment_index`, `github_thread_id` | A local vector index and a remote identity must never be substituted. |
@@ -140,6 +142,7 @@ a numeric ID was reused. Keep provider-wide CLI permissions separate from per-mo
    inline question targets the active chat. The [dock tests](../src/ui/context/dock.rs)
    already cover reorder and comparison independence.
 3. Migrate source and pane types separately from the draft and GitHub write paths.
+   Check [comment ranges](../src/ui/pulls/ranges.rs) against GitHub patch hunks, including a selection across two navigation hunks.
    Verify Back and Forward across a PR range, both diff layouts, and a working-tree file.
    Exercise pending and immediate delivery against fixtures.
 4. Rename provider internals, then address public Rust APIs with compatibility
