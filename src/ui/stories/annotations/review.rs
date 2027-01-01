@@ -511,6 +511,29 @@ mod tests {
     use super::{ORIGINAL, REVIEW, Status};
 
     #[test]
+    fn new_annotations_remember_the_mode_only_in_this_window() {
+        use super::super::tests::click_in;
+        use crate::shell::ComposerMode;
+        let ctx = egui::Context::default();
+        let mut story = Example::new(Format::Combined);
+        let open = |ctx, story: &mut Example| {
+            click_in(ctx, story, "New annotation", "New annotation");
+            story.input.as_ref().unwrap().mode
+        };
+        assert_eq!(open(&ctx, &mut story), ComposerMode::Ask);
+        click_in(&ctx, &mut story, "Review comment", "Review comment");
+        click_in(&ctx, &mut story, "Ask AI", &icon("x"));
+        assert_eq!(open(&ctx, &mut story), ComposerMode::Review);
+        assert_eq!(
+            open(
+                &egui::Context::default(),
+                &mut Example::new(Format::Combined)
+            ),
+            ComposerMode::Ask
+        );
+    }
+
+    #[test]
     fn switching_initial_input_shares_the_draft() {
         use super::super::{StoryState, tests::click_in};
         let close = |story: &mut Example| click_after_hover(story, "Ask AI", &icon("x"));

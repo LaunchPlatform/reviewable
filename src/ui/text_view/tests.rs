@@ -1200,16 +1200,23 @@ fn dragging_a_code_row_selects_text() {
 #[test]
 fn dragging_the_gutter_opens_a_note_draft() {
     for mode in [crate::ui::NavMode::Off, crate::ui::NavMode::Zen] {
-        check_gutter_draft(mode);
+        use crate::shell::ComposerMode;
+        let ctx = egui::Context::default();
+        check_gutter_draft(mode, &egui::Context::default(), ComposerMode::Review);
+        crate::ui::context::select_fixture_model(&ctx);
+        check_gutter_draft(mode, &ctx, ComposerMode::Ask);
     }
 }
 
-fn check_gutter_draft(mode: crate::ui::NavMode) {
+fn check_gutter_draft(
+    mode: crate::ui::NavMode,
+    ctx: &egui::Context,
+    expected: crate::shell::ComposerMode,
+) {
     let mut app = open_file_app();
     app.nav_mode = mode;
     app.diff_mode = crate::ui::DiffMode::Split;
-    let ctx = egui::Context::default();
-    run_code_frame(&mut app, &ctx, 0.1, None, None);
+    run_code_frame(&mut app, ctx, 0.1, None, None);
     let geom = app.code.geoms.first().expect("a code row is on screen");
     let start = egui::pos2(geom.rect.left() + 12.0, geom.rect.center().y);
     let end = egui::pos2(start.x, start.y + super::ROW_H * 2.0);
@@ -1217,13 +1224,13 @@ fn check_gutter_draft(mode: crate::ui::NavMode) {
         geom.rect.contains(start) && start.x < geom.origin.x,
         "drag must start in the gutter"
     );
-    run_code_frame(&mut app, &ctx, 0.2, Some(start), None);
-    run_code_frame(&mut app, &ctx, 0.3, Some(start), Some(true));
-    run_code_frame(&mut app, &ctx, 0.4, Some(end), None);
-    run_code_frame(&mut app, &ctx, 0.5, Some(end), Some(false));
+    run_code_frame(&mut app, ctx, 0.2, Some(start), None);
+    run_code_frame(&mut app, ctx, 0.3, Some(start), Some(true));
+    run_code_frame(&mut app, ctx, 0.4, Some(end), None);
+    run_code_frame(&mut app, ctx, 0.5, Some(end), Some(false));
     let editor = app.draft.as_ref().unwrap().editor;
     app.sync_zen_composer();
-    run_code_frame(&mut app, &ctx, 0.6, None, None);
+    run_code_frame(&mut app, ctx, 0.6, None, None);
     let draft = app
         .draft
         .as_ref()
@@ -1232,15 +1239,12 @@ fn check_gutter_draft(mode: crate::ui::NavMode) {
     assert_eq!(draft.editor, editor);
     assert_eq!(draft.path, "src/demo.rs");
     assert_eq!((draft.start_line, draft.end_line), (1, 3));
-    assert_eq!(draft.mode, crate::shell::ComposerMode::Review);
+    assert_eq!(draft.mode, expected);
     assert!(app.review_edit_id.is_some(), "the review card was painted");
     assert_eq!(draft.delivery, crate::shell::Delivery::Unavailable);
     if mode == crate::ui::NavMode::Zen {
         assert_eq!(app.nav.visual_line_range(), Some((1, 3)));
-        assert_eq!(
-            app.nav.selection_action(),
-            crate::shell::ComposerMode::Review
-        );
+        assert_eq!(app.nav.selection_action(), expected);
         assert_eq!(draft.source, crate::shell::DraftSource::Zen);
     }
     assert!(

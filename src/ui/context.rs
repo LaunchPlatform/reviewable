@@ -507,11 +507,29 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut State) -> R) -> R {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     f(&mut state)
 }
-#[cfg(test)]
+
+pub(super) fn has_available_model(ctx: &Context) -> bool {
+    with(ctx, |s| {
+        let models = &s.book.models;
+        models
+            .items
+            .iter()
+            .chain(&models.connected)
+            .any(models::Target::available)
+    })
+}
+
+#[cfg(any(test, feature = "storybook"))]
 pub(super) fn select_fixture_model(ctx: &Context) {
     with(ctx, |s| {
         let id = s.book.models.connect("Test CLI", "fixture");
         s.book.models.default = id;
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique("ai-registry"),
+                Arc::new(s.book.models.clone()),
+            )
+        });
     });
 }
 /// After the event loop stops, release CLI handles and finish credential cleanup.

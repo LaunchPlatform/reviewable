@@ -85,7 +85,7 @@ impl crate::ui::CodeState {
 }
 
 impl crate::ui::ReviewApp {
-    fn open_gutter_draft(&mut self) {
+    fn open_gutter_draft(&mut self, ctx: &egui::Context) {
         let Some(drag) = self.gutter.take() else {
             return;
         };
@@ -118,6 +118,7 @@ impl crate::ui::ReviewApp {
         }
         let mut draft =
             crate::shell::ReviewDraft::from_lines(&path, drag.anchor, drag.head, drag.side, origin);
+        draft.mode = crate::ui::review::initial_mode(ctx);
         self.pin_review_address(&mut draft);
         if self.nav_mode == crate::ui::NavMode::Zen {
             // A plain file stays unified even when Split is the saved diff preference.
@@ -201,7 +202,7 @@ impl crate::ui::ReviewApp {
             self.search.find.focus_side(drag.side);
         }
         if open {
-            self.open_gutter_draft();
+            self.open_gutter_draft(ctx);
         }
     }
 

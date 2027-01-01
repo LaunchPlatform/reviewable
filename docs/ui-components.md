@@ -139,7 +139,7 @@ The hue stays the same across themes. The light theme uses darker ink. **Code an
 Run `cargo run --features storybook --bin storybook -- --component Context`. The application and stories share the tab reducer, header, mode buttons, agent card, model selector and submission controls. These stories use local examples and scripted replies. They do not change the review shell or contact a model.
 
 - **Reference filters** and **Caller navigation** use the existing widgets. Toggle Reads or Writes, or click the arrow from helper to target twice to visit both calls.
-- In **Code annotations → Agent and review**, choose **New annotation**, type a draft, and switch between **Review comment** and **Ask AI** by clicking or pressing **Tab**. Both modes keep the text.
+- In **Code annotations → Agent and review**, choose **New annotation** to open **Ask AI** with a fixture model. Switch to **Review comment**, discard the empty draft and open another annotation. It should reopen in **Review comment**. Type a draft and switch between **Review comment** and **Ask AI** by clicking or pressing **Tab**. Both modes keep the text.
 - In **Code annotations → Ask AI question**, try **Shift+Enter** for a line break, then **Enter** or **Send** for a simulated request. Clear the draft to disable sending. Use a narrow window to put the button below the model picker.
 - In **Thinking**, step from Waiting through Answered. Expand the latest tool to see the ordered calls and their statuses. The list stays open as the answer arrives. Tool arguments and results stay in Agent console.
 - In **Chat bubble** → **Explain selection**, the request, linked source and selected text share one bubble. Click the source to test the link.

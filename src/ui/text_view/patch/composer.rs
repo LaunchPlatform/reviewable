@@ -162,32 +162,30 @@ impl Book {
         &mut self,
         nav: &mut crate::ui::nav::NavState,
         compose: &mut Option<(crate::shell::ComposerMode, Option<crate::shell::Excerpt>)>,
-        drag: Option<GutterDrag>,
+        drag: Option<(GutterDrag, crate::shell::ComposerMode)>,
         source: &Source<'_>,
         mode: DiffMode,
         zen: crate::ui::NavMode,
     ) -> Option<(u8, u32, u32)> {
         // Only a newly accepted pointer range skips Select lines. A second
         // drag must leave navigation with the draft that still owns the editor.
-        let pointer = drag
-            .as_ref()
-            .filter(|_| zen == crate::ui::NavMode::Zen)
-            .map(|d| (d.side, d.anchor, d.head));
-        self.select(drag, source, mode, zen);
-        if let Some((side, anchor, head)) = pointer
+        let (drag, initial) = drag.unzip();
+        if let Some(GutterDrag { side, anchor, head }) = self.select(drag, source, mode, zen)
+            && let Some(initial) = initial
             && let Some(draft) = &mut self.draft
-            && draft.mode == crate::shell::ComposerMode::Idle
         {
-            nav.sync_diff_layout_for_side(mode, Some(side));
-            *compose = None;
-            if anchor == head {
-                nav.adopt_line_selection(head, head);
-                // The reducer owns a single-click range until C or A opens an editor.
-                self.draft = None;
-            } else {
-                nav.reset_file_cursor(head);
-                draft.mode = crate::shell::ComposerMode::Review;
-                self.flags.draft_focus = true;
+            draft.mode = initial;
+            if zen == crate::ui::NavMode::Zen {
+                nav.sync_diff_layout_for_side(mode, Some(side));
+                *compose = None;
+                if anchor == head {
+                    nav.adopt_line_selection(head, head);
+                    // The reducer owns a single-click range until C or A opens an editor.
+                    self.draft = None;
+                } else {
+                    nav.reset_file_cursor(head);
+                    self.flags.draft_focus = true;
+                }
             }
         }
         let visual = nav
@@ -235,13 +233,14 @@ impl Book {
         }
     }
 
+    /// Returns the accepted range only for a fresh draft.
     pub(super) fn select(
         &mut self,
         drag: Option<GutterDrag>,
         source: &Source<'_>,
         mode: DiffMode,
         nav: crate::ui::NavMode,
-    ) {
+    ) -> Option<GutterDrag> {
         if self.draft.as_ref().is_some_and(|d| d.path != source.path)
             && let Some(draft) = self.draft.take()
         {
@@ -275,6 +274,7 @@ impl Book {
             self.threads.writes.park_sending(&mut self.draft);
             let retry = self.draft.take_if(|d| {
                 d.reply_to.is_none()
+                    && d.has_text()
                     && (matches!(d.delivery, crate::shell::Delivery::Failed(_))
                         || (self.threads.range_status == crate::ui::review::RangeStatus::Outside
                             && d.delivery == crate::shell::Delivery::Ready))
@@ -282,7 +282,7 @@ impl Book {
             if self.draft.as_ref().is_some_and(ReviewDraft::has_text) {
                 self.flags.draft_scroll = true;
                 self.flags.draft_focus = true;
-                return;
+                return None;
             }
             let origin = if mode == DiffMode::Split && drag.side == 0 {
                 LineOrigin::Base
@@ -299,6 +299,7 @@ impl Book {
                 ),
                 source,
             );
+            let fresh = retry.is_none();
             if let (Some(prior), Some(d)) = (retry, self.draft.as_mut()) {
                 d.mode = prior.mode;
                 d.body = prior.body;
@@ -309,7 +310,9 @@ impl Book {
             if nav == crate::ui::NavMode::Zen {
                 self.start_visual();
             }
+            return fresh.then_some(drag);
         }
+        None
     }
 
     fn open(&mut self, mut draft: ReviewDraft, source: &Source<'_>) {
@@ -755,7 +758,10 @@ fn zen_gutter_keeps_navigation_on_a_typed_draft() {
         book.select_navigation(
             nav,
             &mut None,
-            Some(GutterDrag { anchor, head, side }),
+            Some((
+                GutterDrag { anchor, head, side },
+                crate::shell::ComposerMode::Ask,
+            )),
             &source,
             DiffMode::Split,
             NavMode::Zen,
@@ -769,7 +775,17 @@ fn zen_gutter_keeps_navigation_on_a_typed_draft() {
     );
     assert!(book.draft.is_none());
     assert!(!book.shortcut(crate::ui::nav::NavKey::Tab));
+    // An empty selection outside a review hunk can be replaced by another drag.
+    select(&mut book, &mut nav, 1, 8, 10);
+    book.set_delivery(super::ReviewAccess::Pull);
+    book.threads.range_status = crate::ui::review::RangeStatus::Outside;
     select(&mut book, &mut nav, 0, 2, 5);
+    assert_eq!(
+        book.draft.as_ref().unwrap().mode,
+        crate::shell::ComposerMode::Ask
+    );
+    assert!(book.flags.draft_focus);
+    book.threads.range_status = crate::ui::review::RangeStatus::Inline;
     let draft = book.draft.as_mut().unwrap();
     draft.body = "keep".into();
     let editor = draft.editor;

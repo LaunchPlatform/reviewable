@@ -335,6 +335,21 @@ fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
 }
 
 #[test]
+fn disabled_models_only_force_a_temporary_comment_fallback() {
+    use crate::shell::ComposerMode;
+    use crate::ui::review::initial_mode;
+    let ctx = egui::Context::default();
+    super::with(&ctx, |s| {
+        let (mut models, _) = super::models::Registry::example();
+        models.items[0].disabled = true;
+        s.book.models = models;
+    });
+    assert_eq!(initial_mode(&ctx), ComposerMode::Review);
+    super::with(&ctx, |s| s.book.models.items[0].disabled = false);
+    assert_eq!(initial_mode(&ctx), ComposerMode::Ask);
+}
+
+#[test]
 fn annotation_enter_sends_the_shared_multiline_draft_on_original_lines() {
     use crate::shell::{ComposerMode, Delivery, LineOrigin, ReviewDraft};
     use crate::ui::{review, viewer::DRAFT_KEY};
@@ -386,11 +401,13 @@ fn annotation_enter_sends_the_shared_multiline_draft_on_original_lines() {
     paint(&mut state, key(Key::Enter, Modifiers::SHIFT));
     paint(&mut state, vec![Event::Text("What changed?".into())]);
     paint(&mut state, key(Key::Tab, Modifiers::SHIFT));
+    assert_eq!(review::initial_mode(&ctx), ComposerMode::Review);
     let review = state.draft.as_ref().unwrap();
     assert_eq!(review.mode, ComposerMode::Review);
     assert_eq!(review.body, "Why?\nWhat changed?");
     paint(&mut state, key(Key::Tab, Modifiers::NONE));
     paint(&mut state, key(Key::Enter, Modifiers::NONE));
+    assert_eq!(review::initial_mode(&ctx), ComposerMode::Ask);
     super::with(&ctx, |s| {
         let cards = s.attachments("cache.rs");
         assert_eq!(cards.len(), 1);

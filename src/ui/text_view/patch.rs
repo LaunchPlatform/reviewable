@@ -329,7 +329,9 @@ impl PatchState {
         let (find_active, scroll) = self.prepare_scroll(ui, center, mode, mark, jump);
         let input = self.patch_scroll_input(ui, scroll);
         let mut cmds = Vec::new();
-        let drag = self.pointer(ui);
+        let drag = self
+            .pointer(ui)
+            .map(|drag| (drag, crate::ui::review::initial_mode(ui.ctx())));
         let key = (self.pull, base.to_owned(), head.to_owned());
         self.active_book = Some(key.clone());
         let book = self.books.entry(key).or_default();
@@ -1814,6 +1816,7 @@ fn check_pr_gutter(zen: crate::ui::NavMode, mode: DiffMode, side: u8) {
     let head = "b".repeat(40);
     let center = Center::diff("new.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
     let ctx = egui::Context::default();
+    crate::ui::context::select_fixture_model(&ctx);
     let mut viewer = PatchState {
         split: mode == DiffMode::Split,
         zen,
@@ -1873,7 +1876,7 @@ fn check_pr_gutter(zen: crate::ui::NavMode, mode: DiffMode, side: u8) {
     frame(&mut viewer, vec![press(end, false)]);
     assert!(
         frame(&mut viewer, vec![]),
-        "the PR gutter should open Review comment"
+        "the PR gutter should open the annotation composer"
     );
     frame(&mut viewer, vec![egui::Event::Text("ready".into())]);
     let draft = viewer
@@ -1885,6 +1888,7 @@ fn check_pr_gutter(zen: crate::ui::NavMode, mode: DiffMode, side: u8) {
         .as_ref()
         .unwrap();
     assert_eq!((draft.start_line, draft.end_line), (1, 2));
+    assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
     assert_eq!(draft.body, "ready", "the review editor retains focus");
     let (oid, path) = if mode == DiffMode::Split && side == 0 {
         (base.as_str(), "old.rs")

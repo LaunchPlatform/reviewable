@@ -285,6 +285,17 @@ pub(super) enum Action {
     Direct,
 }
 
+const LAST_MODE: &str = "last-annotation-mode";
+
+pub(super) fn initial_mode(ctx: &egui::Context) -> ComposerMode {
+    if super::context::has_available_model(ctx) {
+        ctx.data(|d| d.get_temp(egui::Id::unique(LAST_MODE)))
+            .unwrap_or(ComposerMode::Ask)
+    } else {
+        ComposerMode::Review
+    }
+}
+
 pub(in crate::ui) fn draft_kind(mode: ComposerMode) -> AnnotationKind {
     match mode {
         ComposerMode::Ask => AnnotationKind::Ai,
@@ -372,7 +383,8 @@ pub(super) fn composer(
 ) -> Option<Action> {
     let reply = draft.reply_to.is_some();
     let id = egui::Id::unique(("annotation", draft.editor));
-    if std::mem::take(focus) {
+    let opening = std::mem::take(focus);
+    if opening {
         ui.memory_mut(|m| m.request_focus(id));
     }
     let focused = ui.is_enabled() && ui.memory(|m| m.has_focus(id));
@@ -413,7 +425,7 @@ pub(super) fn composer(
     } else {
         "Leave a review comment…"
     };
-    Frame::new()
+    let action = Frame::new()
         .fill(ui.visuals().text_edit_bg_color())
         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
         .corner_radius(6)
@@ -471,7 +483,22 @@ pub(super) fn composer(
             })
             .inner
         })
-        .inner
+        .inner;
+    // A forced fallback or a thread reply isn't a choice between modes.
+    if !reply
+        && (selected
+            || draft.mode != initial_mode
+            || matches!(
+                action,
+                Some(Action::Asked | Action::Pending | Action::Direct)
+            )
+            || (opening
+                && draft.source == crate::shell::DraftSource::Zen
+                && super::context::has_available_model(ui.ctx())))
+    {
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique(LAST_MODE), draft.mode));
+    }
+    action
 }
 
 pub(super) struct InlineMeasurement {
@@ -1326,6 +1353,7 @@ mod tests {
         use super::{Delivery, RangeStatus};
 
         let ctx = egui::Context::default();
+        crate::ui::context::select_fixture_model(&ctx);
         let mut draft = ReviewDraft::from_lines("f", 8, 5, 0, LineOrigin::Base);
         draft.delivery = Delivery::Ready;
         draft.body = "A question".into();
@@ -1361,7 +1389,10 @@ mod tests {
         assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("Add to review"))));
         frame(&ctx, &mut state, enter(Modifiers::NONE));
         assert_eq!(state.draft.as_ref().unwrap().body, "A question\n");
+        // A restored comment may differ from the mode last used in another file.
+        assert_eq!(super::initial_mode(&ctx), super::ComposerMode::Ask);
         frame(&ctx, &mut state, submit());
+        assert_eq!(super::initial_mode(&ctx), super::ComposerMode::Review);
         let draft = state.draft.as_ref().unwrap();
         assert_eq!(draft.delivery, Delivery::Publish);
         assert_eq!(draft.body, "A question\n");
