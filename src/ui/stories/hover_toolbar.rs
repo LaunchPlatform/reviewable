@@ -105,7 +105,14 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &["inspection", "hover"],
             group: "Type hover",
             name: "Rust self receiver",
-            make: || Box::new(Receiver::new()),
+            make: || Box::new(RustPatch::receiver()),
+        },
+        Story {
+            folder: "Components/Code",
+            tags: &["inspection", "hover"],
+            group: "Type hover",
+            name: "Rust match bindings",
+            make: || Box::new(RustPatch::bindings()),
         },
         Story {
             folder: "Components/Code",
@@ -345,15 +352,16 @@ impl StoryState for Fixture {
     }
 }
 
-struct Receiver {
+struct RustPatch {
+    hint: &'static str,
     viewer: crate::ui::text_view::PatchState,
     center: crate::ui::SourceDocument,
     client: std::sync::Arc<crate::analysis::hover::Client>,
     poll: Box<dyn Fn()>,
 }
 
-impl Receiver {
-    fn new() -> Self {
+impl RustPatch {
+    fn receiver() -> Self {
         let patch = "@@ -0,0 +1,7 @@
 +struct ViewSnapshot;
 +impl ViewSnapshot {
@@ -362,13 +370,48 @@ impl Receiver {
 +        self.pull_span();
 +    }
 +}";
-        let (client, poll) = crate::analysis::hover::story_client(|line, column| {
-            matches!((line, column), (2, 18) | (3, 19) | (4, 8)).then_some("self: &ViewSnapshot")
-        });
+        Self::new(
+            "Hover over self in the method signature or call to see the receiver type.",
+            "src/shell/history.rs",
+            patch,
+            |line, column| {
+                matches!((line, column), (2, 18) | (3, 19) | (4, 8))
+                    .then_some("self: &ViewSnapshot")
+            },
+        )
+    }
+
+    fn bindings() -> Self {
+        Self::new(
+            "Hover over file and from in the match arm to compare their types.",
+            "src/ui/tabs.rs",
+            "@@ -0,0 +1,6 @@
++enum PatchNavigation { File { file: String, from: Option<u32> } }
++fn navigate(request: PatchNavigation) {
++    match request {
++        PatchNavigation::File { file, from } => drop((file, from)),
++    }
++}",
+            |line, column| match (line, column) {
+                (3, 32 | 54) => Some("let file: String"),
+                (3, 38 | 60) => Some("let from: Option<u32>"),
+                _ => None,
+            },
+        )
+    }
+
+    fn new(
+        hint: &'static str,
+        path: &str,
+        patch: &str,
+        signature: fn(u32, u32) -> Option<&'static str>,
+    ) -> Self {
+        let (client, poll) = crate::analysis::hover::story_client(signature);
         Self {
+            hint,
             viewer: crate::ui::text_view::PatchState::default(),
             center: crate::ui::SourceDocument::diff(
-                "src/shell/history.rs".into(),
+                path.into(),
                 crate::diff::parse_unified(patch),
                 crate::ui::DiffOrigin::GitHub,
             ),
@@ -378,14 +421,14 @@ impl Receiver {
     }
 }
 
-impl StoryState for Receiver {
+impl StoryState for RustPatch {
     fn logic(&mut self, ctx: &egui::Context) {
         self.viewer.poll(ctx);
         (self.poll)();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.label("Hover over self in the method signature or call to see the receiver type.");
+        ui.label(self.hint);
         self.viewer.interactive = std::sync::Arc::downgrade(&self.client);
         self.viewer
             .show(ui, &self.center, None, None, ("base", "head"), &|_| None);

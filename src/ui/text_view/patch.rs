@@ -1734,6 +1734,81 @@ fn immediate_hover_context() -> egui::Context {
 }
 
 #[test]
+fn pr_hover_distinguishes_rust_from_binding_from_python_keyword() {
+    for (path, patch, line, column, expected) in [
+        (
+            "imports.py",
+            "@@ -0,0 +1 @@\n+from pathlib import Path",
+            1,
+            0,
+            None,
+        ),
+        (
+            "src/ui/tabs.rs",
+            "@@ -0,0 +457 @@\n+            PatchNavigation::File { file, from } => {",
+            457,
+            42,
+            Some("from"),
+        ),
+        (
+            "tabs.rs",
+            "@@ -0,0 +1,6 @@
++enum PatchNavigation { File { file: String, from: Option<u32> } }
++fn navigate(request: PatchNavigation) {
++    match request {
++        PatchNavigation::File { file, from } => drop((file, from)),
++    }
++}",
+            4,
+            38,
+            Some("from"),
+        ),
+    ] {
+        let ctx = immediate_hover_context();
+        let parsed = crate::diff::parse_unified(patch);
+        let (colors, indexes) = review_document(
+            path.into(),
+            path.into(),
+            "abc",
+            "def",
+            &parsed,
+            &AtomicBool::new(false),
+        );
+        let center = SourceDocument::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
+        let mut viewer = PatchState {
+            document: Some(center.id()),
+            indexes,
+            colors: Some(colors),
+            ..Default::default()
+        };
+        hover_frame(&ctx, &center, &mut viewer, vec![]);
+        let row = viewer
+            .code
+            .geoms
+            .iter()
+            .find(|g| g.line_no == Some(line))
+            .unwrap();
+        let pos = row.origin
+            + row
+                .galley
+                .pos_from_cursor(egui::text::CCursor::new(column + 1))
+                .center()
+                .to_vec2();
+        hover_frame(
+            &ctx,
+            &center,
+            &mut viewer,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        assert_eq!(
+            viewer.interactions.hover.as_ref().map(|h| h.name.as_str()),
+            expected,
+            "{path}"
+        );
+    }
+}
+
+#[test]
 fn pr_rust_self_hover_requests_the_receiver_type() {
     let ctx = immediate_hover_context();
     let path = "src/shell/history.rs";

@@ -4,7 +4,7 @@ use crate::highlight::TokenKind;
 use crate::highlight::TokenSpan;
 
 pub(super) fn scan_idents(text: &str, tokens: &[TokenSpan]) -> Vec<(String, usize, usize)> {
-    let mut found = scan_ident_slice(text, 0);
+    let mut found = scan_words(text);
     if tokens.is_empty() {
         return found;
     }
@@ -43,10 +43,10 @@ pub(super) fn ident_at_byte(text: &str, byte: u32) -> Option<(String, usize, usi
         return None;
     }
     let char_index = text[..byte].chars().count();
-    ident_range(text, char_index)
+    word_ident(text, char_index)
 }
 
-pub(super) fn scan_ident_slice(text: &str, char_base: usize) -> Vec<(String, usize, usize)> {
+fn scan_words(text: &str) -> Vec<(String, usize, usize)> {
     let chars: Vec<char> = text.chars().collect();
     let mut found = Vec::new();
     let mut index = 0;
@@ -61,68 +61,9 @@ pub(super) fn scan_ident_slice(text: &str, char_base: usize) -> Vec<(String, usi
             index += 1;
         }
         let name: String = chars[start..index].iter().collect();
-        if !is_keyword(&name) {
-            found.push((name, char_base + start, char_base + index));
-        }
+        found.push((name, start, index));
     }
     found
-}
-
-/// `crate`, `self`, or `super` when the cursor sits on that word.
-///
-/// These stay out of [`ident_at_cursor`] because they are keywords in every
-/// language this scanner serves. A Rust module path opts back in at the click.
-pub(super) fn path_keyword_at_cursor(
-    text: &str,
-    galley: &egui::Galley,
-    local: egui::Vec2,
-) -> Option<(String, usize, usize)> {
-    let cursor = galley.cursor_from_pos(local);
-    let mut index = cursor.index.0;
-    let count = text.chars().count();
-    if index >= count {
-        index = count.saturating_sub(1);
-    }
-    if path_keyword_range(text, index).is_none() && index > 0 {
-        index -= 1;
-    }
-    path_keyword_range(text, index)
-}
-
-pub(super) fn path_keyword_at_byte(text: &str, byte: u32) -> Option<(String, usize, usize)> {
-    let byte = usize::try_from(byte).unwrap_or(usize::MAX);
-    if byte > text.len() || !text.is_char_boundary(byte) {
-        return None;
-    }
-    let char_index = text[..byte].chars().count();
-    path_keyword_range(text, char_index)
-}
-
-pub(super) fn path_keywords(text: &str) -> Vec<(String, usize, usize)> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut found = Vec::new();
-    let mut index = 0;
-    while index < chars.len() {
-        if !is_ident_char(chars[index]) || chars[index].is_ascii_digit() {
-            index += 1;
-            continue;
-        }
-        let start = index;
-        index += 1;
-        while index < chars.len() && is_ident_char(chars[index]) {
-            index += 1;
-        }
-        let name: String = chars[start..index].iter().collect();
-        if is_path_keyword(&name) {
-            found.push((name, start, index));
-        }
-    }
-    found
-}
-
-fn path_keyword_range(text: &str, char_idx: usize) -> Option<(String, usize, usize)> {
-    let (name, start, end) = word_ident(text, char_idx)?;
-    is_path_keyword(&name).then_some((name, start, end))
 }
 
 pub(super) fn is_path_keyword(name: &str) -> bool {
@@ -159,17 +100,8 @@ pub(super) fn ident_at_cursor(
     galley: &egui::Galley,
     local: egui::Vec2,
 ) -> Option<(String, usize, usize)> {
-    let cursor = galley.cursor_from_pos(local);
-    let mut index = cursor.index.0;
-    let count = text.chars().count();
-    if index >= count {
-        index = count.saturating_sub(1);
-    }
-    if ident_at(text, index).is_none() && index > 0 {
-        index -= 1;
-    }
-    let (name, start, end) = ident_range(text, index)?;
-    Some((name, start, end))
+    let index = galley.cursor_from_pos(local).index.0;
+    word_ident(text, index).or_else(|| word_ident(text, index.checked_sub(1)?))
 }
 
 /// Maximal run of Unicode letters, numbers, and `_` that contains `char_idx`.
@@ -198,44 +130,14 @@ pub(super) fn is_word_char(ch: char) -> bool {
     ch == '_' || ch.is_alphanumeric()
 }
 
-pub(super) fn ident_at(text: &str, char_idx: usize) -> Option<String> {
-    ident_range(text, char_idx).map(|(name, _, _)| name)
-}
-
-pub(super) fn ident_range(text: &str, char_idx: usize) -> Option<(String, usize, usize)> {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.is_empty() {
-        return None;
-    }
-    let char_idx = char_idx.min(chars.len() - 1);
-    if !is_ident_char(chars[char_idx]) {
-        return None;
-    }
-    let mut start = char_idx;
-    let mut end = char_idx;
-    while start > 0 && is_ident_char(chars[start - 1]) {
-        start -= 1;
-    }
-    while end + 1 < chars.len() && is_ident_char(chars[end + 1]) {
-        end += 1;
-    }
-    if chars[start].is_ascii_digit() {
-        return None;
-    }
-    let name: String = chars[start..=end].iter().collect();
-    if is_keyword(&name) {
-        None
-    } else {
-        Some((name, start, end + 1))
-    }
-}
-
 pub(super) fn is_ident_char(ch: char) -> bool {
     ch == '_' || ch.is_ascii_alphanumeric()
 }
 
-pub(super) fn is_keyword(name: &str) -> bool {
-    matches!(
+/// A partial diff may have no parsed file. In Rust, keep ordinary names like
+/// `from` and `new` available even while the index is missing.
+pub(super) fn possible_keyword(file: &str, name: &str) -> bool {
+    if matches!(
         name,
         "as" | "async"
             | "await"
@@ -274,7 +176,18 @@ pub(super) fn is_keyword(name: &str) -> bool {
             | "use"
             | "where"
             | "while"
-            | "def"
+            | "yield"
+            | "typeof"
+            | "try"
+    ) {
+        return true;
+    }
+    if file.ends_with(".rs") {
+        return false;
+    }
+    matches!(
+        name,
+        "def"
             | "class"
             | "elif"
             | "lambda"
@@ -283,7 +196,6 @@ pub(super) fn is_keyword(name: &str) -> bool {
             | "False"
             | "pass"
             | "raise"
-            | "yield"
             | "from"
             | "import"
             | "global"
@@ -293,14 +205,12 @@ pub(super) fn is_keyword(name: &str) -> bool {
             | "var"
             | "new"
             | "this"
-            | "typeof"
             | "void"
             | "delete"
             | "switch"
             | "case"
             | "default"
             | "throw"
-            | "try"
             | "catch"
             | "finally"
             | "export"
@@ -320,7 +230,7 @@ pub(super) fn name_span(text: &str, name: &str) -> Option<(usize, usize)> {
     if name.is_empty() {
         return None;
     }
-    scan_ident_slice(text, 0)
+    scan_words(text)
         .into_iter()
         .find(|(found, _, _)| found == name)
         .map(|(_, start, end)| (start, end))
