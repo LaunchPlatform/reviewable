@@ -118,14 +118,18 @@ impl HoverActions {
         egui::UiStackInfo::default().with_tag_value("copy-overlay", rect)
     }
 
+    pub(in crate::ui) fn copy_overlay(ui: &Ui) -> Option<egui::Rect> {
+        ui.stack().iter().find_map(|node| {
+            node.tags()
+                .get_downcast::<egui::Rect>("copy-overlay")
+                .copied()
+        })
+    }
+
     /// Both Markdown action rows run right to left, starting with Copy.
     /// Move their hit targets and paint together without changing document layout.
     pub(in crate::ui) fn copy_row(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
-        let Some(&pill) = ui
-            .stack()
-            .iter()
-            .find_map(|node| node.tags().get_downcast::<egui::Rect>("copy-overlay"))
-        else {
+        let Some(pill) = Self::copy_overlay(ui) else {
             return draw(ui);
         };
         let id = ui.auto_id_with("copy-row");

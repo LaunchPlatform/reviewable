@@ -35,8 +35,13 @@ pub(super) fn show(ui: &mut Ui, cell: &Cell, selection: Option<&super::menu::Sel
                 .or_else(|| source.strip_suffix('\n'))
                 .unwrap_or(source);
             let font = egui::TextStyle::Monospace.resolve(ui.style());
-            // Leave room for the hover action without shifting the code.
-            let width = (ui.available_width() - 28.).max(1.);
+            // Keep the code clear of Copy even beside the collapsed switch. Use
+            // only horizontal clearance so scrolling and hover never rewrap text.
+            let extra = kit::HoverActions::copy_overlay(ui).map_or(0., |pill| {
+                let circle_left = pill.right() - pill.height();
+                (ui.max_rect().right() + 12. - circle_left).max(0.)
+            });
+            let width = (ui.available_width() - 28. - extra).max(1.);
             let edits = cell.spans[0]
                 .edits
                 .as_deref()

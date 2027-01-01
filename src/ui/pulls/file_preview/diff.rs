@@ -859,6 +859,58 @@ mod tests {
     }
 
     #[test]
+    fn shifted_copy_leaves_the_first_code_line_selectable() {
+        let markdown = format!("```\n{}\n```", "x ".repeat(60));
+        let mut parsed = Markdown::parse(&markdown);
+        parsed.source.clone_from(&markdown);
+        let mut doc = super::super::Prepared::from(parsed);
+        doc.comparison = Some((Markdown::parse(&markdown), compare(&markdown, &markdown)));
+        let mut preview = Preview {
+            ready: Some(doc),
+            version: Version::After,
+            ..Preview::default()
+        };
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let mut frame = |events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 400.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| preview.show(ui, Layout::Unified, None),
+            )
+        };
+        frame(vec![]).drop_without_applying_deltas();
+        frame(vec![egui::Event::PointerMoved(egui::pos2(100., 35.))])
+            .drop_without_applying_deltas();
+        let mut out = frame(vec![]);
+        out.textures_delta.clear();
+        let text = |prefix: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with(prefix) => Some(t),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let code = text("x ");
+        let copy = text(&crate::ui::kit::phosphor_icon("copy").unwrap().0.to_string());
+        let line_end = code.pos.x + code.galley.rows[0].rect().right();
+        let button = copy.pos + copy.galley.rect.center().to_vec2();
+        assert!(
+            line_end < button.x - 16.,
+            "code ends at {line_end}, Copy is at {button:?}"
+        );
+    }
+
+    #[test]
     fn first_diagram_copy_is_clear_of_the_floating_version_switch() {
         let source = "flowchart LR\nA --> B\n";
         let markdown = format!("```mermaid\n{source}```");
