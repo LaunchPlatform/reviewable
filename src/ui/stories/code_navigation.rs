@@ -15,7 +15,7 @@ pub(super) fn stories() -> Vec<Story> {
 struct Definition {
     viewer: PatchState,
     center: Center,
-    definition: u32,
+    line: u32,
 }
 
 impl Definition {
@@ -25,13 +25,14 @@ impl Definition {
         let definition = source
             .lines()
             .position(|s| s.contains("struct MarkdownViews "))
-            .unwrap();
-        let diff = crate::git::full_file_diff(Some(&source), Some(&source)).unwrap();
+            .expect("MarkdownViews declaration in settings fixture");
+        let diff = crate::git::full_file_diff(Some(&source), Some(&source))
+            .expect("unchanged text fixture");
         let mut viewer = PatchState::default();
         viewer.file_mode();
         Self {
             viewer,
-            definition: u32::try_from(definition + 1).unwrap(),
+            line: u32::try_from(definition + 1).expect("fixture line fits u32"),
             center: Center::diff(
                 "src/settings.rs".into(),
                 crate::diff::parse_unified(&diff),
@@ -48,7 +49,7 @@ impl StoryState for Definition {
                 self.viewer.initial_line = Some((1, None));
             }
             if ui.button("Go to definition").clicked() {
-                self.viewer.initial_line = Some((self.definition, None));
+                self.viewer.initial_line = Some((self.line, None));
             }
             ui.label("Or Ctrl/Cmd-click MarkdownViews on line 1.");
         });

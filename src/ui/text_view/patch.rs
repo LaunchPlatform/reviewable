@@ -760,6 +760,8 @@ impl PatchState {
         mode: DiffMode,
     ) {
         let from = self.nav.file_view();
+        // A gutter number from the previous layout may identify another row.
+        self.pulse = None;
         self.finish_mode(mode);
         self.sync_navigation();
         let to = self.nav.file_view();
@@ -1565,6 +1567,16 @@ fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
         output.drop_without_applying_deltas();
         assert_eq!(hunk_visible, !zen, "{pane:?}, split={split}");
         assert_eq!(flashed, [definition.rect], "{pane:?}, split={split}");
+        if split && pane == ContextPane::Before {
+            let Center::Diff { parsed, .. } = &center else {
+                unreachable!()
+            };
+            viewer.switch_header(&ctx, parsed, DiffMode::Unified);
+            assert!(
+                viewer.pulse.is_none_or(|pulse| pulse.line == 2),
+                "the old gutter number would flash the added comment"
+            );
+        }
     }
 }
 
