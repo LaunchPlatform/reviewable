@@ -578,7 +578,7 @@ impl PatchState {
                 | Cmd::ScrollToComment { row, .. }
                 | Cmd::RevealScope { row, .. } => {
                     if let Cmd::RevealScope { side, line, .. } = cmd {
-                        self.pulse = Some(crate::ui::NavLinePulse::new(
+                        self.pulse = Some(crate::ui::NavLinePulse::jump(
                             side,
                             line,
                             ui.input(|i| i.time),
@@ -648,13 +648,7 @@ impl PatchState {
             if (hit.jump || hit.new_tab)
                 && let Some(symbol) = &info.best
             {
-                self.definition(
-                    path,
-                    pane,
-                    &symbol.path,
-                    symbol.start_line,
-                    hit.new_tab.into(),
-                );
+                self.definition(path, pane, symbol, hit.new_tab.into());
                 ui.ctx().request_repaint();
             }
             if hit.jump || hit.new_tab || ui.input(|i| i.pointer.primary_clicked()) {
@@ -766,6 +760,8 @@ impl PatchState {
         mode: DiffMode,
     ) {
         let from = self.nav.file_view();
+        // A gutter number from the previous layout may identify another row.
+        self.pulse = None;
         self.finish_mode(mode);
         self.sync_navigation();
         let to = self.nav.file_view();
@@ -842,7 +838,7 @@ impl PatchState {
             DiffMode::Unified => cache.unified.rows.get(crate::idx(row - 1))?.new_no?,
             DiffMode::Split => line,
         };
-        self.pulse = Some(crate::ui::NavLinePulse::new(
+        self.pulse = Some(crate::ui::NavLinePulse::jump(
             side,
             display_line,
             ui.input(|i| i.time),
@@ -1469,12 +1465,63 @@ fn hover_frame(
 }
 
 #[test]
+fn reviewed_file_flashes_the_definition_when_it_first_comes_into_view() {
+    let ctx = egui::Context::default();
+    let text = format!(
+        "{}pub(crate) struct MarkdownViews;\n",
+        "// setting\n".repeat(75)
+    );
+    let diff = crate::git::full_file_diff(Some(&text), Some(&text)).unwrap();
+    let center = Center::diff(
+        "src/settings.rs".into(),
+        crate::diff::parse_unified(&diff),
+        crate::ui::DiffOrigin::GitHub,
+    );
+    let mut viewer = PatchState::default();
+    viewer.file_mode();
+    viewer.initial_line = Some((76, None));
+    let mut frame = |time| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 300.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                viewer.show(ui, &center, None, None, ("head", "head"), &|_| None);
+            },
+        );
+        output.textures_delta.clear();
+        let row = viewer.code.geoms.iter().find(|g| g.line_no == Some(76))?;
+        Some(output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Rect(r) if r.rect == row.rect && r.stroke.width > 0.0 => {
+                Some(r.stroke.color)
+            }
+            _ => None,
+        }))
+    };
+    assert_eq!(frame(0.), None);
+    // The scroll area's next pass advances the offset. A slow frame must
+    // not spend the highlight before the destination can be painted.
+    assert_eq!(frame(0.3), None);
+    let peak = frame(2.0).expect("definition in viewport");
+    assert_eq!(peak, Some(egui::Color32::from_rgb(132, 208, 255)));
+    let fading = frame(2.7).unwrap().expect("still fading");
+    assert!(fading.a() < 255);
+    assert_eq!(frame(4.), Some(None));
+}
+
+#[test]
 fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
-    for (pane, line, split) in [
-        (ContextPane::Current, 2, false),
-        (ContextPane::Before, 1, false),
-        (ContextPane::Current, 2, true),
-        (ContextPane::Before, 1, true),
+    for (pane, line, split, zen) in [
+        (ContextPane::Current, 2, false, false),
+        (ContextPane::Before, 1, false, false),
+        (ContextPane::Current, 2, true, false),
+        (ContextPane::Before, 1, true, false),
+        (ContextPane::Current, 2, true, true),
     ] {
         let ctx = egui::Context::default();
         let parsed = crate::diff::parse_unified(
@@ -1487,6 +1534,10 @@ fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
             jump: Some(Jump::definition(pane, line)),
             ..Default::default()
         };
+        if zen {
+            viewer.zen = crate::ui::NavMode::Zen;
+            viewer.nav.sync_to_scope_line(3);
+        }
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
             viewer.show(ui, &center, Some(0), None, ("abc", "def"), &|_| None);
         });
@@ -1514,8 +1565,18 @@ fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
                 if r.stroke.color == border && r.rect.width() > 200.0)
         });
         output.drop_without_applying_deltas();
-        assert!(hunk_visible, "{pane:?}, split={split}");
+        assert_eq!(hunk_visible, !zen, "{pane:?}, split={split}");
         assert_eq!(flashed, [definition.rect], "{pane:?}, split={split}");
+        if split && pane == ContextPane::Before {
+            let Center::Diff { parsed, .. } = &center else {
+                unreachable!()
+            };
+            viewer.switch_header(&ctx, parsed, DiffMode::Unified);
+            assert!(
+                viewer.pulse.is_none_or(|pulse| pulse.line == 2),
+                "the old gutter number would flash the added comment"
+            );
+        }
     }
 }
 

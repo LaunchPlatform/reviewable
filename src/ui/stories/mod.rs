@@ -11,6 +11,7 @@ mod annotations;
 mod call_path;
 mod choices;
 mod cli_install;
+mod code_navigation;
 mod colors;
 mod command_panel;
 mod commits;
@@ -165,6 +166,7 @@ pub fn all() -> Vec<Story> {
         find::stories(),
         nav::stories(),
         hover_toolbar::stories(),
+        code_navigation::stories(),
         sticky_scope::stories(),
         vec![syntax::STORY],
         context::stories(),
@@ -299,6 +301,7 @@ fn group_icon(group: &str) -> &'static str {
         "Command panel" => "command",
         "Find bar" => "magnifying-glass",
         "Navigation map" => "compass",
+        "Code navigation" => "crosshair",
         "Hover actions" => "cursor-click",
         "Hover toolbar" => "cursor",
         "Hunk actions" => "selection-plus",

@@ -1090,6 +1090,13 @@ impl super::ReviewApp {
             let place_caret = self.nav_mode != super::NavMode::Zen
                 || !name.is_empty()
                 || self.jump_span.is_some();
+            // Symbol, reference and search destinations all arrive here.
+            // Use the displayed number, which may differ from the source line.
+            if (!name.is_empty() || self.jump_span.is_some())
+                && let Some((line, pane)) = self.line_on_painted_row(request.line)
+            {
+                self.nav_line_pulse = Some(super::NavLinePulse::jump(pane, line, now));
+            }
             self.jump = Some(JumpMotion {
                 side,
                 view_key: jump_key.unwrap_or_default(),

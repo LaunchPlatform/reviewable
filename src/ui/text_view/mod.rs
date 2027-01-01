@@ -216,7 +216,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) mode: &'a mut DiffMode,
     pub(super) scroll: Option<crate::ui::ScrollRequest>,
     pub(super) pulse: f32,
-    pub(super) nav_line_pulse: Option<(Option<u8>, u32, f32)>,
+    pub(super) nav_line_pulse: Option<(super::NavLinePulse, f32)>,
     pub(super) nav_split_focus: Option<u8>,
     pub(super) zen_cursor: Option<super::nav::Cursor>,
     pub(super) zen_level: Option<super::nav::NavLevel>,
@@ -603,7 +603,16 @@ fn paint_document(
             .or_else(|| reviewed.map(|r| &r.before)),
         before_path: original,
         pulse: view.pulse,
-        nav_line_pulse: view.nav_line_pulse,
+        // A Zen cursor or hunk owns ordinary navigation feedback. Explicit
+        // jumps still need to identify a destination within that selection.
+        nav_line_pulse: view
+            .nav_line_pulse
+            .filter(|(pulse, _)| {
+                !matches!(pulse.phase, super::LinePulsePhase::Immediate)
+                    || (zen_cursor.is_none()
+                        && (nav_hunk.is_none() || chrome == CenterChrome::Patch))
+            })
+            .map(|(pulse, intensity)| (pulse.side, pulse.line, intensity)),
         nav_split_focus: view.nav_split_focus,
         scroll,
         split_ratio: view.split_ratio,
