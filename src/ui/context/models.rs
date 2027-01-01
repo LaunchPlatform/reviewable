@@ -1219,7 +1219,7 @@ mod tests {
                 click("Remove", if edit { &["Update"] } else { &["Edit"] }, &[]);
                 click("Remove provider", &[], &[]);
             }
-            assert!(registry.cli[1].selected.is_empty());
+            assert_eq!(registry.cli[1].selected, Vec::<String>::new());
         }
     }
 
