@@ -353,11 +353,11 @@ pub(in crate::ui) fn provider(ui: &mut Ui, kind: AnnotationKind, byline: &str) {
     ui.label(kit::icon_control(icon, name, 16.).color(kind.color(ui)))
         .accessible_name(name)
         .on_hover_text(name);
-    ui.colored_label(byline_color(ui), byline);
+    ui.colored_label(metadata_color(ui), byline);
 }
 
-// Ignore the chat panel's brighter body text override in inline headers.
-fn byline_color(ui: &Ui) -> Color32 {
+// Ignore the chat panel's brighter body text override in inline metadata.
+pub(super) fn metadata_color(ui: &Ui) -> Color32 {
     let visuals = ui.visuals();
     visuals
         .weak_text_color
@@ -365,7 +365,7 @@ fn byline_color(ui: &Ui) -> Color32 {
 }
 
 pub(in crate::ui) fn model_label(ui: &Ui, name: &str) -> RichText {
-    RichText::new(name).underline().color(byline_color(ui))
+    RichText::new(name).underline().color(metadata_color(ui))
 }
 
 pub(in crate::ui) fn author(

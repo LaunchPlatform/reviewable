@@ -1615,8 +1615,7 @@ fn time_label(created: jiff::Timestamp, now: jiff::Timestamp) -> String {
 pub(super) fn timestamp(ui: &mut Ui, time: &crate::shell::ReviewTime) {
     let now = jiff::Timestamp::now();
     let label = time_label(time.created, now);
-    // AI cards override body text locally. Both timestamps use the interface theme.
-    let color = ui.ctx().global_style().visuals.weak_text_color();
+    let color = thread::metadata_color(ui);
     let clock = kit::action_label(ui, "clock", &label, color);
     let response = if time.url.starts_with("https://github.com/") {
         if ui.opacity() == 0. {
