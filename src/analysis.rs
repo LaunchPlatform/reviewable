@@ -239,17 +239,30 @@ enum CommandRun {
     Cancelled,
 }
 
-fn run_command_cancellable(
-    cmd: &mut Command,
-    cancel: &AtomicBool,
-) -> Result<CommandRun, std::io::Error> {
-    run_command_interactive(cmd, cancel, || {})
-}
-
+// Keep cancellation independent of the LSP reader. A hover may be waiting
+// for rust-analyzer even after the user has cancelled the network operation.
 fn run_command_interactive(
     cmd: &mut Command,
     cancel: &AtomicBool,
     mut poll: impl FnMut(),
+) -> Result<CommandRun, std::io::Error> {
+    std::thread::scope(|scope| {
+        let fetch = std::thread::Builder::new()
+            .name("cargo-fetch".into())
+            .spawn_scoped(scope, || run_command_cancellable(cmd, cancel))?;
+        while !fetch.is_finished() && !cancel.load(Ordering::Relaxed) {
+            poll();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        fetch
+            .join()
+            .map_err(|_| std::io::Error::other("Cargo worker stopped"))?
+    })
+}
+
+fn run_command_cancellable(
+    cmd: &mut Command,
+    cancel: &AtomicBool,
 ) -> Result<CommandRun, std::io::Error> {
     if cancel.load(Ordering::Relaxed) {
         return Ok(CommandRun::Cancelled);
@@ -298,7 +311,6 @@ fn run_command_interactive(
                 stderr,
             }));
         }
-        poll();
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -1708,6 +1720,28 @@ mod tests {
             stderr: Arc::new(Mutex::new(String::new())),
         }
     }
+    #[cfg(unix)]
+    #[test]
+    fn stalled_hover_does_not_delay_fetch_cancellation() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+        let root = tempfile::tempdir().unwrap();
+        let mut cmd = std::process::Command::new("sh");
+        cmd.current_dir(root.path())
+            .args(["-c", "touch started; sleep 0.4; touch finished"]);
+        let cancel = AtomicBool::default();
+        let result = super::run_command_interactive(&mut cmd, &cancel, || {
+            if root.path().join("started").exists() {
+                cancel.store(true, Ordering::Relaxed);
+                // The server has not replied to the outstanding hover.
+                std::thread::sleep(Duration::from_millis(700));
+            }
+        })
+        .unwrap();
+        assert!(matches!(result, super::CommandRun::Cancelled));
+        assert!(!root.path().join("finished").exists());
+    }
+
     #[test]
     fn dependency_status_follows_late_workspace_events() {
         use std::sync::mpsc;
