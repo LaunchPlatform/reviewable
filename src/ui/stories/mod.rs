@@ -56,7 +56,6 @@ impl StoryState for CopyStory {
         super::context::poll(
             ctx,
             &crate::shell::TabStrip::new(crate::shell::ViewSnapshot::blank()),
-            None,
         );
     }
 

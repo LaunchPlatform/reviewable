@@ -988,10 +988,7 @@ pub(super) fn internal_page(
             crate::ui::type_hover::source_page(ui, id, &app.tabs.active().view);
         }
         crate::shell::InternalPage::Cli => cli_install(ui, app, cmds),
-        crate::shell::InternalPage::Ai => crate::ui::context::models::page(
-            ui,
-            app.session.as_ref().map(|session| session.root.as_path()),
-        ),
+        crate::shell::InternalPage::Ai => crate::ui::context::models::page(ui),
         crate::shell::InternalPage::Settings => settings_page(ui, &app.preferences, cmds),
         crate::shell::InternalPage::PullRequest(n) => {
             if app.pulls.number() == Some(n) {

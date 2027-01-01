@@ -551,8 +551,20 @@ impl Settings {
             settings.subscriptions.use_fixtures();
             settings.preview = true;
         }
-        settings.show(ui, registry, None);
+        settings.show(ui, registry);
     }
+    #[cfg(feature = "storybook")]
+    pub(in crate::ui) fn cli_setup_example() -> Self {
+        let mut settings = Self {
+            view: View::Guide(0),
+            preview: true,
+            ..Default::default()
+        };
+        settings.subscriptions.use_fixtures();
+        settings.subscriptions.begin_setup(0);
+        settings
+    }
+
     #[cfg(feature = "storybook")]
     pub(in crate::ui) fn cli_example(index: usize) -> Self {
         Self {
@@ -813,29 +825,18 @@ impl Settings {
         dirty
     }
 
-    fn show(
-        &mut self,
-        ui: &mut Ui,
-        r: &mut Registry,
-        repository: Option<&std::path::Path>,
-    ) -> bool {
+    fn show(&mut self, ui: &mut Ui, r: &mut Registry) -> bool {
         let mut dirty = false;
         // Each step owns its scroll offset and keyboard focus.
         ui.push_id((self.view, self.editor.is_some()), |ui| {
             kit::internal_page(ui, crate::shell::InternalPage::Ai, |ui| {
-                self.content(ui, r, repository, &mut dirty);
+                self.content(ui, r, &mut dirty);
             });
         });
         dirty
     }
 
-    fn content(
-        &mut self,
-        ui: &mut Ui,
-        r: &mut Registry,
-        repository: Option<&std::path::Path>,
-        dirty: &mut bool,
-    ) {
+    fn content(&mut self, ui: &mut Ui, r: &mut Registry, dirty: &mut bool) {
         ui.spacing_mut().item_spacing = egui::vec2(6., 5.);
         ui.spacing_mut().interact_size.y = 25.;
         ui.spacing_mut().button_padding = egui::vec2(8., 4.);
@@ -916,8 +917,7 @@ impl Settings {
                             ui.weak("Sign-in lasts for this window.");
                         }
                     }
-                    self.subscriptions
-                        .show(ui, repository, &r.cli[index], index);
+                    self.subscriptions.show(ui, &r.cli[index], index);
                     if !connected {
                         return;
                     }
@@ -947,13 +947,13 @@ impl Settings {
         }
     }
 }
-pub(in crate::ui) fn page(ui: &mut Ui, repository: Option<&std::path::Path>) {
+pub(in crate::ui) fn page(ui: &mut Ui) {
     super::with(&ui.ctx().clone(), |s| {
         s.settings.durable = s.store.is_some();
         if s.store.as_ref().is_some_and(super::history::Store::failed) {
             ui.label("Changes could not be saved. If another window edited model settings, reopen this window.");
         }
-        s.dirty |= s.settings.show(ui, &mut s.book.models, repository);
+        s.dirty |= s.settings.show(ui, &mut s.book.models);
     });
 }
 
@@ -978,7 +978,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    settings.show(ui, registry, None);
+                    settings.show(ui, registry);
                 },
             );
             out.textures_delta.clear();
@@ -1145,6 +1145,22 @@ mod tests {
         }
         assert_eq!(saved.cli[1].selected, ["grok-fast"]);
         assert!(saved.connected.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cli_setup_without_checkout_offers_discovery_and_custom_paths() {
+        for (provider, find) in [("Codex CLI", "Find codex"), ("Grok Build", "Find grok")] {
+            let mut registry = Registry::default();
+            let mut click = settings_clicks(&mut registry);
+            click("Add model", &[], &[]);
+            click(provider, &["Choose a provider"], &[]);
+            click(
+                "All models",
+                &[find, "Custom path…"],
+                &["Open a checkout to connect this CLI."],
+            );
+        }
     }
 
     #[test]

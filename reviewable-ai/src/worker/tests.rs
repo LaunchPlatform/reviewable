@@ -8,6 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 fn fake(body: &str) -> Process {
+    retained_fake(body).0
+}
+
+fn retained_fake(body: &str) -> (Process, tempfile::TempDir) {
     let dir = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
@@ -41,7 +45,7 @@ echo '{{"method":"ready"}}'
         "ready",
         "fixture handshake"
     );
-    child
+    (child, dir)
 }
 
 #[test]
@@ -123,6 +127,36 @@ fn hung_agent_times_out_during_read_and_write() {
         } else {
             assert_eq!(child.receive(&cancel), Err(TIMEOUT));
         }
+    }
+}
+
+#[test]
+fn checkout_conflict_preempts_stalled_protocol_io() {
+    for write in [false, true] {
+        let (mut child, installation) = retained_fake("sleep 30");
+        let checkout = child.paths.checkout.clone();
+        let unrelated = installation.path().join("other");
+        fs::create_dir(&unrelated).unwrap();
+        checkout.update(Some(&unrelated));
+        child.paths.check().expect("unrelated checkout is safe");
+        let home = child.directory().to_owned();
+        let cancel = AtomicBool::new(false);
+        child.deadline = Instant::now() + Duration::from_secs(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(75));
+                checkout.update(Some(&home));
+            });
+            if write {
+                assert_eq!(
+                    child.send(&json!({"input":"x".repeat(FRAME - 64)}), &cancel),
+                    Err(LAUNCH)
+                );
+            } else {
+                assert_eq!(child.receive(&cancel), Err(LAUNCH));
+            }
+        });
+        assert!(child.child.id().is_none());
     }
 }
 

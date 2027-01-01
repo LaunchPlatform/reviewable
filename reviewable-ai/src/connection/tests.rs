@@ -1,6 +1,7 @@
 //! Exercise real pipes, login, discovery, revalidation and two independent
 //! prompts in the same process. No credentials or network are involved.
 use super::*;
+use crate::installation::Checkout;
 use std::{fs, os::unix::fs::PermissionsExt};
 pub(crate) const CODEX: &str = r#"
 read -r init
@@ -69,7 +70,18 @@ done
 fn reuses_only_the_authenticated_process_and_streams_both_turns() {
     for (agent, script) in [(Agent::Codex, CODEX), (Agent::GrokBuild, GROK)] {
         let cancel = AtomicBool::new(false);
-        let connection = fixture(agent, script);
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let checkout = Checkout::default();
+        let connection = connect(agent, script, &dir, &checkout);
+        for name in ["first", "second"] {
+            let other = dir.path().join(name);
+            fs::create_dir(&other).unwrap();
+            checkout.update(Some(&other));
+            assert!(connection.needs_check());
+            connection.check_checkout();
+            assert!(!connection.closed());
+        }
+        checkout.update(None);
         assert_eq!(connection.capabilities().models, ["example"]);
         assert!(
             connection
@@ -99,13 +111,35 @@ fn reuses_only_the_authenticated_process_and_streams_both_turns() {
     }
 }
 
+#[test]
+fn opening_the_installation_directory_retires_even_a_cloned_session() {
+    for (agent, script) in [(Agent::Codex, CODEX), (Agent::GrokBuild, GROK)] {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let checkout = Checkout::default();
+        let connection = connect(agent, script, &dir, &checkout);
+        let pending = connection.clone();
+        checkout.update(Some(dir.path()));
+        let cancel = AtomicBool::new(false);
+        assert!(
+            pending
+                .answer("example", "private", &cancel, |_| panic!("sent a turn"))
+                .is_err()
+        );
+        assert!(connection.closed());
+        checkout.update(None);
+        assert!(connection.refresh(&cancel).is_err());
+    }
+}
+
 fn fixture(agent: Agent, script: &str) -> Connection {
     let dir = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
         .expect("fixture");
-    let repo = dir.path().join("repo");
-    fs::create_dir(&repo).expect("checkout");
+    connect(agent, script, &dir, &Checkout::default())
+}
+
+fn connect(agent: Agent, script: &str, dir: &tempfile::TempDir, repo: &Checkout) -> Connection {
     let cli = dir.path().join("cli");
     fs::write(
         &cli,
@@ -115,17 +149,17 @@ fn fixture(agent: Agent, script: &str) -> Connection {
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).expect("permissions");
     let cancel = AtomicBool::new(false);
     let mut installation =
-        crate::installation::Installation::inspect(agent, cli, &repo).expect("inspect");
+        crate::installation::Installation::inspect(agent, cli, repo).expect("inspect");
     assert!(!installation.approved(), "fixture must require approval");
     installation.approve();
-    let status = crate::installation::probe(&installation, &repo, &cancel).expect("protocol");
+    let status = crate::installation::probe(&installation, repo, &cancel).expect("protocol");
     if agent == Agent::Codex {
         assert_eq!(
             status, "Codex App Server 0.191.0-beta.1 responded.",
             "expected fixture handshake"
         );
     }
-    let process = installation.launch(&repo, &cancel).expect("launch");
+    let process = installation.launch(repo, &cancel).expect("launch");
     Connection::start(process, &cancel, None, |_| Ok(())).expect("sign in")
 }
 

@@ -92,7 +92,7 @@ data. Choose **Ask each time** to review requests or **Off** to disable a lookup
 These settings apply to additional [lookups](docs/ask-ai.md#review-tools).
 Submitting still shares the question and its attachments.
 
-**CLI providers (experimental, Unix)**. Open a checkout and choose
+**CLI providers (experimental, Unix)**. You can set up a provider before opening a repository. Choose
 **Project → AI models… → Add model** and select **Codex CLI** or **Grok Build**. Choose **Find codex** or **Find grok**
 and confirm the path points to the official Codex or Grok Build CLI. Reviewable checks the protocol after approval. Choose **Sign in with browser**.
 Move models from **Available** to **Selected** using the arrow on each row.
@@ -113,7 +113,7 @@ choose **Custom path…** and **Check path**. Verify the resolved executable.
 Use **Approve once** for temporary access. **Approve and remember**
 saves the preferred CLI across restarts. For Codex, sign in once after
 choosing this option. Reviewable saves the login in your OS keyring, then
-checks the account and restores available models when you open a checkout.
+checks the account and restores available models at startup, even without a checkout.
 Grok and Codex without a working keyring stay signed in for this window.
 A changed executable requires fresh
 approval. Checkout-local CLIs are blocked. Check the protocol
