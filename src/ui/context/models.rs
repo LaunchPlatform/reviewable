@@ -545,7 +545,20 @@ impl Settings {
                 registry.cli[index].selected.push("example-large".into());
             }
             if matches!(settings.view, View::CliModels(_)) {
-                registry.cli[0].catalog = vec!["example-fast".into(), "example-large".into()];
+                registry.cli[0].catalog = [
+                    "example-fast",
+                    "example-large",
+                    "example-small",
+                    "example-pro",
+                    "example-code",
+                    "example-mini",
+                    "example-chat",
+                    "example-base",
+                    "example-max",
+                ]
+                .into_iter()
+                .map(String::from)
+                .collect();
                 registry.cli[0].selected.push("example-large".into());
             }
             settings.subscriptions.use_fixtures();

@@ -20,6 +20,10 @@ fn list(ui: &mut Ui, title: &str, count: usize, contents: impl FnOnce(&mut Ui)) 
                 ui.weak(count.to_string());
             });
             ui.separator();
+            // Keep row controls clear of the scrollbar's full hover target.
+            let spacing = ui.spacing_mut();
+            spacing.scroll.floating_allocated_width =
+                spacing.scroll.bar_width + spacing.item_spacing.x;
             egui::ScrollArea::vertical()
                 .id_salt(title)
                 .max_height(340.)
@@ -153,4 +157,54 @@ pub(super) fn show(
         });
     }
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn available_model_buttons_clear_the_scrollbar() {
+        let models: Vec<_> = (0..8).map(|i| format!("example-{i}")).collect();
+        for width in [400., 900.] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            kit::install_fonts(&ctx);
+            ctx.all_styles_mut(|style| style.animation_time = 0.);
+            let render = || {
+                ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.set_width(width);
+                    show(ui, Catalog::Live(&models), &[], &mut BTreeMap::new());
+                })
+            };
+            // The scroll area discovers overflow on the first frame.
+            render().drop_without_applying_deltas();
+            let output = render();
+            let nodes = &output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes;
+            let bar = nodes
+                .iter()
+                .find(|(_, node)| node.role() == egui::Role::ScrollBar)
+                .expect("available models should overflow")
+                .1
+                .bounds()
+                .unwrap();
+            let button = nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some("Select Example 0"))
+                .expect("first available model")
+                .1
+                .bounds()
+                .unwrap();
+            assert!(
+                button.x1 < bar.x0,
+                "at width {width}: {button:?} touches {bar:?}"
+            );
+            output.drop_without_applying_deltas();
+        }
+    }
 }
