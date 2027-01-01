@@ -274,12 +274,7 @@ fn span_column(span_count: usize, index: usize) -> super::wrap::WrapSpan {
 }
 
 fn span_pane(ctx: &SpanContext<'_>, span: &Span<'_>) -> Option<InspectionSource> {
-    let layout = if ctx.display_pane.is_split() {
-        crate::diff::DiffLayout::Split
-    } else {
-        crate::diff::DiffLayout::Unified
-    };
-    crate::ui::inspection::inspection_source_for_span(layout, ctx.display_pane.index(), span.kind)
+    crate::ui::inspection::inspection_source_for_span(ctx.display_pane, span.kind)
 }
 
 impl<'a> PaintEnv<'a> {

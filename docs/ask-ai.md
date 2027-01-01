@@ -175,7 +175,7 @@ Listing models is optional and never proves invocation permission.
 | --- | --- |
 | [Ollama](https://github.com/ollama/ollama/blob/main/docs/api/openai-compatibility.mdx), [LM Studio](https://lmstudio.ai/docs/developer/openai-compat), self-hosted vLLM | Start with loopback ports 11434 or 1234 and `/v1` for the first two. No key by default. Try GET `models` relative to the API root on request. Always accept manual IDs. A local server can forward to cloud models. Label it “loopback server”, never promise offline execution. |
 | Custom compatible server | User supplies API root including any path prefix, optional bearer key and exact model ID. Append `/chat/completions` once. Send only model and role/content messages initially. Gate optional parameters and streaming by capability. Non-compatible or proprietary authentication needs an adapter or a user-operated compatible gateway. |
-| [OpenAI](https://platform.openai.com/settings/organization/api-keys), [Gemini](https://aistudio.google.com/apikey), [Anthropic](https://platform.claude.com/settings/keys) | Open the provider's account/key page in the system browser, then paste a masked API key. Prefill fixed roots and example IDs from a maintained preset list. Start with OpenAI Chat Completions and [Gemini compatibility](https://ai.google.dev/gemini-api/docs/openai). Use [Messages](https://platform.claude.com/docs/en/api/messages/create) for Anthropic with `x-api-key`, API version, separate system field, required output limit and text blocks. Explain API billing and eligibility. Consumer subscriptions do not supply these API credentials. |
+| [OpenAI](https://platform.openai.com/settings/organization/api-keys), [Gemini](https://aistudio.google.com/apikey), [Anthropic](https://platform.claude.com/settings/keys) | Open the provider's account/key page in the system browser, then paste a masked API key. Prefill fixed roots and example IDs from a maintained preset list. Start with OpenAI Chat Completions and [Gemini compatibility](https://ai.google.dev/gemini-api/docs/openai). Use [Messages](https://platform.claude.com/docs/en/api/messages/create) for Anthropic with `x-api-key`, API version, separate system field, required output limit and text blocks. Explain API billing and eligibility. Access to a CLI provider does not supply these API credentials. |
 | [OpenRouter](https://github.com/OpenRouterTeam/docs/blob/main/guides/overview/auth/oauth.mdx) | Offer a [manual key](https://openrouter.ai/settings/keys) and then browser authorization below. Use `https://openrouter.ai/api/v1`. Disclose that this is a gateway with downstream providers. Never silently substitute it for a direct account. |
 | [Amazon Bedrock](https://github.com/awsdocs/aws-doc-sdk-examples/tree/main/rustv1/examples/bedrock-runtime) | Choose AWS profile and region, then enter a model ID or inference profile ID/ARN. Guide users through existing [IAM Identity Center setup](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html) and external `aws sso login --profile NAME`. On expiration, prompt to renew and retry. No AWS keys copied into Reviewable. |
 
@@ -208,7 +208,7 @@ models and quotas separately. No ListFoundationModels permission required.
 
 1. **Save connections separately from models.** Store versioned user settings
    outside every checkout with an ordered writer and atomic replacement like
-   [chat_store.rs](../src/ui/context/chat_store.rs). A connection has an opaque ID,
+   [chat_store.rs](../src/ui/ai/chat_store.rs). A connection has an opaque ID,
    revision, label, protocol, canonical API root or AWS profile/region, and auth
    mode. A model has its own ID, connection ID, display name, exact provider ID,
    capabilities, optional output cap and supported sampling overrides. Allow
@@ -219,7 +219,7 @@ models and quotas separately. No ListFoundationModels permission required.
    Define a **target** by connection ID and revision, model ID and revision,
    exact upstream model name and routing options. Increment revisions on
    security or inference changes, including credential replacement. Changing
-   models on one gateway can change the downstream vendor. Show any routing
+   models on one gateway can change the downstream provider. Show any routing
    constraints and disclose when a gateway can choose or change providers.
    A changed target cannot inherit queued sends or
    transcript selections. Cancel affected jobs on edit. Switching the picker
@@ -229,7 +229,7 @@ models and quotas separately. No ListFoundationModels permission required.
    history, diagnostics, crash reports or widget persistence. If keyring is
    unavailable, explicitly offer session-only credentials. Changing destination
    or auth creates a new binding and requires fresh authorization. Never
-   transfer a vendor key to a custom server. Reject URL credentials, query,
+   transfer a provider key to a custom server. Reject URL credentials, query,
    fragment and redirects. Allow HTTP only on literal loopback, bypass proxies
    there, require HTTPS with certificate checks elsewhere. No repository config,
    automatic endpoint discovery, arbitrary headers or ambient API keys.

@@ -191,7 +191,7 @@ mod tests {
     use super::ToolDockMode;
 
     #[test]
-    fn fullscreen_covers_the_file_column() {
+    fn expanded_tool_dock_covers_the_workspace() {
         let total = 1680.0;
         let full = super::workspace_widths(total, 280.0, 360.0, ToolDockMode::Expanded);
         assert!(full.sidebar < 1.0);

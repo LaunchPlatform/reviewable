@@ -37,7 +37,7 @@ impl State {
         // Search and history can select a diff before the viewer consumes the jump.
         let viewer = self.viewer.borrow();
         if let (Some(i), Some(pane), Some((line, span))) =
-            (self.file, viewer.initial_pane, viewer.initial_line)
+            (self.file, viewer.initial_source, viewer.initial_line)
         {
             return self.diff_at(i, pane, line, span);
         }
@@ -470,7 +470,7 @@ impl State {
                 },
                 Some(crate::ui::CodePane::split_index(side)),
             );
-            viewer.initial_pane = Some(if side.is_before() {
+            viewer.initial_source = Some(if side.is_before() {
                 InspectionSource::Before
             } else {
                 InspectionSource::After
@@ -555,7 +555,7 @@ fn before_definition_restores_its_line_in_the_reviewed_diff() {
     state.restore_file();
     assert_eq!(state.viewer.get_mut().initial_line, Some((2, None)));
     assert_eq!(
-        state.viewer.get_mut().initial_pane,
+        state.viewer.get_mut().initial_source,
         Some(InspectionSource::Before)
     );
 }
@@ -714,7 +714,7 @@ fn pr_reference_history_distinguishes_two_uses_on_the_same_line() {
         app.apply(cmd);
         app.poll_background(&ctx);
         let viewer = app.pulls.viewer.borrow();
-        assert_eq!(viewer.initial_pane, Some(InspectionSource::Before));
+        assert_eq!(viewer.initial_source, Some(InspectionSource::Before));
         assert_eq!(viewer.initial_line, Some((1, Some(span))));
     }
 }
@@ -795,7 +795,7 @@ fn patch_navigation_does_not_follow_a_restored_tab() {
 }
 
 #[test]
-fn pr_context_cross_file_jump_stays_in_diff() {
+fn pr_inspection_cross_file_jump_stays_in_diff() {
     use crate::ui::Cmd;
     let mut app = review_diff(State::sample());
     app.pulls

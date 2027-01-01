@@ -426,7 +426,7 @@ pub(in crate::ui) fn status(ui: &mut Ui, s: &State, n: u64) -> Option<Event> {
     event
 }
 
-pub(in crate::ui) fn context_header(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
+pub(in crate::ui) fn review_header(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
     let p = s.current()?;
     ui.horizontal_wrapped(|ui| {
         ui.strong(format!("PR #{}", p.number))
@@ -507,7 +507,7 @@ pub(in crate::ui) fn review_files(ui: &mut Ui, s: &State) -> Option<SidebarEvent
     None
 }
 
-pub(in crate::ui) fn column(ui: &mut Ui, s: &State, ratio: f32) -> Option<SidebarEvent> {
+pub(in crate::ui) fn pr_sidebar(ui: &mut Ui, s: &State, ratio: f32) -> Option<SidebarEvent> {
     if s.unavailable() {
         if let Some(error) = &s.error
             && !s.loading_list()
@@ -2243,12 +2243,12 @@ fn tab_page(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
 
 #[cfg(test)]
 mod tests {
-    use super::{State, column, page};
+    use super::{State, page, pr_sidebar};
     #[test]
     fn review_git_shows_branch_comparison_commits_and_exit() {
         let s = State::sample();
         let rows = labels(560., |ui| {
-            super::context_header(ui, &s);
+            super::review_header(ui, &s);
             super::review_git(ui, &s, 0.5);
         });
         for text in [
@@ -2310,7 +2310,7 @@ mod tests {
     #[test]
     fn pr_startup_shows_access_check() {
         let rows = labels(320., |ui| {
-            column(ui, &State::default(), 0.5);
+            pr_sidebar(ui, &State::default(), 0.5);
         });
         assert!(rows.iter().any(|s| s.contains("Checking GitHub access")));
         assert_eq!(rows, ["Checking GitHub access…"]);
@@ -2572,7 +2572,7 @@ mod tests {
         ));
         let paint = |s: &State| {
             shapes(|ui| {
-                column(ui, s, 0.5);
+                pr_sidebar(ui, s, 0.5);
             })
         };
         let loading = |row: &egui::epaint::ClippedShape| {
@@ -2599,7 +2599,7 @@ mod tests {
         assert!((cancel.x - 172.5).abs() < 3. && (cancel.y - 625.).abs() < 12.);
         let bars = |time| {
             shapes_at(time, |ui| {
-                column(ui, &state, 0.5);
+                pr_sidebar(ui, &state, 0.5);
             })
             .into_iter()
             .filter_map(|row| match row.shape {
@@ -4461,7 +4461,7 @@ mod tests {
         state.expanded.insert(248);
         let glyph = crate::ui::kit::phosphor_icon("git-commit").unwrap().0;
         let texts = labels(285., |ui| {
-            column(ui, &state, 0.5);
+            pr_sidebar(ui, &state, 0.5);
         });
         assert!(
             texts
@@ -4477,7 +4477,7 @@ mod tests {
             state.step(crate::ui::nav::NavKey::J);
             for width in [180., 285.] {
                 let texts = labels(width, |ui| {
-                    column(ui, &state, 0.5);
+                    pr_sidebar(ui, &state, 0.5);
                 });
                 assert!(texts.contains(&format!("{n} / 4")), "{texts:?}");
             }
@@ -4498,7 +4498,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                column(ui, &state, 0.5);
+                pr_sidebar(ui, &state, 0.5);
             },
         );
         out.textures_delta.clear();
@@ -4554,7 +4554,7 @@ mod tests {
             }
             assert_eq!(cached, state.has_pulls());
             let texts = labels(285., |ui| {
-                column(ui, &state, 0.5);
+                pr_sidebar(ui, &state, 0.5);
             });
             assert!(texts.iter().any(|s| s == "Network error"), "{texts:?}");
             assert!(!texts.iter().any(|s| s.contains("connecting GitHub")));
@@ -4580,7 +4580,7 @@ mod tests {
             std::time::Instant::now().checked_sub(crate::ui::app::PROGRESS_SHOW_DELAY);
         state.sync_github(&connection, &ctx, root);
         let texts = labels(285., |ui| {
-            column(ui, &state, 0.5);
+            pr_sidebar(ui, &state, 0.5);
         });
         assert!(texts.iter().any(|s| s == "Checking access…"), "{texts:?}");
         assert!(!texts.iter().any(|s| s == "Network error"));
@@ -4592,13 +4592,13 @@ mod tests {
         let out = State::signed_out();
         for width in [180., 285.] {
             let texts = labels(width, |ui| {
-                column(ui, &state, 0.5);
+                pr_sidebar(ui, &state, 0.5);
             });
             assert!(texts.contains(&"0 / 4".to_owned()));
             assert!(texts.iter().any(|s| s.contains("Next hunk")));
             assert!(texts.iter().any(|s| s.contains("Prev hunk")));
             let texts = labels(width, |ui| {
-                column(ui, &out, 0.5);
+                pr_sidebar(ui, &out, 0.5);
             });
             assert!(texts.iter().any(|s| s.contains("Switch to Git view")));
             assert!(texts.iter().any(|s| s == "Connect GitHub"));

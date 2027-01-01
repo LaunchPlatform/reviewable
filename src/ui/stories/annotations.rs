@@ -1276,7 +1276,7 @@ mod tests {
     }
 
     #[test]
-    fn added_links_highlight_the_review_side_in_the_current_view() {
+    fn added_links_highlight_the_after_side_in_the_current_view() {
         for format in [Format::Diff(&[AFTER_LINE]), Format::Upstream] {
             let byline = if matches!(format, Format::Upstream) {
                 "@octocat"

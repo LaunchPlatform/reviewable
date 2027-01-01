@@ -278,7 +278,7 @@ impl PatchState {
     }
 
     pub(in crate::ui) fn has_project_inspection(&self) -> bool {
-        self.panes.current_refs.is_some() || self.panes.current_path.is_some()
+        self.panes.primary_refs.is_some() || self.panes.primary_path.is_some()
     }
 
     // The After path belongs to the comparison. Keep the exact
@@ -286,8 +286,8 @@ impl PatchState {
     fn take_path_inspections(&mut self) -> (panel::InspectionPanes, Option<EdgeCursor>) {
         let mut panes = panel::InspectionPanes::default();
         let mut edge = None;
-        if let Some(path) = self.panes.current_path.take() {
-            panes.current_path = Some(path);
+        if let Some(path) = self.panes.primary_path.take() {
+            panes.primary_path = Some(path);
             panes.refresh = self.panes.refresh.take();
             panes.refreshing_path = self.panes.refreshing_path.take();
             edge = self.interactions.edges[0].take();
@@ -319,9 +319,9 @@ impl PatchState {
                 }
             }
         {
-            panes.current_refs = self.panes.current_refs.take();
+            panes.primary_refs = self.panes.primary_refs.take();
         }
-        (panes.current_path.is_some() || panes.current_refs.is_some()).then_some((panes, edge))
+        (panes.primary_path.is_some() || panes.primary_refs.is_some()).then_some((panes, edge))
     }
 
     pub(in crate::ui) fn restore_jump_inspections(
@@ -357,10 +357,10 @@ impl PatchState {
                 ..
             } if current != path
                 && match tab {
-                    ToolTab::CallPaths => self.panes.current_path.is_some(),
+                    ToolTab::CallPaths => self.panes.primary_path.is_some(),
                     ToolTab::References => self
                         .panes
-                        .current_refs
+                        .primary_refs
                         .as_ref()
                         .is_some_and(|list| &list.address == address),
                     ToolTab::Chat(_) => false,

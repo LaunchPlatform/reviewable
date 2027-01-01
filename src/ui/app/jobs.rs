@@ -1277,7 +1277,7 @@ impl crate::ui::ReviewApp {
 
     fn refresh_current_analysis(&mut self) {
         if let Some(session) = &mut self.session {
-            crate::ui::inspection::refresh_current(&mut session.inspections, &session.index);
+            crate::ui::inspection::refresh_primary(&mut session.inspections, &session.index);
         }
         self.edge_cursor = None;
         if self
@@ -1401,7 +1401,7 @@ impl crate::ui::ReviewApp {
             let file = crate::ui::call_path::open_path(session);
             let target = session
                 .inspections
-                .current_path
+                .primary_path
                 .as_ref()
                 .map_or("", |view| view.path.target.as_str());
             client.focus.update(&file, target);
@@ -2351,7 +2351,7 @@ mod tests {
         let cursor = app.cursor_pinned("ping", "main.swift", 1, None);
         assert!(cursor.best.is_some());
         let panes = &mut app.session.as_mut().unwrap().inspections;
-        panes.current = Some(cursor);
+        panes.primary = Some(cursor);
         panes.before = Some(crate::ui::fixtures::cursor_named("old"));
         app.edge_cursor = Some(crate::ui::EdgeCursor {
             from: "caller".to_owned(),
@@ -2372,7 +2372,7 @@ mod tests {
             "revocation discards queued and applied links"
         );
         let panes = &app.session.as_ref().unwrap().inspections;
-        assert!(panes.current.is_none());
+        assert!(panes.primary.is_none());
         assert!(panes.before.is_some());
         assert!(app.edge_cursor.is_none());
         assert!(app.before_edge.is_some());

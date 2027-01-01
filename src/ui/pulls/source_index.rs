@@ -632,7 +632,7 @@ pub(super) mod tests {
             .viewer
             .get_mut()
             .inspection_mut()
-            .current_path
+            .primary_path
             .as_ref()
             .unwrap();
         assert_eq!(view.path.chains[0][0].name, "main");
@@ -1008,7 +1008,7 @@ pub(super) mod tests {
             app.apply(Cmd::PullRequest(event.clone()));
             assert_eq!(app.tabs.active().id != tab, new_tab, "{event:?}");
             let panes = app.pulls.viewer.get_mut().inspection_mut();
-            assert_eq!(panes.current_path.is_some(), !new_tab, "{event:?}");
+            assert_eq!(panes.primary_path.is_some(), !new_tab, "{event:?}");
         }
     }
 
@@ -1034,10 +1034,10 @@ pub(super) mod tests {
             state.detach();
             state.restore(3, 248, view, &ctx, std::path::Path::new("."));
             let panes = state.viewer.get_mut().inspection_mut();
-            let path = &panes.current_path.as_ref().expect("lost call path").path;
+            let path = &panes.primary_path.as_ref().expect("lost call path").path;
             assert_eq!(path.chains[0][0].name, "main");
             assert_eq!(path.chains[0].last().unwrap().name, "remote_only");
-            assert!(panes.current_refs.is_none());
+            assert!(panes.primary_refs.is_none());
         }
         state.detach();
         state.restore(4, 248, &dest, &ctx, std::path::Path::new("."));
@@ -1046,7 +1046,7 @@ pub(super) mod tests {
                 .viewer
                 .get_mut()
                 .inspection_mut()
-                .current_path
+                .primary_path
                 .is_none()
         );
     }

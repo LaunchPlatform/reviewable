@@ -1,8 +1,8 @@
 # Reviewable glossary
 
-Proposed vocabulary for issues, agent prompts, design discussions and code review.
+Shared vocabulary for issues, agent prompts, design discussions and code review.
 Use the terms in bold to describe the part of the app you want to change.
-See the [rename report](docs/terminology-review.md) for code changes and the [storage audit](docs/stored-terminology.md) for settings, exports and external formats.
+See the [implementation map](docs/terminology-review.md) for code locations and [stored formats](docs/stored-terminology.md) for settings, exports and external formats.
 
 [Window and tools](#window-and-tools) · [Sources and diffs](#sources-and-diffs) · [Navigation and search](#navigation-and-search) · [AI and models](#ai-panel-and-model-settings) · [Annotations and reviews](#annotations-and-github-reviews)
 
@@ -11,11 +11,11 @@ See the [rename report](docs/terminology-review.md) for code changes and the [st
 | If you mean… | Say… |
 | --- | --- |
 | “The right column is too wide” | “Narrow the **tool dock**” or “narrow the **After diff pane**.” |
-| “Move AI above Context” | “Stack the **AI panel** above the **Inspection panel** in the **tool dock**.” |
+| “Move AI above the symbol results” | “Stack the **AI panel** above the **Inspection panel** in the **tool dock**.” |
 | “Add a button to the right toolbar” | “Add a button to the **tool rail**.” For a control on one panel, name its **panel title bar**. |
 | “Change the context” | Specify **symbol inspection**, **diff context lines** or **model input**. |
-| “Add an AI subscription” | “Add a **CLI provider**” for a new integration, or “enable a **model** from the existing CLI provider.” |
-| “Save my comment” | Specify **keep the inline draft**, **add to pending review** or **publish now**. Only the first stays on this machine. |
+| “Use Codex CLI” | “Add a **CLI provider**” for a new integration, or “enable a **model** from the existing CLI provider.” |
+| “Save my comment” | Specify **keep the inline draft**, **add to pending GitHub review** or **publish now**. Only the first stays on this machine. |
 | “Go back in history” | Specify **tab history**, **commit history** or **chat history**. |
 
 ## Window and tools
@@ -38,8 +38,8 @@ adjusts their heights. You can also swap the two panels.
 
 ### Inspection panel
 
-Choose **Inspect** on the tool rail to open **Inspection** (currently “Context”).
-Its tooltip should say “Inspect symbol references and call paths”.
+Choose **Inspect** on the tool rail to open **Inspection**.
+Its tooltip says “Inspect symbol references and call paths”.
 An **inspection** is the result of looking up a symbol on one source side.
 The **inspection tabs** are **Call paths** and **References**. They retain separate results
 and share the **Show tests** filter. Opening another inspection on one side preserves the other side.
@@ -51,7 +51,7 @@ and share the **Show tests** filter. Opening another inspection on one side pres
 
 The **inspection divider** adjusts the heights of the Before and After panes.
 The **tool divider** above or below Inspection adjusts the space shared with AI.
-Use **Before** and **After** as pane labels. In the current app, Original means Before, and Review, Reviewed or Current can mean After in a comparison.
+Use **Before** and **After** as pane labels.
 A standalone file uses the current file's inspection without a second revision.
 
 - A **symbol** is a particular declaration or binding. A **definition** is its declaring location. A **reference** is a use resolved to it. Matching text alone can identify several candidates.
@@ -98,7 +98,7 @@ comes from **Before**, even when you open it in the Unified popup.
 ## Navigation and search
 
 - A **visit** records a destination in a document tab's **tab history**. Back and Forward restore visits. **Commit history** lists Git commits. **Chat history** reopens conversations and their drafts.
-- An **internal page** has an app route such as the current `reviewable://settings/ai-models` for **AI models**. A **source address** identifies a commit or working-tree file and optionally a line, range or symbol. A **view snapshot** holds additional restoration state such as the diff layout.
+- An **internal page** has an app route such as `reviewable://settings/ai-models` for **AI models**. A **source address** identifies a commit or working-tree file and optionally a line, range or symbol. A **view snapshot** holds additional restoration state such as the diff layout.
 - The **PR workspace** is the destination for a pull request. Its **PR tabs** are Overview, Commits and Review. A **PR diff** is a separate file destination within that workspace.
 - **Find** searches loaded text in the focused pane. **Project search** scans the active file tree. The **command panel** opens files, diffs or commands. **Zen search** filters the active navigation list, such as branches, PRs or hunks.
 - **Zen mode** enables keyboard navigation and the **navigation map**. A **level** sets what you move through, such as hunks or lines. At hunk level, **Split left** and **Split right** select focus within Split. At line level, **Lines** and **Free-form** control cursor movement and selection. **Fullscreen** changes the window display independently of panel expansion.
@@ -110,12 +110,15 @@ comes from **Before**, even when you open it in the Unified popup.
 | **Chat / chat tab** | A local conversation and its visible tab in AI. The **active chat** receives inline questions. Selecting References can leave the same chat active. |
 | **Chat turn** | One question with its status, answer and associated activity. A **request** is an attempt to get a response. A CLI can start a fresh provider session while Reviewable retains the conversation. |
 | **Quote / model input** | A quote attaches selected text and a source label to a draft. **Add to chat** stages it. **Explain** sends it. Model input may also include surrounding code and earlier turns within the model's **context window** (token budget). |
-| **Model provider** | Integration that makes models available. A **direct API provider** uses a configured endpoint or Bedrock. A **CLI provider** uses an approved executable such as Codex CLI or Grok Build. **Subscription** describes account billing eligibility for these CLIs. |
+| **Model provider** | An integration that makes AI models available (`ModelProvider`). An **API provider** uses a configured endpoint or Bedrock. A **CLI provider** uses an approved executable such as Codex CLI or Grok Build. |
+| **Provider kind** | How Reviewable connects. `ProviderKind` is either `Api` or `Cli`. |
+| **Provider option** | An entry in the **Add model** chooser, either `ProviderOption::Api` or `ProviderOption::Cli`. |
+| **Provider preset** | Predefined configuration values for a known provider (`ProviderPreset`). |
 | **Model / model selection** | A model has a provider-specific ID and can have a display name. A saved selection identifies an API configuration or a CLI provider and model pair. **AI models** is the settings page for both kinds. |
 | **CLI connection / model catalog** | A connection gives the window access to the signed-in provider. Its catalog lists available models. Selected models are saved preferences. A selected model must be available on the live connection to be usable. |
 | **Default / last selected model** | A pinned API default takes precedence for new chats. Otherwise the picker follows the last choice. An existing draft can carry its own choice. |
 | **AI tool / tool permission** | An extra lookup such as reading review files or fetching a public URL. Permissions apply per API configuration or CLI provider. Turning lookups off still allows the question and attachments to be sent. |
-| **AI request console** | The current “Agent console” shows request diagnostics. Its export includes API and CLI chat requests and raw API requests captured in this window. It does not read saved chats. |
+| **AI request console** | Shows request diagnostics. Its export includes API and CLI chat requests and raw API requests captured in this window. It does not read saved chats. |
 | **Shell command** | `revw` launches Reviewable. Its installation is separate from CLI provider setup. |
 
 ## Annotations and GitHub reviews
@@ -129,8 +132,8 @@ comes from **Before**, even when you open it in the Unified popup.
 | **Review comment / thread / reply** | A GitHub review comment starts a discussion on lines or a file. Replies belong to the root thread. **Resolved** describes discussion state. **Outdated** describes the location relative to newer code. |
 | **GitHub patch hunk / file comment** | A new line thread must fit within one patch hunk on the selected side, which can include several navigation hunks. With the default settings, a selection outside that range can become a file comment that Reviewable displays inline. |
 | **PR discussion** | General comments on the pull request, separate from line and file review threads. |
-| **Pending GitHub review** | **Add to review** sends a private comment or reply to GitHub. It has left the local editor. **Submit review** publishes the pending review with a verdict such as Approve. |
-| **Immediate comment** | **Comment now** or **Reply now** publishes directly when allowed. A pending review must be submitted first. A **draft PR** describes the PR's readiness, independent of these comment states. |
+| **Pending GitHub review** | **Add to review** sends a private comment or reply to GitHub. It has left the local editor. **Submit review** publishes the pending GitHub review with a verdict such as Approve. |
+| **Immediate comment** | **Comment now** or **Reply now** publishes directly when allowed. A pending GitHub review must be submitted first. A **draft PR** describes the PR's readiness, independent of these comment states. |
 
 The **PR access prompt** holds a request locally while you decide whether to review once, trust the author for this repository or go back.
 Approving access lets the request proceed. It does not give the PR an Approve verdict.

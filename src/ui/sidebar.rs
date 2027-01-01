@@ -131,7 +131,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
         return SidebarReport { event, search };
     }
     if props.review && tab != SidebarTab::Pulls {
-        event = super::pulls::context_header(ui, pulls).or(event);
+        event = super::pulls::review_header(ui, pulls).or(event);
         if tab != SidebarTab::Git {
             event = super::pulls::review_files(ui, pulls).or(event);
         }
@@ -153,7 +153,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
             if props.repo.is_none() {
                 ui.label("Open a repository to view pull requests.");
             } else if let Some(action) =
-                super::pulls::column(ui, props.pulls, props.sidebar_upper_height_share)
+                super::pulls::pr_sidebar(ui, props.pulls, props.sidebar_upper_height_share)
             {
                 event = Some(action);
             }

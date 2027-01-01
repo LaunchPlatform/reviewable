@@ -888,7 +888,7 @@ fn open_ease_starts_fast_and_stops_at_the_end() {
 }
 
 #[test]
-fn review_column_stays_right_of_the_unified_gutter_while_split_opens() {
+fn after_text_stays_right_of_the_unified_gutter_while_split_opens() {
     let extra = 28.0;
     let unified = super::deletions::review_gutter_inset(extra, None);
     assert!(

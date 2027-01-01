@@ -87,7 +87,7 @@ pub(in crate::ui) enum ReviewAccess {
 pub(in crate::ui) struct PatchState {
     pub(in crate::ui) initial_comment: Option<String>,
     pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
-    pub(in crate::ui) initial_pane: Option<InspectionSource>,
+    pub(in crate::ui) initial_source: Option<InspectionSource>,
     chrome: DocumentChrome,
     pub(in crate::ui) project: Option<Arc<SymbolIndex>>,
     pub(in crate::ui) interactive: std::sync::Weak<crate::analysis::hover::Client>,
@@ -142,9 +142,9 @@ impl PatchState {
 
     pub(in crate::ui) fn discard_semantic_inspection(&mut self) {
         self.panes.refresh = None;
-        self.panes.current_path = None;
-        self.panes.current_refs = None;
-        self.panes.current = None;
+        self.panes.primary_path = None;
+        self.panes.primary_refs = None;
+        self.panes.primary = None;
     }
 
     pub(in crate::ui) fn restore_syntax(&mut self) {
@@ -494,7 +494,7 @@ impl PatchState {
             // The jump already reset the old document. There are no rows to
             // reveal, but the PR index can still navigate to other files.
             self.initial_line = None;
-            self.initial_pane = None;
+            self.initial_source = None;
         } else {
             self.clear_document();
         }
@@ -533,7 +533,7 @@ impl PatchState {
         self.code
             .sync_input_view(center, mode, &mut self.deletion, &mut self.popup);
         self.sync_document(ui.ctx(), *id, source, parsed);
-        self.apply_context();
+        self.apply_index_and_initial_jump();
         self.sync_navigation();
         self.navigation_scroll(parsed, cache)
             .or_else(|| self.jump_scroll(ui, center, parsed, cache))
@@ -656,7 +656,7 @@ impl PatchState {
             .filter(|&i| Some(i) != index)
     }
 
-    fn apply_context(&mut self) {
+    fn apply_index_and_initial_jump(&mut self) {
         if let Some(project) = &self.project {
             self.file_index
                 .get_or_insert_with(|| Arc::clone(&self.indexes.after));
@@ -668,7 +668,10 @@ impl PatchState {
             && line > 0
         {
             self.jump = Some(Jump {
-                pane: self.initial_pane.take().unwrap_or(InspectionSource::After),
+                pane: self
+                    .initial_source
+                    .take()
+                    .unwrap_or(InspectionSource::After),
                 line,
                 span,
             });
@@ -705,7 +708,7 @@ impl PatchState {
     // Full-context unified rows map directly to head lines, even in split mode.
     pub(in crate::ui) fn initial_hunk(&self, center: &SourceDocument) -> Option<usize> {
         let (line, _) = self.initial_line?;
-        if self.initial_pane != Some(InspectionSource::After) {
+        if self.initial_source != Some(InspectionSource::After) {
             return None;
         }
         let SourceDocument::Diff { cache, .. } = center else {
@@ -1464,18 +1467,18 @@ impl PatchState {
 }
 
 #[test]
-fn pr_context_inspects_both_sides_of_a_renamed_file() {
+fn pr_inspection_distinguishes_both_sides_of_a_renamed_file() {
     let ctx = egui::Context::default();
     let parsed = crate::diff::parse_unified("@@ -1 +1 @@\n-fn earlier() {}\n+fn later() {}");
     let (colors, indexes) = review_document(
-        "current.rs".into(),
-        "original.rs".into(),
+        "after.rs".into(),
+        "before.rs".into(),
         "abc",
         "def",
         &parsed,
         &AtomicBool::new(false),
     );
-    let center = SourceDocument::diff("current.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let center = SourceDocument::diff("after.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
     let mut viewer = PatchState {
         split: true,
         document: Some(center.id()),
@@ -1498,7 +1501,7 @@ fn pr_context_inspects_both_sides_of_a_renamed_file() {
                     ui,
                     &center,
                     Some(0),
-                    Some(&renamed("original.rs", "current.rs")),
+                    Some(&renamed("before.rs", "after.rs")),
                     ("abc", "def"),
                     &|_| None,
                 );
@@ -1520,7 +1523,7 @@ fn pr_context_inspects_both_sides_of_a_renamed_file() {
         if side == 0 {
             assert!(viewer.panes.before.is_none());
         } else {
-            assert!(viewer.panes.current.is_none());
+            assert!(viewer.panes.primary.is_none());
         }
         for pressed in [true, false] {
             frame(
@@ -1539,19 +1542,19 @@ fn pr_context_inspects_both_sides_of_a_renamed_file() {
     frame(&mut viewer, vec![]);
     assert!(viewer.split, "a deleted line requires the before pane");
     let before = viewer.panes.before.as_ref().unwrap().best.as_ref().unwrap();
-    let current = viewer
+    let after = viewer
         .panes
-        .current
+        .primary
         .as_ref()
         .unwrap()
         .best
         .as_ref()
         .unwrap();
-    assert_eq!((&*before.name, &*before.path), ("earlier", "original.rs"));
-    assert_eq!((&*current.name, &*current.path), ("later", "current.rs"));
+    assert_eq!((&*before.name, &*before.path), ("earlier", "before.rs"));
+    assert_eq!((&*after.name, &*after.path), ("later", "after.rs"));
     viewer.code.menu_pick = Some(crate::ui::MenuPick::Open {
         name: "earlier".into(),
-        file: "original.rs".into(),
+        file: "before.rs".into(),
         line: Some(1),
         column: Some(4),
         new_tab: true,
@@ -1563,7 +1566,7 @@ fn pr_context_inspects_both_sides_of_a_renamed_file() {
         panic!("expected new definition tab")
     };
     assert_eq!(pane, InspectionSource::Before);
-    assert_eq!((file.path.as_str(), file.line), ("original.rs", 1));
+    assert_eq!((file.path.as_str(), file.line), ("before.rs", 1));
     assert!(viewer.jump.is_none());
 }
 
@@ -2004,9 +2007,9 @@ fn pr_hover_offers_call_paths_references_and_definition() {
     for label in ["Call path to here", "References"] {
         click(&mut viewer, labels[label], egui::PointerButton::Primary);
         if label == "References" {
-            assert!(viewer.panes.current_refs.is_some());
+            assert!(viewer.panes.primary_refs.is_some());
         } else {
-            assert!(viewer.panes.current_path.is_some());
+            assert!(viewer.panes.primary_path.is_some());
         }
     }
     frame(&mut viewer, away());
@@ -2500,7 +2503,7 @@ fn a_cached_document_does_not_keep_the_previous_project_index() {
     let mut patch = PatchState::default();
     let file = Arc::clone(&patch.indexes.after);
     patch.project = Some(Arc::new(SymbolIndex::default()));
-    patch.apply_context();
+    patch.apply_index_and_initial_jump();
     assert!(!Arc::ptr_eq(&patch.indexes.after, &file));
     patch.park_review();
     assert!(Arc::ptr_eq(&patch.indexes.after, &file));

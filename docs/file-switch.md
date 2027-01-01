@@ -43,7 +43,7 @@ cargo test --release --locked --lib --no-run
 REVIEWABLE_BENCH_REUSE=1 /usr/bin/time -v TEST_BINARY rust_revision_memory --ignored
 ```
 
-The latency test times the second parse (including the edit and tree clone), compares spans against an independent parse outside the timed section and reports five-sample medians. The rename row measures the incremental primitive. Actual identical review sides skip the second paint job. The memory test retains two trees in a fresh process. It does not measure the rest of the GUI.
+The latency test times the second parse (including the edit and tree clone), compares spans against an independent parse outside the timed section and reports five-sample medians. The rename row measures the incremental primitive. Actual identical source sides skip the second paint job. The memory test retains two trees in a fresh process. It does not measure the rest of the GUI.
 
 ## Adaptive preparation
 
