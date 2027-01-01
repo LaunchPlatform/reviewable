@@ -908,6 +908,8 @@ fn hover_explanation_preserves_the_original_occurrence_and_definition_on_retry()
         );
         let chat = s.book.sessions.create();
         s.book.sessions.chats[chat].input = question(s.book.models.items[0].id);
+        let other = s.book.models.connect("Codex", "other");
+        s.book.models.remember(other);
     });
     let hover = crate::ui::Hover {
         since: None,
@@ -945,6 +947,12 @@ fn hover_explanation_preserves_the_original_occurrence_and_definition_on_retry()
         assert!(s.open);
         let chat = &s.book.sessions.chats[0];
         assert_eq!(chat.input.text, "why?");
+        assert_eq!(chat.messages[0].model, s.book.models.items[0].id);
+        assert_eq!(s.book.notes[0].input.model, chat.input.model);
+        assert_eq!(
+            s.book.models.last_selected,
+            s.book.models.selection(s.book.models.connected[0].id)
+        );
         let id = chat.messages[0].id;
         s.cancel(id);
         s.retry(&ctx, id);

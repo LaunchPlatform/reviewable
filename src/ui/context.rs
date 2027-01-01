@@ -850,17 +850,19 @@ pub(super) fn explain(
             start: line,
             end: line,
         });
+        let model = s.book.model();
         let key = s.book.note(Location { document, lines });
         s.entry = Some((key, motion::Entry::Submitted));
         if let Some(note) = s.book.notes.last_mut() {
             note.editing = false;
+            note.input.model.clone_from(&model);
         }
         s.send_with_excerpt(
             ctx,
             Some(key),
             ComposerDraft {
                 quotes: vec![],
-                model: s.book.model(),
+                model,
                 text: format!("Explain the {} `{}` here.", target.kind, hover.name),
             },
             Some(crate::shell::Excerpt {
