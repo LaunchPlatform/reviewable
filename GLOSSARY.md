@@ -1,0 +1,127 @@
+# Reviewable glossary
+
+Proposed vocabulary for issues, agent prompts, design discussions and code review.
+Use the terms in bold to describe the part of the app you want to change.
+See the [rename report](docs/terminology-review.md) for proposed code changes and compatibility risks.
+
+[Window and tools](#window-and-tools) · [Sources and diffs](#sources-and-diffs) · [Navigation and search](#navigation-and-search) · [AI and models](#ai-panel-and-model-settings) · [Annotations and reviews](#annotations-and-github-reviews)
+
+## Quick translation
+
+| If you mean… | Say… |
+| --- | --- |
+| “The right column is too wide” | “Narrow the **tool dock**” or “narrow the **reviewed diff pane**.” |
+| “Move AI above Context” | “Stack the **AI panel** above the **Context panel** in the **tool dock**.” |
+| “Add a button to the right toolbar” | “Add a button to the **tool rail**.” For a control on one panel, name its **panel title bar**. |
+| “Change the context” | Specify **symbol inspection**, **diff context lines** or **model input**. |
+| “Add an AI subscription” | “Add a **CLI provider**” for a new integration, or “enable a **model** from the existing CLI provider.” |
+| “Save my comment” | Specify **keep the inline draft**, **add to pending review** or **publish now**. Only the first stays on this machine. |
+| “Go back in history” | Specify **tab history**, **commit history** or **chat history**. |
+
+## Window and tools
+
+A normal source view with a split diff and both tools open might look like this.
+The order of the two tools can change.
+
+```text
+Navigation sidebar     Document area                       Tool dock
+                       Document tabs                       Panels          Tool rail
+Git                    Document toolbar                    ┌─────────────┐
+  Commits              ┌──────────────┬──────────────┐     │ Context     │  Context
+  Changed files        │ Original     │ Reviewed     │     │ Call paths  │  AI
+                       │ diff pane    │ diff pane    │     ├─────────────┤
+                       │              │              │     │ AI          │
+                       └──────────────┴──────────────┘     │ Active chat │
+                                                           └─────────────┘
+```
+
+| Term | Meaning |
+| --- | --- |
+| **Navigation sidebar** | Left region. Its **sidebar tabs** are PRs, Git, Files and Search. The **Git divider** separates commits from changed files. |
+| **Document area** | Main destination for files, diffs and pages. A **document tab** in the top strip owns a navigation history. The **document toolbar** includes Back and Forward beside the path on source views. |
+| **Tool dock** | Right region including the rail and any docked panels. Drag the **dock boundary** to change its width. Collapsing the dock leaves the rail available. |
+| **Tool rail** | Vertical strip of Context and AI buttons. A button can focus a detached tool window. |
+| **Tool panel** | Either **Context** for local symbol inspection or **AI** for conversations. A **tool stack** shows both panels. Its **tool divider** changes their relative heights. |
+| **Expand / restore** | Give one panel the main area or return to the previous layout. **Detach / dock** moves a panel into its own native window or back. Closing that window docks the tool again. |
+| **Code viewport** | Visible portion of the source. The **gutter** holds line numbers. The **minimap** shows an overview with a viewport indicator. The **symbol hover toolbar** offers actions for a name. The **hunk toolbar** acts on a change. |
+
+### Context panel
+
+An **inspection** is the result of looking up a symbol on one source side.
+The **inspection tabs** are **Call paths** and **References**. They retain separate results
+and share the **Show tests** filter. Opening another inspection on one side preserves the other side.
+
+| When both results exist | Original inspection pane | Reviewed inspection pane |
+| --- | --- | --- |
+| Stacked inside Context | Lower | Upper |
+| Side by side in expanded Context | Left | Right |
+
+The **inspection divider** adjusts the stacked inspection heights inside Context.
+The **tool divider** above or below Context adjusts the space shared with AI.
+A standalone file uses the current file's inspection without a second revision.
+
+- A **symbol** is a particular declaration or binding. A **definition** is its declaring location. A **reference** is a use resolved to it. Matching text alone can identify several candidates.
+- **Call path to here** traces callers toward a target symbol. A **call edge** connects caller and callee. A **call site** is a particular occurrence. The graph distinguishes a direct call from passing a function as a value. A **route** is one path through the map.
+- The **symbol index** belongs to a source tree. A **language service** can enrich syntax results on an eligible trusted checkout. Local inspection does not send a model request. **Explain with AI** does.
+
+## Sources and diffs
+
+| Term | Meaning |
+| --- | --- |
+| **Repository / working tree** | A Git repository stores objects and refs. Its working tree contains files on disk. Selecting a **review branch** changes the comparison while the **checked-out branch** stays put. |
+| **Comparison** | Two resolved source trees. The **base branch** and **head branch** are inputs. In a three-dot comparison the **merge base** is the common ancestor used as the original endpoint. |
+| **Original side / reviewed side** | The source before and after the change. Original can mean a merge base, explicit starting revision, parent or empty tree. Reviewed means the selected endpoint, even when it differs from the PR head or local HEAD. |
+| **PR snapshot** | Locally available Git data pinned to a PR revision. Files, Search and the command panel can use the PR head, selected commit or range head. Choose **Working tree** for local files. |
+| **File view / diff view** | One source file versus a comparison of versions. A **changed file** belongs to the comparison. A file reached via a definition jump can have an unchanged diff. |
+| **Unified / Split** | Diff layouts. Unified shows the reviewed file with deletion markers that open a deleted-lines popup. Split aligns the original diff pane on the left with the reviewed diff pane on the right. The **diff divider** changes their widths. |
+| **Source side / display pane** | A side tells you which version owns the text. A pane tells you where the app draws it. A deleted line in Unified belongs to the original side even without a left pane. |
+| **Hunk / hunk header** | A navigation hunk groups adjacent edits. A Git patch section starts with an `@@` header and can contain multiple edit groups separated by unchanged **context lines**. |
+| **Source line / display row** | A source line is numbered from 1 on a particular side and path. A display row is indexed from 0 in a layout. An alignment gap can occupy a row without a source line. |
+| **Text column** | A position within a source line. Specify the unit in code. Zen tracks grapheme clusters, inline excerpts use half-open Unicode scalar offsets, and symbol addresses use byte offsets. |
+
+For a rename from `old.rs` to `new.rs`, say “open original line 12 in
+`old.rs`” even if the document tab displays `new.rs`. Include the comparison
+when the same file appears in several tabs.
+
+## Navigation and search
+
+- A **visit** records a destination in a document tab's **tab history**. Back and Forward restore visits. **Commit history** lists Git commits. **Chat history** reopens conversations and their drafts.
+- An **internal page** has an app route such as `reviewable://settings/ai` for **AI models**. A **source address** identifies a commit or working-tree file and optionally a line, range or symbol. A **view snapshot** holds additional restoration state such as the diff layout.
+- The **PR workspace** is the destination for a pull request. Its **PR tabs** are Overview, Commits and Review. A **PR diff** is a separate file destination within that workspace.
+- **Find** searches loaded text in the focused pane. **Project search** scans the active file tree. The **command panel** opens files, diffs or commands. **Zen search** filters the active navigation list, such as branches, PRs or hunks.
+- **Zen mode** enables keyboard navigation and the **navigation map**. A **level** sets what you move through, such as hunks or lines. At hunk level, **Split left** and **Split right** select focus within Split. At line level, **Lines** and **Free-form** control cursor movement and selection. **Fullscreen** changes the window display independently of panel expansion.
+
+## AI panel and model settings
+
+| Term | Meaning |
+| --- | --- |
+| **Chat / chat tab** | A local conversation and its visible tab in AI. The **active chat** receives inline questions. Selecting References can leave the same chat active. |
+| **Chat turn** | One question with its status, answer and associated activity. A **request** is an attempt to get a response. A CLI can start a fresh provider session while Reviewable retains the conversation. |
+| **Quote / model input** | A quote attaches selected text and a source label to a draft. **Add to chat** stages it. **Explain** sends it. Model input may also include surrounding code and earlier turns within the model's **context window** (token budget). |
+| **Model provider** | Integration that makes models available. A **direct API provider** uses a configured endpoint or Bedrock. A **CLI provider** uses an approved executable such as Codex CLI or Grok Build. **Subscription** describes account billing eligibility for these CLIs. |
+| **Model / model selection** | A model has a provider-specific ID and can have a display name. A saved selection identifies an API configuration or a CLI provider and model pair. **AI models** is the settings page for both kinds. |
+| **CLI connection / model catalog** | A connection gives the window access to the signed-in provider. Its catalog lists available models. Selected models are saved preferences. A selected model must be available on the live connection to be usable. |
+| **Default / last selected model** | A pinned API default takes precedence for new chats. Otherwise the picker follows the last choice. An existing draft can carry its own choice. |
+| **AI tool / tool permission** | An extra lookup such as reading review files or fetching a public URL. Permissions apply per API configuration or CLI provider. Turning lookups off still allows the question and attachments to be sent. |
+| **Shell command** | `revw` launches Reviewable. Its installation is separate from CLI provider setup. |
+
+## Annotations and GitHub reviews
+
+**Annotation** is the shared inline presentation. Name the destination before describing a write.
+
+| Term | Ownership and effect |
+| --- | --- |
+| **Inline composer / inline draft** | The editor and its unsent text. **Ask AI** and **Review comment** can share the same draft. The active mode determines where submission goes. |
+| **AI annotation / local note** | An AI annotation links a conversation to source. A local note records the anchor, draft and any saved revisions. A proposed note is a suggestion tied to quoted text. Dismissing an annotation can leave it in local history. |
+| **Review comment / thread / reply** | A GitHub review comment starts a discussion on lines or a file. Replies belong to the root thread. **Resolved** describes discussion state. **Outdated** describes the location relative to newer code. |
+| **PR discussion** | General comments on the pull request, separate from line and file review threads. |
+| **Pending review** | **Add to review** sends a private comment or reply to GitHub. It has left the local editor. **Submit review** publishes the pending review with a verdict such as Approve. |
+| **Immediate comment** | **Comment now** or **Reply now** publishes directly when allowed. A pending review must be submitted first. A **draft PR** describes the PR's readiness, independent of these comment states. |
+
+**Project trust** governs local language analysis. **PR author trust** governs reuse of review
+objects and caches for that author and repository. **Review once** uses temporary Git storage.
+Neither decision signs in to a model provider or grants AI tool permissions.
+
+For behavior and setup, see [the user guide](README.md), [GitHub](docs/github.md),
+[Ask AI](docs/ask-ai.md), [CLI providers](docs/subscription-agents.md) and
+[language services](docs/language-services.md).
