@@ -370,7 +370,7 @@ fn image_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<S
     }
 }
 
-pub(super) fn pull_width(
+pub(super) fn pr_width(
     ui: &mut egui::Ui,
     settings: &UserSettings,
     events: &mut Vec<SettingsEvent>,
@@ -397,7 +397,7 @@ pub(super) fn pull_width(
             let mut width = settings.custom_pr_width;
             ui.spacing_mut().slider_width = (ui.available_width() - 110.).clamp(64., 280.);
             if ui
-                .add(egui::Slider::new(&mut width, crate::settings::PULL_WIDTH_RANGE).suffix(" pt"))
+                .add(egui::Slider::new(&mut width, crate::settings::PR_WIDTH_RANGE).suffix(" pt"))
                 .labelled_by(label.id)
                 .changed()
             {
@@ -415,7 +415,7 @@ fn pull_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<Se
         "Pull requests",
         "Page layout and defaults for reviews and merges.",
     );
-    pull_width(ui, settings, events);
+    pr_width(ui, settings, events);
     ui.add_space(8.0);
     let mut attribution = settings.github_review_attribution == GithubReviewAttribution::Include;
     if ui

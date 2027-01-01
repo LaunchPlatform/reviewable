@@ -144,9 +144,9 @@ pub(crate) enum PrPageWidth {
     Full,
 }
 
-pub(crate) const PULL_WIDTH_RANGE: std::ops::RangeInclusive<u16> = 720..=2560;
+pub(crate) const PR_WIDTH_RANGE: std::ops::RangeInclusive<u16> = 720..=2560;
 
-fn default_pull_width() -> u16 {
+fn default_pr_width() -> u16 {
     1280
 }
 
@@ -177,7 +177,7 @@ pub(crate) struct UserSettings {
     pub(crate) delete_branch_after_merge: bool,
     #[serde(default)]
     pub(crate) pr_page_width: PrPageWidth,
-    #[serde(default = "default_pull_width")]
+    #[serde(default = "default_pr_width")]
     pub(crate) custom_pr_width: u16,
     #[serde(default = "default_file_comments")]
     pub(crate) allow_outside_diff_file_comments: bool,
@@ -289,7 +289,7 @@ impl Default for UserSettings {
             markdown_resources: github_resources(),
             trusted_pr_authors: Vec::new(),
             pr_page_width: PrPageWidth::default(),
-            custom_pr_width: default_pull_width(),
+            custom_pr_width: default_pr_width(),
             allow_outside_diff_file_comments: default_file_comments(),
             github_review_attribution: GithubReviewAttribution::default(),
             delete_branch_after_merge: false,
@@ -319,7 +319,7 @@ impl UserSettings {
         }
         self.custom_pr_width = self
             .custom_pr_width
-            .clamp(*PULL_WIDTH_RANGE.start(), *PULL_WIDTH_RANGE.end());
+            .clamp(*PR_WIDTH_RANGE.start(), *PR_WIDTH_RANGE.end());
         self.symbol_hover_delay_ms = self.symbol_hover_delay_ms.min(MAX_SYMBOL_HOVER_DELAY_MS);
         self.deleted_lines_popup_height = self
             .deleted_lines_popup_height
@@ -904,7 +904,7 @@ mod tests {
     }
 
     #[test]
-    fn obsolete_profile_does_not_grant_access_or_block_startup() {
+    fn malformed_old_settings_do_not_block_startup() {
         let dir = temp_dir("obsolete");
         let old = dir.join("settings.json");
         std::fs::write(&old, "incompatible").unwrap();
@@ -914,6 +914,28 @@ mod tests {
         assert_eq!(started.settings, UserSettings::default());
         write_settings(&path, &started.settings).unwrap();
         assert_eq!(std::fs::read_to_string(old).unwrap(), "incompatible");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn old_profile_grants_are_neither_imported_nor_overwritten() {
+        let dir = temp_dir("old-grants");
+        let old = dir.join("settings.json");
+        let profile = r#"{
+            "trusted_pr_authors": [{
+                "platform":"github", "repository":"org/repo", "repository_id":"124",
+                "handle":"alice", "account_id":"42"
+            }],
+            "image_repos": [{"name":"org/repo", "id":"124"}]
+        }"#;
+        std::fs::write(&old, profile).unwrap();
+        let path = dir.join(super::settings_path().unwrap().file_name().unwrap());
+        let startup = startup_from(Some(&path));
+        assert!(startup.warning.is_none());
+        assert!(startup.settings.trusted_pr_authors.is_empty());
+        assert!(startup.settings.image_repos.is_empty());
+        write_settings(&path, &startup.settings).unwrap();
+        assert_eq!(std::fs::read_to_string(old).unwrap(), profile);
         let _ = std::fs::remove_dir_all(dir);
     }
 

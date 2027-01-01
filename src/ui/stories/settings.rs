@@ -123,7 +123,7 @@ struct WidthFixture(UserSettings);
 impl StoryState for WidthFixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let mut events = Vec::new();
-        crate::ui::settings::pull_width(ui, &self.0, &mut events);
+        crate::ui::settings::pr_width(ui, &self.0, &mut events);
         for event in events {
             apply(&mut self.0, &event);
         }
