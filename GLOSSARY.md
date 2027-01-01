@@ -20,20 +20,11 @@ See the [rename report](docs/terminology-review.md) for code changes and the [st
 
 ## Window and tools
 
-A normal source view with a split diff and both tools open might look like this.
-The order of the two tools can change.
+![The navigation sidebar lists commits and files. The document area shows Before and After diff panes. The tool dock stacks Inspection above AI beside the tool rail.](docs/window-layout.svg)
 
-```text
-Navigation sidebar     Document area                       Tool dock
-                       Document tabs                       Panels          Tool rail
-Git                    Document toolbar                    ┌─────────────┐
-  Commits              ┌──────────────┬──────────────┐     │ Inspection  │  Inspect
-  Changed files        │ Before       │ After        │     │ Call paths  │  AI
-                       │ diff pane    │ diff pane    │     ├─────────────┤
-                       │              │              │     │ AI          │
-                       └──────────────┴──────────────┘     │ Active chat │
-                                                           └─────────────┘
-```
+Drag the **diff divider** to resize Before and After. Drag the **dock boundary**
+to resize the entire tool dock. The **tool divider** between Inspection and AI
+adjusts their heights. You can also swap the two panels.
 
 | Term | Meaning |
 | --- | --- |
