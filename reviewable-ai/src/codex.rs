@@ -69,7 +69,7 @@ struct Client<W> {
     used: Option<u8>,
     observed: Option<String>,
     rejection: Option<i64>,
-    efforts: std::collections::HashMap<String, Vec<String>>,
+    efforts: crate::connection::Efforts,
     effort: Option<String>,
 }
 
@@ -154,7 +154,7 @@ impl Codex {
         self.0.rejection.take()
     }
 
-    pub(crate) fn efforts(&self) -> &std::collections::HashMap<String, Vec<String>> {
+    pub(crate) fn efforts(&self) -> &crate::connection::Efforts {
         &self.0.efforts
     }
 
@@ -755,7 +755,14 @@ impl<W: Wire> Client<W> {
                             }
                         }
                         if !levels.is_empty() {
-                            self.efforts.insert(model.clone(), levels);
+                            let default = m["defaultReasoningEffort"]
+                                .as_str()
+                                .and_then(|level| levels.iter().find(|v| *v == level))
+                                .cloned();
+                            self.efforts.insert(
+                                model.clone(),
+                                crate::connection::ReasoningEfforts { levels, default },
+                            );
                         }
                         models.push(model);
                     }
@@ -800,7 +807,7 @@ impl<W: Wire> Session for &mut Client<W> {
             && !self
                 .efforts
                 .get(request.model())
-                .is_some_and(|levels| levels.contains(level))
+                .is_some_and(|options| options.levels.contains(level))
         {
             return Err("Reasoning effort no longer available. Reconnect in AI models.");
         }

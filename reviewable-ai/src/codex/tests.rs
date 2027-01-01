@@ -658,3 +658,20 @@ fn effort_must_still_be_offered_by_the_selected_model() {
         }
     }
 }
+
+#[test]
+fn unavailable_effort_default_never_becomes_a_request_override() {
+    for advertised in [Value::Null, json!("xhigh"), json!("unknown")] {
+        let mut f = transcript();
+        let model = &mut f.replies[4]["result"]["data"][0];
+        model["supportedReasoningEfforts"] = json!([
+            {"reasoningEffort":"low"}, {"reasoningEffort":"unknown"}, {"reasoningEffort":"low"}
+        ]);
+        model["defaultReasoningEffort"] = advertised;
+        let mut client = Client::new(&mut f);
+        client.current(&AtomicBool::new(false)).unwrap();
+        let options = &client.efforts["selected"];
+        assert_eq!(options.levels, ["low"]);
+        assert!(options.default.is_none());
+    }
+}

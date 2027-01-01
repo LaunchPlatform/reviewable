@@ -347,7 +347,7 @@ fn refresh_recovers_newly_advertised_models_and_rejects_an_account_switch() {
     let script = CODEX.replace(
         "  reply model/list",
         r#"  if [ "$n" = 1 ]; then
-    reply model/list '{"data":[{"model":"gpt-6.3-astra","hidden":false,"supportedReasoningEfforts":[{"reasoningEffort":"high"}]}]}'
+    reply model/list '{"data":[{"model":"gpt-6.3-astra","hidden":false,"defaultReasoningEffort":"high","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}]}'
     continue
   fi
   reply model/list"#,
@@ -356,7 +356,15 @@ fn refresh_recovers_newly_advertised_models_and_rejects_an_account_switch() {
     assert_eq!(connection.capabilities().models, ["example"]);
     let fresh = connection.refresh(&cancel).unwrap();
     assert_eq!(fresh.capabilities().models, ["gpt-6.3-astra"]);
-    assert_eq!(fresh.efforts("gpt-6.3-astra"), ["high"]);
+    assert_eq!(fresh.efforts("gpt-6.3-astra"), ["low", "high"]);
+    assert_eq!(
+        fresh
+            .reasoning_efforts("gpt-6.3-astra")
+            .unwrap()
+            .default
+            .as_deref(),
+        Some("high")
+    );
 
     let other = script
         .replace(

@@ -109,9 +109,13 @@ fn inline_examples() -> Vec<Story> {
                 let mut models = Registry::default();
                 let selected = models.connect("Codex CLI", "gpt-6.3-astra");
                 models.connect("Codex CLI", "example-fast");
-                models
-                    .efforts
-                    .insert(selected, vec!["low".into(), "medium".into(), "high".into()]);
+                models.efforts.insert(
+                    selected,
+                    reviewable_ai::connection::ReasoningEfforts {
+                        levels: vec!["low".into(), "medium".into(), "high".into()],
+                        default: Some("medium".into()),
+                    },
+                );
                 Box::new(Question {
                     models,
                     selected,

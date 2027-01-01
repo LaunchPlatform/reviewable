@@ -93,24 +93,24 @@ pub(in crate::ui) fn model_actions(
 }
 
 pub(super) fn effort(ctx: &Context, id: usize, models: &super::models::Registry) -> Option<String> {
-    let levels = models.efforts.get(&id)?;
+    let options = models.efforts.get(&id)?;
     ctx.data(|d| d.get_temp(egui::Id::unique(("ai-effort", id))))
-        .filter(|level| levels.contains(level))
+        .filter(|level| options.levels.contains(level))
+        .or_else(|| options.default.clone())
 }
 
 fn effort_picker(ui: &mut Ui, model: usize, models: &super::models::Registry) {
-    let Some(levels) = models.efforts.get(&model) else {
+    let Some(options) = models.efforts.get(&model) else {
         return;
     };
     let mut selected = effort(ui.ctx(), model, models);
     let previous = selected.clone();
     egui::ComboBox::from_id_salt("effort")
-        .selected_text(selected.as_deref().unwrap_or("Effort"))
+        .selected_text(selected.as_deref().unwrap_or("Auto"))
         .width(86.)
         .show_ui(ui, |ui| {
             ui.weak("Reasoning effort");
-            ui.selectable_value(&mut selected, None, "Model default");
-            for level in levels {
+            for level in &options.levels {
                 ui.selectable_value(&mut selected, Some(level.clone()), level);
             }
         })
@@ -119,7 +119,7 @@ fn effort_picker(ui: &mut Ui, model: usize, models: &super::models::Registry) {
     if previous != selected {
         let id = egui::Id::unique(("ai-effort", model));
         ui.ctx().data_mut(|d| {
-            if let Some(level) = selected {
+            if let Some(level) = selected.filter(|level| Some(level) != options.default.as_ref()) {
                 d.insert_temp(id, level);
             } else {
                 d.remove::<String>(id);
