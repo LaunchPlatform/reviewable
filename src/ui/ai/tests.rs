@@ -3391,3 +3391,48 @@ fn saved_locations_keep_the_source_when_the_display_changes() {
         }
     }
 }
+
+#[test]
+fn retry_keeps_the_answer_that_preceded_the_failed_reply() {
+    for queued in [false, true] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let ctx = egui::Context::default();
+        super::with(&ctx, |s| {
+            s.chat_and_notes.models.insert(
+                super::models::ApiModelConfig {
+                    display_name: "Local".into(),
+                    provider_model_id: "fixture".into(),
+                    api_root: format!("http://{}/v1", listener.local_addr().unwrap()),
+                    ..Default::default()
+                },
+                None,
+            );
+            let model = s.chat_and_notes.models.api_models[0].id;
+            let first = s.chat_and_notes.submit(Some(7), question(model));
+            let failed = s.chat_and_notes.submit(Some(7), question(model));
+            let later = s.chat_and_notes.submit(Some(7), question(model));
+            let answer = s.chat_and_notes.turn(first).unwrap();
+            answer.status = RequestStatus::Complete;
+            answer.answer = "Homebrew".into();
+            s.chat_and_notes.turn(failed).unwrap().status = RequestStatus::Failed;
+            if !queued {
+                s.chat_and_notes.turn(later).unwrap().status = RequestStatus::Complete;
+            }
+            s.chat_and_notes.turn(later).unwrap().answer = "Later topic".into();
+            s.retry(&ctx, failed);
+            if queued {
+                assert!(s.live.queued(0));
+                s.chat_and_notes.turn(later).unwrap().status = RequestStatus::Complete;
+                s.advance_queue(&ctx);
+            }
+        });
+        let request = receive_request(&ctx, &listener);
+        let messages = &request["messages"];
+        assert_eq!(
+            messages[2]["content"],
+            "[Reply target of the final user message]\nHomebrew"
+        );
+        assert_eq!(messages[4]["content"], "Later topic");
+    }
+}

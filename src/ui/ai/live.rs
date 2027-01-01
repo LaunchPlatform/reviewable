@@ -749,12 +749,8 @@ impl State {
         self.chat_and_notes
             .tool_tabs
             .select(super::ToolTab::Chat(chat));
-        self.send_at(ctx, note_key, input, excerpt, intent, resume);
-        let conversation = &mut self.chat_and_notes.tool_tabs.chats[chat];
-        if let Some(attempt) = conversation.turns.last_mut() {
-            attempt.retry_of = Some(id);
-        }
-        conversation.input.model = selected;
+        self.send_at(ctx, note_key, input, excerpt, intent, Some((id, resume)));
+        self.chat_and_notes.tool_tabs.chats[chat].input.model = selected;
     }
     fn fail_live(&mut self, id: u64, reason: &str) {
         self.console.finish(id, RequestStatus::Failed, reason);

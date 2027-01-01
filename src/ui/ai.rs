@@ -202,7 +202,7 @@ struct ChatTurn {
     conversational: bool,
     #[serde(skip)]
     edit: Option<String>,
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     retry_of: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     quotes: Vec<quotes::Quote>,
@@ -489,11 +489,14 @@ impl State {
         input: ComposerDraft,
         excerpt: Option<crate::shell::Excerpt>,
         intent: Intent,
-        resume: Option<live::Cursor>,
+        retry: Option<(u64, Option<live::Cursor>)>,
     ) {
         let id = self.chat_and_notes.submit(note_key, input);
         if let Some(turn) = self.chat_and_notes.turn(id) {
-            turn.resume = resume;
+            if let Some((original, resume)) = retry {
+                turn.retry_of = Some(original);
+                turn.resume = resume;
+            }
             turn.excerpt = excerpt;
             match intent {
                 Intent::Question => {}

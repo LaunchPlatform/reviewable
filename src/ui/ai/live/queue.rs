@@ -106,9 +106,15 @@ impl State {
         let mut reply_note_key = current.note_key.filter(|_| {
             current.resume.is_none() && current.revision.is_none() && current.hover.is_none()
         });
+        // Retain intervening context, but only mark answers preceding the
+        // original question, even when retrying an earlier retry.
+        let mut retry_of = current.retry_of;
         let mut room = super::MAX;
         let mut history = Vec::new();
         for m in turns[..index].iter().rev() {
+            if retry_of == Some(m.id) {
+                retry_of = m.retry_of;
+            }
             if m.status != RequestStatus::Complete
                 || !m.conversational
                 || m.repo != current.repo
@@ -117,12 +123,13 @@ impl State {
                 continue;
             }
             let user = m.prompt.as_deref().unwrap_or(&m.question);
-            let prefix = if reply_note_key.is_some() && m.note_key == reply_note_key {
-                reply_note_key = None;
-                "[Reply target of the final user message]\n"
-            } else {
-                ""
-            };
+            let prefix =
+                if retry_of.is_none() && reply_note_key.is_some() && m.note_key == reply_note_key {
+                    reply_note_key = None;
+                    "[Reply target of the final user message]\n"
+                } else {
+                    ""
+                };
             let Some(left) = room.checked_sub(user.len() + prefix.len() + m.answer.len()) else {
                 break;
             };
