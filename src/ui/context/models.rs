@@ -191,23 +191,59 @@ enum View {
     Reconnect(usize),
 }
 
-fn row(
-    ui: &mut Ui,
-    provider: &'static str,
-    name: &str,
-    detail: &str,
-    extra: impl FnOnce(&mut Ui),
-) -> (bool, bool) {
+pub(in crate::ui) enum Removal<'a> {
+    Model(usize, &'a str),
+    Provider(&'a str),
+}
+
+impl Removal<'_> {
+    pub(in crate::ui) fn confirm(self, ui: &mut Ui) -> bool {
+        let text = kit::action_label(ui, "trash", "Remove", egui::Color32::PLACEHOLDER);
+        let button = ui.add(kit::button(text)).accessible_name("Remove");
+        let id = match self {
+            Self::Model(id, _) => ui.make_persistent_id(("remove-model", id)),
+            Self::Provider(name) => ui.make_persistent_id(("remove-provider", name)),
+        };
+        let mut confirmed = false;
+        egui::Popup::menu(&button).id(id).show(|ui| {
+            ui.set_max_width(300.);
+            let label = match self {
+                Self::Model(_, name) => {
+                    ui.label(format!("Remove “{name}” from all projects?"));
+                    "Remove model"
+                }
+                Self::Provider(name) => {
+                    ui.label(format!("Remove {name} and its models from all projects?"));
+                    ui.weak("This clears the provider settings and signs you out in Reviewable.");
+                    "Remove provider"
+                }
+            };
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(kit::button("Cancel")).clicked() {
+                    ui.close();
+                }
+                let text = kit::action_label(ui, "trash", label, ui.visuals().error_fg_color);
+                if ui.add(kit::button(text)).accessible_name(label).clicked() {
+                    confirmed = true;
+                    ui.close();
+                }
+            });
+        });
+        confirmed
+    }
+}
+
+fn row(ui: &mut Ui, model: &Target, detail: &str, extra: impl FnOnce(&mut Ui)) -> (bool, bool) {
     ui.add_space(6.);
     ui.separator();
     ui.horizontal_wrapped(|ui| {
-        vendors::mark(ui, provider);
-        ui.strong(name);
+        vendors::mark(ui, vendors::provider(model));
+        ui.strong(&model.name);
         ui.weak(detail);
     });
     ui.horizontal_wrapped(|ui| {
         let edit = action(ui, "pencil-simple", "Edit");
-        let remove = action(ui, "trash", "Remove");
+        let remove = Removal::Model(model.id, &model.name).confirm(ui);
         extra(ui);
         (edit, remove)
     })
@@ -753,7 +789,7 @@ impl Settings {
                 if self.subscriptions.restoring(index) {
                     return;
                 }
-                if action(ui, "trash", "Remove") {
+                if Removal::Provider(provider).confirm(ui) {
                     self.subscriptions.remove_provider(ui.ctx(), r, index);
                     self.notice.clear();
                     dirty = true;
@@ -767,7 +803,7 @@ impl Settings {
             } else {
                 format!("{} · {}", m.model, m.root)
             };
-            let (edit, remove) = row(ui, vendors::provider(&m), &m.name, &detail, |ui| {
+            let (edit, remove) = row(ui, &m, &detail, |ui| {
                 if m.available() {
                     dirty |= ui.radio_value(&mut r.default, m.id, "Default").changed();
                 } else {
@@ -934,7 +970,8 @@ impl Settings {
                     } else if offline && action(ui, "plugs-connected", "Connect") {
                         self.view = View::Reconnect(index);
                         return;
-                    } else if !self.subscriptions.restoring(index) && action(ui, "trash", "Remove")
+                    } else if !self.subscriptions.restoring(index)
+                        && Removal::Provider(super::subscriptions::CLI[index]).confirm(ui)
                     {
                         self.subscriptions.remove_provider(ui.ctx(), r, index);
                     } else {
@@ -1164,6 +1201,45 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_model_requires_confirmation_before_clearing_the_default() {
+        let (mut registry, id) = Registry::example();
+        registry.default = id;
+        {
+            let mut click = settings_clicks(&mut registry);
+            click("Remove", &["Local"], &[]);
+            click("Cancel", &["Remove “Local” from all projects?"], &[]);
+        }
+        assert_eq!(registry.default, id);
+        assert_eq!(registry.items[0].id, id);
+        {
+            let mut click = settings_clicks(&mut registry);
+            click("Remove", &["Local"], &[]);
+            click("Remove model", &[], &[]);
+        }
+        assert!(registry.items.is_empty());
+        assert_eq!(registry.default, 0);
+    }
+
+    #[test]
+    fn removing_a_cli_provider_requires_confirmation_in_list_and_editor() {
+        for edit in [false, true] {
+            let mut registry = Registry::default();
+            registry.cli[1].selected.push("grok-fast".into());
+            {
+                let mut click = settings_clicks(&mut registry);
+                if edit {
+                    click("Edit", &["Grok Build"], &[]);
+                }
+                click("Remove", &[], &[]);
+                click("Cancel", &["Remove provider"], &[]);
+                click("Remove", if edit { &["Update"] } else { &["Edit"] }, &[]);
+                click("Remove provider", &[], &[]);
+            }
+            assert_eq!(registry.cli[1].selected, Vec::<String>::new());
+        }
+    }
+
+    #[test]
     fn model_setup_only_shows_the_selected_provider() {
         let mut registry = Registry::example().0;
         {
@@ -1201,6 +1277,7 @@ mod tests {
                 &["Choose a provider"],
             );
             click("Remove", &["Local"], &["Display name"]);
+            click("Remove model", &[], &[]);
         }
         assert!(registry.items.is_empty());
     }
