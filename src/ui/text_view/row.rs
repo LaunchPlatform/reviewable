@@ -157,15 +157,15 @@ fn paint_nav_line_pulse(
     ctx: &SpanContext<'_>,
     pane_line: Option<u32>,
     pulse: Option<(Option<u8>, u32, f32)>,
-) {
+) -> bool {
     let Some((pulse_side, pulse_line, intensity)) = pulse else {
-        return;
+        return false;
     };
     if intensity <= 0.005
         || pane_line != Some(pulse_line)
         || (ctx.split && pulse_side.is_some_and(|target| target != ctx.side))
     {
-        return;
+        return false;
     }
     let level = intensity.clamp(0.0, 1.0);
     let wash = super::super::kit::clamped_u8(level * 130.0);
@@ -184,6 +184,7 @@ fn paint_nav_line_pulse(
         ),
         egui::StrokeKind::Inside,
     );
+    true
 }
 
 /// Outline around the current line. A solid fill would hide the green or red diff color.
@@ -342,6 +343,8 @@ fn paint_span_visuals(
     if let (Some(edits), Some(kind), Some(no)) = (env.edits, span.kind, span.no) {
         paint_edits(&code, galley, ctx.text_pos, edits, kind, no, shade);
     }
+    // Avoid stacking two blue washes over an active destination.
+    let flashed = paint_nav_line_pulse(painter, ctx, span.no, env.nav_line_pulse);
     if let Some(cursor) = env.zen_cursor {
         if let Some(line) = span.no
             && (!ctx.split || env.nav_split_focus.unwrap_or(1) == ctx.side)
@@ -363,16 +366,11 @@ fn paint_span_visuals(
                 ui.make_persistent_id(("zen-cursor", env.tab_id, ctx.side)),
             );
         }
-    } else if env.nav_hunk.is_none()
+    } else if !flashed
+        && env.nav_hunk.is_none()
         && let LineHighlight::Active { pulse } = span_line_highlight(ctx, span, env)
     {
         paint_active_line_border(painter, ctx.span_rect, pulse);
-    }
-    // PR jumps keep the hunk selected while flashing the destination line.
-    if env.zen_cursor.is_none()
-        && (env.nav_hunk.is_none() || env.chrome == super::CenterChrome::Patch)
-    {
-        paint_nav_line_pulse(painter, ctx, span.no, env.nav_line_pulse);
     }
     if !env.zen_cursor.is_some_and(|c| {
         matches!(c.mode, crate::ui::nav::LineMode::Free { .. }) && c.anchor.is_some()

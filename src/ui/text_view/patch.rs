@@ -648,13 +648,7 @@ impl PatchState {
             if (hit.jump || hit.new_tab)
                 && let Some(symbol) = &info.best
             {
-                self.definition(
-                    path,
-                    pane,
-                    &symbol.path,
-                    symbol.start_line,
-                    hit.new_tab.into(),
-                );
+                self.definition(path, pane, symbol, hit.new_tab.into());
                 ui.ctx().request_repaint();
             }
             if hit.jump || hit.new_tab || ui.input(|i| i.pointer.primary_clicked()) {
@@ -1501,7 +1495,7 @@ fn reviewed_file_flashes_the_definition_when_it_first_comes_into_view() {
         output.textures_delta.clear();
         let row = viewer.code.geoms.iter().find(|g| g.line_no == Some(76))?;
         Some(output.shapes.iter().find_map(|shape| match &shape.shape {
-            egui::Shape::Rect(r) if r.rect == row.rect && r.stroke.width == 2.0 => {
+            egui::Shape::Rect(r) if r.rect == row.rect && r.stroke.width > 0.0 => {
                 Some(r.stroke.color)
             }
             _ => None,
@@ -1510,21 +1504,22 @@ fn reviewed_file_flashes_the_definition_when_it_first_comes_into_view() {
     assert_eq!(frame(0.), None);
     // The scroll area's next pass advances the offset. A slow frame must
     // not spend the highlight before the destination can be painted.
-    frame(1.1);
-    let peak = frame(1.12).expect("definition in viewport");
+    assert_eq!(frame(0.3), None);
+    let peak = frame(2.0).expect("definition in viewport");
     assert_eq!(peak, Some(egui::Color32::from_rgb(132, 208, 255)));
-    let fading = frame(1.8).unwrap().expect("still fading");
+    let fading = frame(2.7).unwrap().expect("still fading");
     assert!(fading.a() < 255);
-    assert_eq!(frame(3.), Some(None));
+    assert_eq!(frame(4.), Some(None));
 }
 
 #[test]
 fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
-    for (pane, line, split) in [
-        (ContextPane::Current, 2, false),
-        (ContextPane::Before, 1, false),
-        (ContextPane::Current, 2, true),
-        (ContextPane::Before, 1, true),
+    for (pane, line, split, zen) in [
+        (ContextPane::Current, 2, false, false),
+        (ContextPane::Before, 1, false, false),
+        (ContextPane::Current, 2, true, false),
+        (ContextPane::Before, 1, true, false),
+        (ContextPane::Current, 2, true, true),
     ] {
         let ctx = egui::Context::default();
         let parsed = crate::diff::parse_unified(
@@ -1537,6 +1532,10 @@ fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
             jump: Some(Jump::definition(pane, line)),
             ..Default::default()
         };
+        if zen {
+            viewer.zen = crate::ui::NavMode::Zen;
+            viewer.nav.sync_to_scope_line(3);
+        }
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
             viewer.show(ui, &center, Some(0), None, ("abc", "def"), &|_| None);
         });
@@ -1564,7 +1563,7 @@ fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
                 if r.stroke.color == border && r.rect.width() > 200.0)
         });
         output.drop_without_applying_deltas();
-        assert!(hunk_visible, "{pane:?}, split={split}");
+        assert_eq!(hunk_visible, !zen, "{pane:?}, split={split}");
         assert_eq!(flashed, [definition.rect], "{pane:?}, split={split}");
     }
 }

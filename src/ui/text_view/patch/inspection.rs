@@ -51,10 +51,14 @@ impl PatchState {
         &mut self,
         current: &str,
         pane: ContextPane,
-        path: &str,
-        line: u32,
+        symbol: &crate::symbols::Symbol,
         target: crate::ui::tabs::TabTarget,
     ) {
+        let (index, _) = self.reviewed.source(pane, current);
+        let line = index
+            .definition_mark(&symbol.address)
+            .map_or(symbol.start_line, |mark| mark.line);
+        let path = symbol.path.as_str();
         if matches!(target, crate::ui::tabs::TabTarget::NewTab) {
             self.definition_tab = Some((
                 pane,
@@ -209,13 +213,7 @@ impl PatchState {
             } => {
                 let info = CursorInfo::resolve(index, name, file, *line, *column, *role);
                 if let Some(symbol) = &info.best {
-                    self.definition(
-                        path,
-                        pane,
-                        &symbol.path,
-                        symbol.start_line,
-                        (*new_tab).into(),
-                    );
+                    self.definition(path, pane, symbol, (*new_tab).into());
                 }
                 panel::place_context_click(&mut self.panes, pane, info);
                 return true;
@@ -361,4 +359,36 @@ impl PatchState {
         state.expanded = false;
         true
     }
+}
+
+#[test]
+fn pr_definition_flashes_the_identifier_in_a_multiline_declaration() {
+    let path = "src/settings.rs";
+    let parsed = crate::diff::parse_unified(
+        "@@ -0,0 +1,3 @@\n+pub struct\n+    MarkdownViews;\n+fn open(views: MarkdownViews) {}",
+    );
+    let (_, reviewed) = super::review_document(
+        path.into(),
+        path.into(),
+        "base",
+        "head",
+        &parsed,
+        &std::sync::atomic::AtomicBool::new(false),
+    );
+    let mut viewer = PatchState {
+        reviewed,
+        ..Default::default()
+    };
+    let cmd = Cmd::Goto {
+        name: "MarkdownViews".into(),
+        file: path.into(),
+        line: Some(3),
+        column: Some(15),
+        from_diff: true,
+        new_tab: false,
+        role: crate::symbols::NameRole::Value,
+        context_pane: Some(ContextPane::Current),
+    };
+    viewer.symbol_action(&cmd, path);
+    assert_eq!(viewer.jump.expect("resolved type").line, 2);
 }
