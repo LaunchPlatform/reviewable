@@ -157,6 +157,15 @@ impl ModelRegistry {
         (registry, id)
     }
 
+    pub(super) fn fresh(last_allocated_api_id: usize) -> std::io::Result<Self> {
+        let mut registry = Self {
+            last_allocated_api_id,
+            ..Self::default()
+        };
+        registry.validate()?;
+        Ok(registry)
+    }
+
     pub(super) fn validate(&mut self) -> std::io::Result<()> {
         let mut seen = std::collections::HashSet::new();
         // Live CLI registrations count down from usize::MAX. Never restore one
@@ -615,8 +624,7 @@ pub(super) fn action(ui: &mut Ui, icon: &str, label: &str) -> bool {
     ui.add(kit::button(text)).accessible_name(label).clicked()
 }
 
-// Apply this only to new configurations. Legacy entries without an access
-// policy keep the provider's approval prompt.
+// Initial permissions for a new API model or CLI provider.
 pub(in crate::ui) fn new_access() -> provider::Access {
     provider::Access {
         files: provider::Permission::Allow,
@@ -835,7 +843,6 @@ impl Settings {
             ..Default::default()
         };
         settings.cli_providers.use_fixtures();
-        settings.cli_providers.begin_setup(0);
         settings
     }
 
@@ -981,7 +988,8 @@ impl Settings {
                 .radio_value(&mut r.default_api_model_id, 0, "Use last selected model")
                 .changed();
         }
-        for (index, provider) in CLI.into_iter().enumerate() {
+        for (index, preset) in CLI.into_iter().enumerate() {
+            let provider = preset.title;
             let prefs = r.cli_providers.get(index);
             let signed_in = self.cli_providers.signed_in(index);
             if !self.cli_providers.configured(index, prefs) {
@@ -990,7 +998,7 @@ impl Settings {
             let active = r
                 .connected_cli_models
                 .iter()
-                .filter(|m| m.provider_name() == provider)
+                .filter(|m| m.provider_id == preset.provider)
                 .count();
             let status = if let Some(text) = self.cli_providers.status(index) {
                 text
@@ -1175,7 +1183,6 @@ impl Settings {
                         {
                             self.view = View::CliModels(index);
                         } else {
-                            self.cli_providers.begin_setup(index);
                             self.view = View::CliSetup(index);
                         }
                     }
@@ -1192,7 +1199,7 @@ impl Settings {
                 let connected = self.cli_providers.signed_in(index);
                 let offline = matches!(self.view, View::CliModels(_)) && !connected;
                 if offline {
-                    let provider = super::cli_providers::CLI[index];
+                    let provider = super::cli_providers::CLI[index].title;
                     ui.horizontal(|ui| {
                         provider_options::mark(ui, provider);
                         ui.strong(provider);
@@ -1227,7 +1234,7 @@ impl Settings {
                         self.view = View::Reconnect(index);
                         return;
                     } else if !self.cli_providers.restoring(index)
-                        && Removal::Provider(super::cli_providers::CLI[index]).confirm(ui)
+                        && Removal::Provider(super::cli_providers::CLI[index].title).confirm(ui)
                     {
                         self.cli_providers.remove_provider(ui.ctx(), r, index);
                     } else {
@@ -1443,12 +1450,7 @@ mod tests {
     fn cli_setup_saves_then_updates_each_provider() {
         use reviewable_ai::provider::Permission;
         for (provider, find) in [("Codex CLI", "Find codex"), ("Grok Build", "Find grok")] {
-            // Unused providers may have Ask permissions before setup.
-            let mut data = serde_json::to_value(ModelRegistry::default()).unwrap();
-            for slot in data["cli_providers"].as_object_mut().unwrap().values_mut() {
-                slot["access"] = serde_json::json!({"files":"Ask","web":"Ask"});
-            }
-            let mut registry: ModelRegistry = serde_json::from_value(data).unwrap();
+            let mut registry = ModelRegistry::default();
             let arrow = |name| crate::ui::kit::phosphor_icon(name).unwrap().0.to_string();
             {
                 let mut click = settings_clicks(&mut registry);
@@ -1499,6 +1501,7 @@ mod tests {
     #[test]
     fn signed_out_transfers_survive_reopening_without_enabling_sends() {
         let mut registry = ModelRegistry::default();
+        registry.cli_providers.grok.catalog.push("grok-fast".into());
         registry
             .cli_providers
             .grok

@@ -25,12 +25,16 @@ fn lock(path: &Path) -> io::Result<fs::File> {
 }
 
 impl ModelPreferencesStore {
-    pub(super) fn open(path: PathBuf) -> io::Result<Self> {
+    pub(super) fn open(history: &Path) -> io::Result<Self> {
+        let path = history.with_file_name("model-registry.json");
         let _lock = lock(&path)?;
         let bytes = match fs::read(&path) {
             Ok(data) => data,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let bytes = serde_json::to_vec(&ModelRegistry::default())?;
+                // Publish the reservation before another window can allocate an ID.
+                // A crash or failed chat write can leave the old references on disk.
+                let registry = ModelRegistry::fresh(super::last_saved_api_id(history)?)?;
+                let bytes = serde_json::to_vec(&registry)?;
                 Self::replace(&path, &bytes)?;
                 bytes
             }

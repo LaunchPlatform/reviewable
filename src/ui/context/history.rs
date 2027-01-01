@@ -44,12 +44,37 @@ fn clear_unavailable(book: &mut Book, saved: &super::models::ModelRegistry) {
         }
     }
 }
-fn load(path: &std::path::Path) -> io::Result<Book> {
-    let mut book: Book = match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Book::default(),
-        Err(e) => return Err(e),
+fn read_book(path: &std::path::Path) -> io::Result<Book> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Book::default()),
+        Err(e) => Err(e),
+    }
+}
+
+// A window without the chat lock can be first to create the registry.
+// Inspect the atomic on-disk snapshot even when this window has no chats.
+fn last_saved_api_id(path: &std::path::Path) -> io::Result<usize> {
+    let book = read_book(path)?;
+    let draft_id = |input: &super::ComposerDraft| match input.model {
+        Some(super::ModelSelection::Api { config_id }) => config_id,
+        _ => NO_MODEL,
     };
+    let mut last = NO_MODEL;
+    for note in &book.notes {
+        last = last.max(draft_id(&note.input));
+    }
+    for chat in &book.sessions.chats {
+        last = last.max(draft_id(&chat.input));
+        for turn in &chat.messages {
+            last = last.max(turn.model);
+        }
+    }
+    Ok(last)
+}
+
+fn load(path: &std::path::Path) -> io::Result<Book> {
+    let mut book = read_book(path)?;
     let sessions = &book.sessions;
     if sessions
         .active
@@ -128,8 +153,7 @@ impl History {
         } else {
             Book::default()
         };
-        let mut preferences =
-            preferences::ModelPreferencesStore::open(path.with_file_name("model-registry.json"))?;
+        let mut preferences = preferences::ModelPreferencesStore::open(&path)?;
         clear_unavailable(&mut book, preferences.saved());
         book.models.clone_from(preferences.saved());
         let save_chats = lock.is_some();
@@ -486,11 +510,12 @@ mod tests {
         assert_eq!(book.message(turn).unwrap().model, id);
         write(&path, &book).unwrap();
 
-        // Restore only chat history. A newly configured endpoint can reuse
-        // the same number, but the old selection and retry must stay inert.
-        let mut restored = History::at(path).unwrap();
-        let book = &mut restored.book;
-        book.models.insert(
+        // A second window can persist a new endpoint while the chat owner
+        // is still open. Simulate the owner exiting before its cleanup writes.
+        let mut owner = History::at(path.clone()).unwrap();
+        let mut secondary = History::at(path.clone()).unwrap();
+        assert!(!secondary.saves_chats());
+        secondary.book.models.insert(
             reviewable_ai::provider::ApiModelConfig {
                 display_name: "Other".into(),
                 provider_model_id: "unrelated".into(),
@@ -499,7 +524,14 @@ mod tests {
             },
             None,
         );
-        assert!(book.models.find(id).is_some());
+        let ctx = Context::default();
+        secondary.install(&ctx);
+        secondary.finish(&ctx);
+        drop(owner.store.take());
+        owner.writer.take().unwrap().join().unwrap();
+        let mut restored = History::at(path).unwrap();
+        let book = &mut restored.book;
+        assert_eq!(book.models.api_models[0].api_root, "https://other.test");
         assert!(book.model().is_none());
         assert!(book.notes[0].input.model.is_none());
         let retry = book.message(turn).unwrap().model;

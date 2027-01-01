@@ -163,21 +163,15 @@ impl CliProviderPreferences {
             &mut self.display_names,
         ) {
             Some(choices::Action::Select(model)) => self.selected_model_ids.push(model),
-            Some(choices::Action::Remove(model)) => {
-                // Older settings only stored the selected IDs.
-                if live.is_none() && !self.catalog.contains(&model) {
-                    self.catalog.push(model.clone());
-                }
-                self.deselect(&model);
-            }
+            Some(choices::Action::Remove(model)) => self.deselect(&model),
             None => {}
         }
     }
 }
 
-struct CliProviderPreset {
-    provider: CliProvider,
-    title: &'static str,
+pub(super) struct CliProviderPreset {
+    pub(super) provider: CliProvider,
+    pub(super) title: &'static str,
     binary: &'static str,
     guide: &'static str,
 }
@@ -195,7 +189,7 @@ const CODEX: CliProviderPreset = CliProviderPreset {
     guide: "https://developers.openai.com/codex/cli/",
 };
 
-pub(super) const CLI: [&str; 2] = [CODEX.title, GROK.title];
+pub(super) const CLI: [CliProviderPreset; 2] = [CODEX, GROK];
 
 pub(super) fn short_name(id: &str) -> String {
     let mut words = id.split(['-', '_']).filter(|w| !w.is_empty());
@@ -832,11 +826,6 @@ impl CliProviders {
 
     pub(super) fn signed_in(&self, index: usize) -> bool {
         [&self.codex, &self.grok][index].account.is_some()
-    }
-
-    pub(super) fn begin_setup(&mut self, index: usize) {
-        // Even unused slots in older registries have serialized permissions.
-        self.setup(index).0.draft = Some(CliProviderPreferences::default());
     }
 
     pub(super) fn remove_provider(

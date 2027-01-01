@@ -13,7 +13,7 @@ impl ProviderOption {
     fn name(&self) -> &'static str {
         match self {
             Self::Api(p) => p.0,
-            Self::Cli(i) => CLI[*i],
+            Self::Cli(i) => CLI[*i].title,
         }
     }
 }
