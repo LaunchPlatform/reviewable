@@ -354,14 +354,17 @@ struct Receiver {
 
 impl Receiver {
     fn new() -> Self {
-        let patch = "@@ -0,0 +1,7 @@
+        let patch = "@@ -0,0 +1,10 @@
 +struct ViewSnapshot;
 +impl ViewSnapshot {
 +    fn pull_span(&self) {}
 +    fn same_place(&self) {
 +        self.pull_span();
 +    }
-+}";
++    fn new() -> Self { Self }
++}
++
++fn snapshot() -> ViewSnapshot { ViewSnapshot::new() }";
         let (client, poll) = crate::analysis::hover::story_client(|line, column| {
             matches!((line, column), (2, 18) | (3, 19) | (4, 8)).then_some("self: &ViewSnapshot")
         });
@@ -385,7 +388,7 @@ impl StoryState for Receiver {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.label("Hover over self in the method signature or call to see the receiver type.");
+        ui.label("Hover over self for the receiver type or new in the definition or call for navigation actions.");
         self.viewer.interactive = std::sync::Arc::downgrade(&self.client);
         self.viewer
             .show(ui, &self.center, None, None, ("base", "head"), &|_| None);

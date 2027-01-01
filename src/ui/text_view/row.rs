@@ -7,9 +7,8 @@ use super::idents::column_byte;
 use super::idents::ident_at_byte;
 use super::idents::ident_at_cursor;
 use super::idents::in_string_or_comment;
-use super::idents::path_keyword_at_byte;
-use super::idents::path_keyword_at_cursor;
-use super::idents::path_keywords;
+use super::idents::is_keyword;
+use super::idents::is_path_keyword;
 use super::idents::scan_idents;
 use super::pointer::ClickKind;
 use super::pointer::CodeActivity;
@@ -1534,13 +1533,18 @@ fn hover_token(
     file: &str,
     line: Option<u32>,
 ) -> Option<(String, usize, usize)> {
-    if let Some(ident) = ident_at_cursor(text, galley, local) {
-        return Some(ident);
+    let (name, start, end) = ident_at_cursor(text, galley, local)?;
+    if !is_keyword(&name) {
+        return Some((name, start, end));
     }
-    let (name, start, end) = path_keyword_at_cursor(text, galley, local)?;
     let line = line?;
     let byte = column_byte(text, start);
     let index = index?;
+    if !is_path_keyword(&name) {
+        return index
+            .identifier_at(file, line, byte)
+            .then_some((name, start, end));
+    }
     if name == "self" && index.rust_receiver_at(file, line, byte) {
         return Some((name, start, end));
     }
@@ -1565,9 +1569,7 @@ pub(super) fn hovered_underline_names(
         return Vec::new();
     };
     if let Some(byte) = at_byte {
-        let Some((name, _, _)) =
-            ident_at_byte(text, byte).or_else(|| path_keyword_at_byte(text, byte))
-        else {
+        let Some((name, _, _)) = ident_at_byte(text, byte) else {
             return Vec::new();
         };
         if name != hovered {
@@ -1597,13 +1599,7 @@ pub(super) fn linkable_idents(
     line: u32,
 ) -> Vec<(String, usize, usize)> {
     let mut found = Vec::new();
-    let mut names = scan_idents(text, tokens);
-    for (name, start, end) in path_keywords(text) {
-        if !in_string_or_comment(text, tokens, start, end) {
-            names.push((name, start, end));
-        }
-    }
-    for (name, start, end) in names {
+    for (name, start, end) in scan_idents(text, tokens) {
         if index
             .resolve_at_byte(&name, file, line, column_byte(text, start))
             .is_none_or(|resolved| !resolved.unique)

@@ -1795,6 +1795,76 @@ fn check_zen_symbol_hover(
 }
 
 #[test]
+fn pr_hover_distinguishes_rust_new_from_javascript_new() {
+    for (path, patch, targets) in [
+        (
+            "story.rs",
+            "@@ -0,0 +1,5 @@
++struct Definition;
++impl Definition {
++    fn new() -> Self { Self }
++}
++fn make() { Definition::new(); }",
+            &[(3, 8), (5, 25)][..],
+        ),
+        (
+            "story.js",
+            "@@ -0,0 +1 @@\n+const view = new Definition();",
+            &[(1, 14)][..],
+        ),
+    ] {
+        let ctx = immediate_hover_context();
+        let parsed = crate::diff::parse_unified(patch);
+        let (colors, reviewed) = review_document(
+            path.into(),
+            path.into(),
+            "abc",
+            "def",
+            &parsed,
+            &AtomicBool::new(false),
+        );
+        let center = Center::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
+        let mut viewer = PatchState {
+            document: Some(center.id()),
+            reviewed,
+            colors: Some(colors),
+            ..Default::default()
+        };
+        let frame = |v: &mut PatchState, events| hover_frame(&ctx, &center, v, events);
+        frame(&mut viewer, vec![]);
+        for &(line, column) in targets {
+            let row = viewer
+                .code
+                .geoms
+                .iter()
+                .find(|g| g.line_no == Some(line))
+                .unwrap();
+            let pos = row.origin
+                + row
+                    .galley
+                    .pos_from_cursor(egui::text::CCursor::new(column))
+                    .center()
+                    .to_vec2();
+            frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
+            let labels = frame(&mut viewer, vec![]);
+            if path == "story.js" {
+                assert!(
+                    viewer.interactions.hover.is_none(),
+                    "new operator became a hover target"
+                );
+            } else {
+                assert!(
+                    labels.contains_key("Call path to here"),
+                    "line {line}: {labels:?}"
+                );
+                assert!(labels.contains_key("References"));
+                assert!(labels.contains_key("Definition"));
+            }
+        }
+    }
+}
+
+#[test]
 fn pr_hover_offers_call_paths_references_and_definition() {
     let ctx = immediate_hover_context();
     let parsed = crate::diff::parse_unified(
