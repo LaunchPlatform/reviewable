@@ -615,6 +615,7 @@ pub(super) fn place_hover(
 
 pub(super) fn hover_hit(hit: &super::IdentHit, offer: ToolbarOffer) -> super::text_view::HoverHit {
     super::text_view::HoverHit {
+        type_hover: hit.type_hover,
         name: hit.name.clone(),
         file: hit.file.clone(),
         line: hit.line,
@@ -696,16 +697,7 @@ pub(super) fn update_hover_toolbar(
     let ready = current
         .as_mut()
         .is_some_and(|hover| toolbar_ready(ui, hover));
-    // A word can still be a hover target for occurrence marks (for example,
-    // in documentation). Only parsed identifiers should start type lookups.
-    let type_target = current.as_ref().filter(|hover| {
-        source.index.is_none_or(|index| {
-            hover
-                .line
-                .zip(hover.column)
-                .is_some_and(|(line, column)| index.identifier_at(&hover.file, line, column))
-        })
-    });
+    let type_target = current.as_ref().filter(|hover| hover.type_hover);
     let signature = super::type_hover::update(
         &mut code.type_hover,
         ui.ctx(),
@@ -2150,6 +2142,7 @@ mod occurrence_hover_tests {
             ctx.run_ui(input, |ui| {
                 let start = usize::from(x >= 160.) * 6;
                 let hit = text_view::HoverHit {
+                    type_hover: true,
                     name: "value".into(),
                     file: "main.rs".into(),
                     line: Some(1),

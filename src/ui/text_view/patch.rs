@@ -1841,6 +1841,7 @@ fn pr_type_hover_skips_strings_and_comments_in_rust_macros() {
         (3, "assistant"),
         (4, "assistant"),
         (2, "input"),
+        (1, "str"),
     ] {
         let row = viewer
             .code
@@ -1861,6 +1862,12 @@ fn pr_type_hover_skips_strings_and_comments_in_rust_macros() {
         let labels = frame(&mut viewer, vec![]);
         if word == "input" {
             assert_eq!(reply("input: &str"), (path.into(), 1, 12));
+        } else if word == "str" {
+            assert!(
+                labels.contains_key("Inferring type…"),
+                "missing primitive type hover"
+            );
+            assert_eq!(reply("str"), (path.into(), 0, 17));
         } else {
             assert!(
                 !labels.contains_key("Inferring type…") && !labels.contains_key("Type unavailable"),

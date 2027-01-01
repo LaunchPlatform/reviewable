@@ -1271,6 +1271,7 @@ struct CursorInfo {
 
 #[derive(Clone)]
 struct Hover {
+    type_hover: bool,
     /// Start of continuous hover on this occurrence, in egui time.
     since: Option<f64>,
     name: String,
@@ -1292,6 +1293,7 @@ struct Hover {
 }
 
 struct IdentHit {
+    type_hover: bool,
     explain: Option<hover_toolbar::ExplainTarget>,
     name: String,
     file: String,

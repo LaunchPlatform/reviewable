@@ -325,6 +325,7 @@ mod tests {
         index.rust_hover = Some(client);
         let mut pending = None;
         let mut hover = Hover {
+            type_hover: true,
             since: None,
             file: "main.rs".into(),
             name: "item".into(),
@@ -399,6 +400,7 @@ mod tests {
         let mut pending = None;
         let pos = egui::pos2(80., 80.);
         let hover = Hover {
+            type_hover: true,
             since: None,
             file: "main.rs".into(),
             name: "main".into(),
@@ -499,6 +501,7 @@ mod tests {
         index.rust_hover = Some(client);
         let mut pending = None;
         let mut hover = Hover {
+            type_hover: true,
             since: None,
             file: "main.rs".into(),
             name: "main".into(),

@@ -577,6 +577,7 @@ fn deleted_hit(file: &str, line: &DeletedLine, token: egui::Rect) -> Option<Iden
     let start = byte.map_or(0, |byte| line.text[..byte].chars().count());
     Some(IdentHit {
         // This click selects a row, not a hovered occurrence.
+        type_hover: false,
         explain: None,
         name: name.clone(),
         file: file.to_owned(),

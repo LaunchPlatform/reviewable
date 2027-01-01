@@ -641,10 +641,14 @@ fn inspect_span_ident(
         index.map_or(NameRole::Value, |index| index.role_at(file, line_no, byte))
     });
     // Highlight queries may color an entire template, including its expressions.
-    let code_line = span.nav_line.filter(|&line| match index {
-        Some(index) => index.identifier_at(file, line, byte),
-        None => !in_string_or_comment(span.text, span.tokens, start, end),
-    });
+    let parsed_ident = index
+        .zip(span.nav_line)
+        .is_some_and(|(index, line)| index.identifier_at(file, line, byte));
+    // Servers can describe tokens outside the navigation index, such as Rust primitives.
+    let type_hover = parsed_ident || !in_string_or_comment(span.text, span.tokens, start, end);
+    let code_line = span
+        .nav_line
+        .filter(|_| parsed_ident || (index.is_none() && type_hover));
     let (definition, explain) = hover_target(index, file, &name, code_line, byte, role);
     let activation = span_activation(env.pointer, definition);
     let column = span.nav_line.map(|_| byte);
@@ -667,6 +671,7 @@ fn inspect_span_ident(
         JumpModifier::None
     };
     Some(IdentHit {
+        type_hover,
         explain,
         name,
         file: ctx.file.to_owned(),

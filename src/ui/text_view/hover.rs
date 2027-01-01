@@ -26,6 +26,7 @@ pub(super) fn hover_region(symbol: egui::Rect, toolbar: egui::Rect) -> egui::Rec
 /// toolbar is covering that row.
 #[derive(Clone)]
 pub(in crate::ui) struct HoverHit {
+    pub type_hover: bool,
     pub name: String,
     pub file: String,
     pub line: Option<u32>,
@@ -116,6 +117,7 @@ pub(in crate::ui) fn settle_hover(
             hover.end = hit.end;
             hover.side = hit.side;
             hover.inspection_source = hit.inspection_source;
+            hover.type_hover = hit.type_hover;
             hover.offer = hit.offer;
             hover.column = hit.column;
             hover.role = hit.role;
@@ -124,6 +126,7 @@ pub(in crate::ui) fn settle_hover(
     }
     if let Some(hit) = hit {
         return Some(crate::ui::Hover {
+            type_hover: hit.type_hover,
             since: None,
             name: hit.name,
             file: hit.file,
