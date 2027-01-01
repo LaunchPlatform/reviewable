@@ -699,7 +699,12 @@ mod tests {
         let Block::Line(cell) = &doc.0[0] else {
             panic!("expected task")
         };
-        let job = text_job(&egui::Style::default(), &cell.spans, || unreachable!());
+        let job = text_job(
+            &egui::Style::default(),
+            Markup::Clean,
+            &cell.spans,
+            || unreachable!(),
+        );
         let icon = &job.sections[0].format;
         assert!(icon.line_height.is_some());
         let strong = &job.sections[job.sections.len() - 2].format;
