@@ -1743,6 +1743,15 @@ fn pr_hover_distinguishes_rust_from_binding_from_python_keyword() {
             0,
             None,
         ),
+        ("tabs.rs", "@@ -0,0 +1 @@\n+// from", 1, 3, None),
+        (
+            "tabs.rs",
+            "@@ -0,0 +1 @@\n+fn f() { drop(\"from\"); }",
+            1,
+            15,
+            None,
+        ),
+        ("tabs.rs", "@@ -0,0 +457 @@\n+// from", 457, 3, None),
         (
             "src/ui/tabs.rs",
             "@@ -0,0 +457 @@\n+            PatchNavigation::File { file, from } => {",
@@ -1803,8 +1812,12 @@ fn pr_hover_distinguishes_rust_from_binding_from_python_keyword() {
         assert_eq!(
             viewer.interactions.hover.as_ref().map(|h| h.name.as_str()),
             expected,
-            "{path}"
+            "{path}:{line} {patch}"
         );
+        if expected.is_some() && line == 4 {
+            let labels = hover_frame(&ctx, &center, &mut viewer, vec![]);
+            assert!(labels.contains_key("References"), "{labels:?}");
+        }
     }
 }
 

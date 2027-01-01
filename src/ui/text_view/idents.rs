@@ -134,10 +134,8 @@ pub(super) fn is_ident_char(ch: char) -> bool {
     ch == '_' || ch.is_ascii_alphanumeric()
 }
 
-/// A partial diff may have no parsed file. In Rust, keep ordinary names like
-/// `from` and `new` available even while the index is missing.
-pub(super) fn possible_keyword(file: &str, name: &str) -> bool {
-    if matches!(
+pub(super) fn rust_keyword(name: &str) -> bool {
+    matches!(
         name,
         "as" | "async"
             | "await"
@@ -179,12 +177,10 @@ pub(super) fn possible_keyword(file: &str, name: &str) -> bool {
             | "yield"
             | "typeof"
             | "try"
-    ) {
-        return true;
-    }
-    if file.ends_with(".rs") {
-        return false;
-    }
+    )
+}
+
+pub(super) fn other_keyword(name: &str) -> bool {
     matches!(
         name,
         "def"

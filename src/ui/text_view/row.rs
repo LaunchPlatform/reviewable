@@ -8,7 +8,8 @@ use super::idents::ident_at_byte;
 use super::idents::ident_at_cursor;
 use super::idents::in_string_or_comment;
 use super::idents::is_path_keyword;
-use super::idents::possible_keyword;
+use super::idents::other_keyword;
+use super::idents::rust_keyword;
 use super::idents::scan_idents;
 use super::pointer::ClickKind;
 use super::pointer::CodeActivity;
@@ -604,14 +605,7 @@ fn inspect_span_ident(
     {
         return None;
     }
-    let (name, start, end) = hover_token(
-        span.text,
-        ctx.galley,
-        pos - ctx.text_pos,
-        index,
-        file,
-        span.nav_line,
-    )?;
+    let (name, start, end) = hover_token(span, ctx.galley, pos - ctx.text_pos, index, file)?;
     if env.pointer.modifiers.jump
         && let Some(line_no) = span.nav_line
         && let Some(index) = index
@@ -1533,27 +1527,37 @@ fn paint_underline(ui: &egui::Ui, ctx: &SpanContext<'_>, start: usize, end: usiz
 
 /// Identifiers, Rust receivers and resolved module keywords.
 fn hover_token(
-    text: &str,
+    span: &Span<'_>,
     galley: &egui::Galley,
     local: egui::Vec2,
     index: Option<&SymbolIndex>,
     file: &str,
-    line: Option<u32>,
 ) -> Option<(String, usize, usize)> {
-    let (name, start, end) = ident_at_cursor(text, galley, local)?;
-    if !possible_keyword(file, &name) {
+    let (name, start, end) = ident_at_cursor(span.text, galley, local)?;
+    let reserved = rust_keyword(&name);
+    if !reserved && !other_keyword(&name) {
         return Some((name, start, end));
     }
-    let line = line?;
-    let byte = column_byte(text, start);
-    let index = index?;
-    // A parsed identifier overrides the conservative fallback for other languages.
-    // Rust path keywords also have identifier spans, but require a receiver or resolved path.
+    let line = span.nav_line?;
+    let byte = column_byte(span.text, start);
+    // Rust path keywords also have identifier spans. Require a receiver or resolved path.
     if !is_path_keyword(&name) {
-        return index
-            .identifier_at(file, line, byte)
-            .then_some((name, start, end));
+        let rust = std::path::Path::new(file)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"));
+        if rust && reserved {
+            return None;
+        }
+        let identifier = match index {
+            Some(index) if index.line_text(file, line).is_some() => {
+                index.identifier_at(file, line, byte)
+            }
+            // A partial PR hunk can have highlights without a complete file to index.
+            _ => rust && !in_string_or_comment(span.text, span.tokens, start, end),
+        };
+        return identifier.then_some((name, start, end));
     }
+    let index = index?;
     if name == "self" && index.rust_receiver_at(file, line, byte) {
         return Some((name, start, end));
     }
