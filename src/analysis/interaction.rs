@@ -342,6 +342,9 @@ mod tests {
                 "from",
                 true,
             ),
+            ("lib.rs", "let flag = true;", "true", false),
+            ("lib.rs", "let flag = false;", "false", false),
+            ("lib.rs", "let flag = DEFAULT;", "DEFAULT", true),
             ("lib.rs", "// from", "from", false),
             ("lib.rs", "let value = r#\"from\"#;", "from", false),
         ] {

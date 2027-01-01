@@ -76,6 +76,13 @@ impl Language for Rust {
         Some(tree_sitter_rust::HIGHLIGHTS_QUERY)
     }
 
+    fn extra_highlight_queries(&self) -> &'static [&'static str] {
+        // The upstream query groups boolean literals with constants. Give
+        // them the same boolean capture as other grammars so partial hunks
+        // can distinguish literals from names before indexing finishes.
+        &["(boolean_literal) @boolean"]
+    }
+
     fn define<'a>(&self, node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
         match node.kind() {
             "function_item" | "function_signature_item" => {
