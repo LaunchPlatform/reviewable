@@ -26,8 +26,15 @@ Drag the **diff divider** to resize Before and After. Drag the **dock boundary**
 to resize the entire tool dock. The **tool divider** between Inspection and AI
 adjusts their heights. You can also swap the two panels.
 
+You can see the workspace before opening a repository. Once a repository is open,
+detaching the AI panel gives you a second window. Both windows share one
+repository session, and the files in your [working tree](#sources-and-diffs) stay unchanged.
+
 | Term | Meaning |
 | --- | --- |
+| **Window** | A native window managed by the operating system. The main window hosts the workspace. A detached tool window hosts one panel. |
+| **Workspace** | The review area inside the main window. It includes the **navigation sidebar**, **document area** and **tool dock**. |
+| **Repository session** | The state Reviewable keeps in memory for an open repository, including its branches, selected comparison and symbol indexes. |
 | **Navigation sidebar** | Left region. Its **sidebar tabs** are PRs, Git, Files and Search. The **changed-files divider** separates the PR list or commit list from the changed files below. PRs and Git share its position. |
 | **Document area** | Main destination for files, diffs and pages. A **document tab** in the top strip owns a navigation history. The **document toolbar** includes Back and Forward beside the path on source views. |
 | **Tool dock** | Right region including the rail and any docked panels. Drag the **dock boundary** to change its width. Collapsing the dock leaves the rail available. |
@@ -99,7 +106,7 @@ comes from **Before**, even when you open it in the Unified popup.
 
 - A **visit** records a destination in a document tab's **tab history**. Back and Forward restore visits. **Commit history** lists Git commits. **Chat history** reopens conversations and their drafts.
 - An **internal page** has an app route such as `reviewable://settings/ai-models` for **AI models**. A **source address** identifies a commit or working-tree file and optionally a line, range or symbol. A **view snapshot** holds additional restoration state such as the diff layout.
-- The **PR workspace** is the destination for a pull request. Its **PR tabs** are Overview, Commits and Review. A **PR diff** is a separate file destination within that workspace.
+- The **PR workspace** is a pull request’s view in the [document area](#window-and-tools). Its **PR tabs** are Overview, Commits and Review. A **PR diff** is a separate file destination within the PR workspace.
 - **Find** searches loaded text in the focused pane. **Project search** scans the active file tree. The **command panel** opens files, diffs or commands. **Zen search** filters the active navigation list, such as branches, PRs or hunks.
 - **Zen mode** enables keyboard navigation and the **navigation map**. A **level** sets what you move through, such as hunks or lines. At hunk level, **Split left** and **Split right** select focus within Split. At line level, **Lines** and **Free-form** control cursor movement and selection. **Fullscreen** changes the window display independently of panel expansion.
 
