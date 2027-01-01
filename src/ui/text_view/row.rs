@@ -1552,7 +1552,7 @@ fn hover_token(
             Some(index) if index.line_text(file, line).is_some() => {
                 index.identifier_at(file, line, byte)
             }
-            // A partial PR hunk can have highlights without a complete file to index.
+            // A patch hunk can have highlights without a complete file to index.
             _ => rust && !in_string_or_comment(span.text, span.tokens, start, end),
         };
         return identifier.then_some((name, start, end));

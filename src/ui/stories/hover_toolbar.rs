@@ -355,7 +355,7 @@ impl StoryState for Fixture {
 struct RustPatch {
     hint: &'static str,
     viewer: crate::ui::text_view::PatchState,
-    center: crate::ui::SourceDocument,
+    document: crate::ui::SourceDocument,
     client: std::sync::Arc<crate::analysis::hover::Client>,
     poll: Box<dyn Fn()>,
 }
@@ -377,8 +377,8 @@ impl RustPatch {
             "Hover over self for its type or new for navigation. Choose Definition at the call to jump to fn new.",
             "src/shell/history.rs",
             patch,
-            |line, column| {
-                matches!((line, column), (2, 18) | (3, 19) | (4, 8))
+            |line, utf16_column| {
+                matches!((line, utf16_column), (2, 18) | (3, 19) | (4, 8))
                     .then_some("self: &ViewSnapshot")
             },
         )
@@ -395,7 +395,7 @@ impl RustPatch {
 +        PatchNavigation::File { file, from } => drop((file, from)),
 +    }
 +}",
-            |line, column| match (line, column) {
+            |line, utf16_column| match (line, utf16_column) {
                 (3, 32 | 54) => Some("let file: String"),
                 (3, 38 | 60) => Some("let from: Option<u32>"),
                 _ => None,
@@ -413,7 +413,7 @@ impl RustPatch {
         Self {
             hint,
             viewer: crate::ui::text_view::PatchState::default(),
-            center: crate::ui::SourceDocument::diff(
+            document: crate::ui::SourceDocument::diff(
                 path.into(),
                 crate::diff::parse_unified(diff),
                 crate::ui::DiffOrigin::GitHub,
@@ -434,6 +434,8 @@ impl StoryState for RustPatch {
         ui.label(self.hint);
         self.viewer.interactive = std::sync::Arc::downgrade(&self.client);
         self.viewer
-            .show(ui, &self.center, None, None, ("base", "head"), &|_| None);
+            .show(ui, &self.document, None, None, ("before", "after"), &|_| {
+                None
+            });
     }
 }
