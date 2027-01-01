@@ -139,7 +139,7 @@ impl StoryState for QueuedAnnotation {
         });
         for (line, code) in SOURCE {
             code_line(ui, line, code, None);
-            if line == 43 {
+            if line == 43 && context::queued_annotation_visible(ui.ctx(), key) {
                 context::inline(
                     ui,
                     key,
@@ -610,6 +610,53 @@ mod tests {
         let filtered = labels(&mut panel);
         assert!(!filtered.contains("src/other.rs"), "{filtered}");
         assert!(filtered.contains("1 read, 1 write"), "{filtered}");
+    }
+
+    #[test]
+    fn saving_an_inline_edit_then_deleting_the_last_question_removes_the_card() {
+        use super::super::tests::{click_in, icon};
+        use super::StoryState;
+        use egui::{Event, Key, Modifiers};
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let mut story = super::QueuedAnnotation(None);
+        let first = "Why clone the tree here?";
+        let frame = |story: &mut super::QueuedAnnotation, events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| story.ui(ui));
+            out.textures_delta.clear();
+            out.shapes
+        };
+        click_in(&ctx, &mut story, first, &icon("pencil-simple"));
+        click_in(&ctx, &mut story, first, first);
+        frame(
+            &mut story,
+            vec![
+                Event::Key {
+                    key: Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                },
+                Event::Text("Is cloning necessary?".into()),
+            ],
+        );
+        click_in(&ctx, &mut story, "Save", "Save");
+        frame(&mut story, vec![Event::PointerGone]);
+        click_in(&ctx, &mut story, "Is cloning necessary?", &icon("trash"));
+        frame(&mut story, vec![Event::PointerGone]);
+        click_in(&ctx, &mut story, "Can two lookups race?", &icon("trash"));
+        let shapes = frame(&mut story, vec![Event::PointerGone]);
+        assert!(
+            !shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("Ask AI"))
+            ),
+            "empty annotation still visible"
+        );
     }
 
     #[test]

@@ -578,14 +578,16 @@ pub(super) fn queued_annotation(ctx: &Context, questions: &[&str]) -> u64 {
         s.book.sessions.create();
         // A synthetic pending turn holds the queue without starting a provider.
         s.book.submit(None, Input::default());
+        let document = Document {
+            repo: "/repo".into(),
+            view: super::fixtures::view("cache.rs", ViewKind::File, 43, "load"),
+            blob: None,
+            before_path: None,
+            original_oid: None,
+        };
+        s.document = Some(document.clone());
         let key = s.book.note(Location {
-            document: Document {
-                repo: "/repo".into(),
-                view: super::fixtures::view("cache.rs", ViewKind::File, 43, "load"),
-                blob: None,
-                before_path: None,
-                original_oid: None,
-            },
+            document,
             lines: Some(Range {
                 base: false,
                 start: 43,
@@ -606,6 +608,15 @@ pub(super) fn queued_annotation(ctx: &Context, questions: &[&str]) -> u64 {
             );
         }
         key
+    })
+}
+
+#[cfg(feature = "storybook")]
+pub(super) fn queued_annotation_visible(ctx: &Context, key: u64) -> bool {
+    with(ctx, |s| {
+        s.attachments("cache.rs")
+            .iter()
+            .any(|block| block.key == key)
     })
 }
 
