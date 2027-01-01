@@ -2043,12 +2043,20 @@ fn pr_reference_selects_the_exact_occurrence_in_the_before_pane() {
 fn pr_gutter_opens_the_shared_review_composer() {
     use crate::shell::ComposerMode;
     use crate::ui::NavMode;
-    check_pr_gutter(NavMode::Zen, DiffMode::Split, 0, Some(ComposerMode::Ask));
-    check_pr_gutter(NavMode::Off, DiffMode::Split, 1, Some(ComposerMode::Review));
-    check_pr_gutter(NavMode::Off, DiffMode::Split, 0, None);
-    check_pr_gutter(NavMode::Zen, DiffMode::Split, 0, None);
-    check_pr_gutter(NavMode::Zen, DiffMode::Split, 1, None);
-    check_pr_gutter(NavMode::Zen, DiffMode::Unified, 0, None);
+    check_pr_gutter(NavMode::Zen, DiffMode::Split, 0, Some(ComposerMode::Ask), 2);
+    check_pr_gutter(
+        NavMode::Off,
+        DiffMode::Split,
+        1,
+        Some(ComposerMode::Review),
+        2,
+    );
+    check_pr_gutter(NavMode::Off, DiffMode::Split, 0, None, 2);
+    for last in [1, 2] {
+        check_pr_gutter(NavMode::Zen, DiffMode::Split, 0, None, last);
+        check_pr_gutter(NavMode::Zen, DiffMode::Split, 1, None, last);
+        check_pr_gutter(NavMode::Zen, DiffMode::Unified, 0, None, last);
+    }
 }
 
 #[cfg(test)]
@@ -2057,6 +2065,7 @@ fn check_pr_gutter(
     mode: DiffMode,
     side: u8,
     action: Option<crate::shell::ComposerMode>,
+    last: u32,
 ) {
     let parsed = crate::diff::parse_unified(match mode {
         DiffMode::Unified => "@@ -0,0 +1,2 @@\n+three\n+four",
@@ -2110,9 +2119,9 @@ fn check_pr_gutter(
         egui::pos2(g.rect.left() + 12., g.rect.center().y)
     };
     let (start, end) = if side == 0 {
-        (point(1), point(2))
+        (point(1), point(last))
     } else {
-        (point(2), point(1))
+        (point(last), point(1))
     };
     let press = |pos, pressed| egui::Event::PointerButton {
         pos,
@@ -2155,7 +2164,7 @@ fn check_pr_gutter(
         .draft
         .as_ref()
         .unwrap();
-    assert_eq!((draft.start_line, draft.end_line), (1, 2));
+    assert_eq!((draft.start_line, draft.end_line), (1, last));
     assert_eq!(
         draft.mode,
         action.unwrap_or(crate::shell::ComposerMode::Ask)
@@ -2168,7 +2177,7 @@ fn check_pr_gutter(
     };
     assert_eq!(
         draft.address,
-        crate::symbols::line_note_address(Some(oid), path, 1, 2)
+        crate::symbols::line_note_address(Some(oid), path, 1, last)
     );
     viewer.clear_document();
     if action.is_none() {

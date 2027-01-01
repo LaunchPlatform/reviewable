@@ -24,6 +24,7 @@ impl Example {
     fn new() -> Self {
         let mut viewer = PatchState::default();
         viewer.access = ReviewAccess::Pull;
+        viewer.zen = crate::ui::NavMode::Zen;
         let patch = "@@ -1,9 +1,12 @@
  /// Calculate the total for this order.
  /// Items that are out of stock are excluded.
@@ -52,7 +53,11 @@ impl Example {
 
 impl StoryState for Example {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.label("Hover lines 5–8 or line 11 to see the bracket and matching toolbar. Drag to select fewer lines. Switch to Split to try the removed lines.");
+        ui.label("Click line number 6 to ask about one line. Drag across 5–8 for a range, or hover for hunk actions. Try removed lines in Split.");
+        if !crate::ui::context::has_available_model(ui.ctx()) {
+            crate::ui::context::select_fixture_model(ui.ctx());
+        }
+        self.viewer.sync_navigation();
         self.viewer.poll(ui.ctx());
         self.viewer
             .show(ui, &self.center, None, None, ("base", "head"), &|_| None);

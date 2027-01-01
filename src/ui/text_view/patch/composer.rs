@@ -170,7 +170,7 @@ impl Book {
         // Only a newly accepted pointer range skips Select lines. A second
         // drag must leave navigation with the draft that still owns the editor.
         let (drag, initial) = drag.unzip();
-        if let Some(GutterDrag { side, anchor, head }) = self.select(drag, source, mode, zen)
+        if let Some(GutterDrag { side, head, .. }) = self.select(drag, source, mode, zen)
             && let Some(initial) = initial
             && let Some(draft) = &mut self.draft
         {
@@ -178,14 +178,8 @@ impl Book {
             if zen == crate::ui::NavMode::Zen {
                 nav.sync_diff_layout_for_side(mode, Some(side));
                 *compose = None;
-                if anchor == head {
-                    nav.adopt_line_selection(head, head);
-                    // The reducer owns a single-click range until C or A opens an editor.
-                    self.draft = None;
-                } else {
-                    nav.reset_file_cursor(head);
-                    self.flags.draft_focus = true;
-                }
+                nav.reset_file_cursor(head);
+                self.flags.draft_focus = true;
             }
         }
         let visual = nav
@@ -804,8 +798,11 @@ fn zen_gutter_keeps_navigation_on_a_typed_draft() {
         nav.line_target(),
         Some((crate::ui::nav::FileView::SplitLeft, 2, 2))
     );
-    assert!(book.draft.is_none());
-    assert!(!book.shortcut(crate::ui::nav::NavKey::Tab));
+    let draft = book.draft.as_ref().expect("click opens the line editor");
+    assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
+    assert_eq!(draft.lines, LineOrigin::Base);
+    assert_eq!((draft.start_line, draft.end_line), (2, 2));
+    assert!(book.flags.draft_focus);
     // An empty selection outside a review hunk can be replaced by another drag.
     select(&mut book, &mut nav, 1, 8, 10);
     book.set_delivery(super::ReviewAccess::Pull);

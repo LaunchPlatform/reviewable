@@ -433,8 +433,8 @@ pub(super) fn composer(
         .show(ui, |ui| {
             if ask || draft.delivery != Delivery::Unavailable {
                 text_field(ui, draft, id, hint);
-                // TextEdit drops focus on a click outside its bounds, including the mode buttons.
-                if selected {
+                // The opening gutter click and mode buttons are both outside TextEdit.
+                if opening || selected {
                     ui.memory_mut(|m| m.request_focus(id));
                 }
             }
