@@ -104,6 +104,13 @@ pub(super) fn stories() -> Vec<Story> {
             folder: "Components/Code",
             tags: &["inspection", "hover"],
             group: "Type hover",
+            name: "Rust self receiver",
+            make: || Box::new(Receiver::new()),
+        },
+        Story {
+            folder: "Components/Code",
+            tags: &["inspection", "hover"],
+            group: "Type hover",
             name: "TypeScript signature",
             make: || Box::new(Fixture::new(Placement::Script)),
         },
@@ -335,5 +342,52 @@ impl StoryState for Fixture {
             self.explanations += 1;
         }
         self.previous = Some(report.rect);
+    }
+}
+
+struct Receiver {
+    viewer: crate::ui::text_view::PatchState,
+    center: crate::ui::Center,
+    client: std::sync::Arc<crate::analysis::hover::Client>,
+    poll: Box<dyn Fn()>,
+}
+
+impl Receiver {
+    fn new() -> Self {
+        let patch = "@@ -0,0 +1,7 @@
++struct ViewSnapshot;
++impl ViewSnapshot {
++    fn pull_span(&self) {}
++    fn same_place(&self) {
++        self.pull_span();
++    }
++}";
+        let (client, poll) = crate::analysis::hover::story_client(|line, column| {
+            matches!((line, column), (2, 18) | (3, 19) | (4, 8)).then_some("self: &ViewSnapshot")
+        });
+        Self {
+            viewer: crate::ui::text_view::PatchState::default(),
+            center: crate::ui::Center::diff(
+                "src/shell/history.rs".into(),
+                crate::diff::parse_unified(patch),
+                crate::ui::DiffOrigin::GitHub,
+            ),
+            client,
+            poll: Box::new(poll),
+        }
+    }
+}
+
+impl StoryState for Receiver {
+    fn logic(&mut self, ctx: &egui::Context) {
+        self.viewer.poll(ctx);
+        (self.poll)();
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.label("Hover over self in the method signature or call to see the receiver type.");
+        self.viewer.interactive = std::sync::Arc::downgrade(&self.client);
+        self.viewer
+            .show(ui, &self.center, None, None, ("base", "head"), &|_| None);
     }
 }

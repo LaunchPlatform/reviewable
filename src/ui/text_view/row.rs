@@ -603,7 +603,7 @@ fn inspect_span_ident(
     {
         return None;
     }
-    let (name, start, end) = jump_token(
+    let (name, start, end) = hover_token(
         span.text,
         ctx.galley,
         pos - ctx.text_pos,
@@ -1527,8 +1527,8 @@ fn paint_underline(ui: &egui::Ui, ctx: &SpanContext<'_>, start: usize, end: usiz
     );
 }
 
-/// An identifier, or `crate` / `self` / `super` when that keyword is a module path.
-fn jump_token(
+/// Identifiers, Rust receivers and resolved module keywords.
+fn hover_token(
     text: &str,
     galley: &egui::Galley,
     local: egui::Vec2,
@@ -1542,7 +1542,11 @@ fn jump_token(
     let (name, start, end) = path_keyword_at_cursor(text, galley, local)?;
     let line = line?;
     let byte = column_byte(text, start);
-    index?
+    let index = index?;
+    if name == "self" && index.rust_receiver_at(file, line, byte) {
+        return Some((name, start, end));
+    }
+    index
         .resolve_at_byte(&name, file, line, byte)
         .filter(|resolved| resolved.unique)
         .map(|_| (name, start, end))

@@ -88,6 +88,7 @@ pub(super) struct ModuleIndex {
     semantic_links: BTreeMap<(AnalyzerKind, String, u32), SemanticLink>,
     /// Function name bytes that carry `#[test]`, `#[tokio::test]`, or `#[async_std::test]`.
     test_names: HashMap<String, HashSet<u32>>,
+    receiver_bytes: HashMap<String, Vec<u32>>,
 }
 
 #[derive(Clone, Debug)]
@@ -106,6 +107,17 @@ impl super::SymbolIndex {
             .module_symbols
             .iter()
             .find(|symbol| symbol.address == address && symbol.name == name)
+    }
+
+    /// Rust receiver occurrences are hover targets even without a jump destination.
+    pub(crate) fn rust_receiver_at(&self, path: &str, line: u32, column: u32) -> bool {
+        let Some(bytes) = self.modules.receiver_bytes.get(path) else {
+            return false;
+        };
+        self.packed(path).is_some_and(|file| {
+            let byte = super::packed::byte_on_line(file, line, column);
+            bytes.binary_search(&byte).is_ok()
+        })
     }
 
     pub(super) fn attach_modules(
@@ -194,6 +206,7 @@ impl super::SymbolIndex {
             .collect();
         self.modules.swift_queries = self.provider_queries(AnalyzerKind::Swift);
         self.modules.test_names = built.tests;
+        self.modules.receiver_bytes = built.receiver_bytes;
         self.modules.has_swift_links = false;
         self.modules.semantic_links.clear();
         self.modules.semantic_spans.clear();
@@ -599,6 +612,7 @@ struct Built {
     spans: Vec<SpanHit>,
     queries: Vec<AnalysisQuery>,
     tests: HashMap<String, HashSet<u32>>,
+    receiver_bytes: HashMap<String, Vec<u32>>,
 }
 
 struct Mod {
@@ -686,6 +700,7 @@ struct FileInfo {
     methods: Vec<AnalysisQuery>,
     macro_calls: Vec<u32>,
     tests: Vec<u32>,
+    receiver_bytes: Vec<u32>,
 }
 
 impl FileInfo {
@@ -1047,6 +1062,11 @@ fn build_modules(
         spans,
         queries,
         tests,
+        receiver_bytes: infos
+            .into_iter()
+            .filter(|(_, info)| !info.receiver_bytes.is_empty())
+            .map(|(path, info)| (path, info.receiver_bytes))
+            .collect(),
     }
 }
 
@@ -1726,6 +1746,7 @@ fn empty_built() -> Built {
         spans: Vec::new(),
         queries: Vec::new(),
         tests: HashMap::new(),
+        receiver_bytes: HashMap::new(),
     }
 }
 
@@ -2249,6 +2270,25 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
                 tree,
             });
         }
+    }
+    // The walk visits names in byte order. Module keywords keep their own resolution.
+    if node.kind() == "self"
+        && !matches!(
+            node.parent().map(|parent| parent.kind()),
+            Some(
+                "scoped_identifier"
+                    | "scoped_type_identifier"
+                    | "visibility_modifier"
+                    | "use_declaration"
+                    | "use_list"
+                    | "scoped_use_list"
+                    | "use_as_clause"
+                    | "token_tree_pattern"
+                    | "token_repetition_pattern"
+            )
+        )
+    {
+        info.receiver_bytes.push(node_start(node));
     }
     if node.kind() == "identifier" && macro_call_candidate(node) {
         info.macro_calls.push(node_start(node));
