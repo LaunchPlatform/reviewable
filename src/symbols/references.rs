@@ -82,6 +82,8 @@ impl ReferenceAccess {
 /// One use, in char columns on a 1-based line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReferenceSite {
+    /// Whether the use is inside a recognized test function.
+    pub(crate) test: bool,
     pub(crate) path: String,
     pub(crate) line: u32,
     pub(crate) start: usize,
@@ -124,12 +126,34 @@ pub(crate) struct ReferenceList {
     pub(crate) path: String,
     pub(crate) line: u32,
     pub(crate) address: String,
+    /// Union of the first page for each visibility, in source order.
     pub(crate) sites: Vec<ReferenceSite>,
     /// Uses past [`REFERENCE_CAP`], after sorting by path and line.
     pub(crate) omitted: usize,
+    pub(crate) production_omitted: usize,
 }
 
 impl ReferenceList {
+    pub(crate) fn visible_sites(
+        &self,
+        visibility: super::TestVisibility,
+    ) -> impl Iterator<Item = (usize, &ReferenceSite)> + Clone {
+        self.sites
+            .iter()
+            .enumerate()
+            .filter(move |(_, site)| {
+                visibility == super::TestVisibility::IncludeTests || !site.test
+            })
+            .take(REFERENCE_CAP)
+    }
+
+    pub(crate) fn omitted_for(&self, visibility: super::TestVisibility) -> usize {
+        match visibility {
+            super::TestVisibility::IncludeTests => self.omitted,
+            super::TestVisibility::ProductionOnly => self.production_omitted,
+        }
+    }
+
     /// A binding, field, or const. The list labels each use read or write.
     pub(crate) fn tracks_access(&self) -> bool {
         matches!(self.kind.as_str(), "binding" | "field" | "const")
@@ -358,7 +382,14 @@ impl SymbolIndex {
         });
         sites.dedup();
         let omitted = sites.len().saturating_sub(REFERENCE_CAP);
-        sites.truncate(REFERENCE_CAP);
+        // A run of tests at the start must not displace production uses.
+        let mut production = 0;
+        let mut total = 0;
+        sites.retain(|site| {
+            total += 1;
+            production += usize::from(!site.test);
+            total <= REFERENCE_CAP || (!site.test && production <= REFERENCE_CAP)
+        });
         ReferenceList {
             name: symbol.name.clone(),
             kind: symbol.kind.clone(),
@@ -367,6 +398,7 @@ impl SymbolIndex {
             address: symbol.address.clone(),
             sites,
             omitted,
+            production_omitted: production.saturating_sub(REFERENCE_CAP),
         }
     }
 
@@ -386,6 +418,9 @@ impl SymbolIndex {
             .min(body.range.end)
             .saturating_sub(body.range.start);
         Some(ReferenceSite {
+            test: self
+                .symbol_position(record.file_id, site.origin)
+                .is_some_and(|id| self.name_byte_is_test(id)),
             path: file.path.clone(),
             line,
             start,
@@ -1083,6 +1118,36 @@ fn callback(f: fn()) { f(); }
             Some(column),
             NameRole::Value
         ));
+    }
+
+    #[test]
+    fn test_references_do_not_displace_production_uses() {
+        use crate::symbols::TestVisibility::{IncludeTests, ProductionOnly};
+        let temp = TempDir::new("test-reference-cap");
+        let reads = "    let _ = LIMIT;\n".repeat(super::REFERENCE_CAP);
+        temp.write(
+            "lib.rs",
+            &format!(
+                "const LIMIT: u8 = 1;
+#[test] fn checks_limit() {{
+{reads}}}
+#[tokio::test] async fn checks_async() {{ let _ = LIMIT; }}
+fn production() -> u8 {{ LIMIT }}"
+            ),
+        );
+        let index = index_repo(&temp);
+        let ReferenceLookup::Ready(list) = at(&index, "lib.rs", "LIMIT", NameRole::Value) else {
+            panic!("expected LIMIT references");
+        };
+        let mut visible = list.visible_sites(ProductionOnly);
+        assert_eq!(visible.next().unwrap().1.enclosing, "production");
+        assert!(visible.next().is_none());
+        assert_eq!(list.omitted_for(ProductionOnly), 0);
+        assert_eq!(
+            list.visible_sites(IncludeTests).count(),
+            super::REFERENCE_CAP
+        );
+        assert_eq!(list.omitted_for(IncludeTests), 2);
     }
 
     #[test]

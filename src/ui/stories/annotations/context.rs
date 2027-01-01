@@ -531,7 +531,48 @@ impl Preview {
 
 #[cfg(test)]
 mod tests {
-    use super::{Message, Preview, Tab};
+    use super::{Message, Preview, Tab, Tool};
+
+    #[test]
+    fn test_filter_carries_from_paths_to_reference_groups_and_totals() {
+        use super::super::tests::{click_in, icon};
+        struct Panel(Preview);
+        impl super::StoryState for Panel {
+            fn ui(&mut self, ui: &mut egui::Ui) {
+                self.0.pane(ui, Tool::Context);
+            }
+        }
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let mut panel = Panel(Preview::new(Tab::Paths));
+        let toggle = icon("flask");
+        click_in(&ctx, &mut panel, &toggle, &toggle);
+        click_in(&ctx, &mut panel, "References", "References");
+        let labels = |panel: &mut Panel| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                panel.0.pane(ui, Tool::Context);
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let all = labels(&mut panel);
+        assert!(
+            all.contains("src/other.rs") && all.contains("2 reads, 1 write"),
+            "{all}"
+        );
+        click_in(&ctx, &mut panel, &toggle, &toggle);
+        let filtered = labels(&mut panel);
+        assert!(!filtered.contains("src/other.rs"), "{filtered}");
+        assert!(filtered.contains("1 read, 1 write"), "{filtered}");
+    }
 
     #[test]
     fn linked_chat_divider_only_appears_with_the_answer() {

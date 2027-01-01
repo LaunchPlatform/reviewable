@@ -68,6 +68,14 @@ pub(crate) use references::ReferenceList;
 pub(crate) use references::ReferenceLookup;
 pub(crate) use references::ReferenceSite;
 
+/// Shared filter for caller maps and symbol uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TestVisibility {
+    #[default]
+    ProductionOnly,
+    IncludeTests,
+}
+
 use packed::line_of_byte;
 
 const MAX_SYMBOLS_PER_FILE: usize = 2_000;
