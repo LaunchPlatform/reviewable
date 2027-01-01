@@ -546,6 +546,7 @@ fn text_job(
         );
     };
     for span in spans {
+        let first_section = job.sections.len();
         let mut text = RichText::new(&span.text);
         match span.style {
             Style::Text {
@@ -611,7 +612,7 @@ fn text_job(
         if let Some(edits) = &span.edits {
             edits::highlight(style, &mut job, start, offset, edits.kind, &edits.bytes);
         }
-        for section in &mut job.sections[start..] {
+        for section in &mut job.sections[first_section..] {
             let format = &mut section.format;
             format.line_height = Some(format.font_id.size * 1.45);
             // egui's strong() changes color only. Enlarge the glyphs while keeping
@@ -672,6 +673,21 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align, clicked: &mut Clicked) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoted_tasks_keep_icon_metrics_and_emphasis_on_the_body_line() {
+        let doc = Document::parse("> - [x] **Ready** now");
+        let Block::Line(cell) = &doc.0[0] else {
+            panic!("expected task")
+        };
+        let job = text_job(&egui::Style::default(), &cell.spans, || unreachable!());
+        let icon = &job.sections[0].format;
+        assert!(icon.line_height.is_some());
+        let strong = &job.sections[job.sections.len() - 2].format;
+        let body = &job.sections.last().unwrap().format;
+        assert!(strong.font_id.size > body.font_id.size);
+        assert_eq!(strong.line_height, body.line_height);
+    }
 
     #[test]
     fn quote_bar_spans_paragraphs_and_bullets_but_stops_between_quotes() {
