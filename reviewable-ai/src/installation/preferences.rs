@@ -17,7 +17,7 @@ struct Record {
     provider: String,
     entry: PathBuf,
     target: PathBuf,
-    identity: super::Identity,
+    identity: crate::platform::Identity,
 }
 impl From<&Installation> for Record {
     fn from(cli: &Installation) -> Self {
@@ -59,11 +59,9 @@ fn location(dir: &Path, root: &Checkout, agent: Agent) -> Result<PathBuf> {
                 }
                 let actual = parent.canonicalize().map_err(|_| STORAGE)?;
                 root.outside(parent).map_err(|()| STORAGE)?;
-                if !actual.is_dir() {
+                if !crate::platform::approval_directory(&actual) {
                     return Err(STORAGE);
                 }
-                #[cfg(unix)]
-                crate::worker::check_installation(&actual).map_err(|_| STORAGE)?;
             }
         }
     }
@@ -76,25 +74,7 @@ fn load(dir: &Path, root: &Checkout, agent: Agent) -> Option<Record> {
     if !meta.is_file() || meta.len() > 65536 {
         return None;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.uid() != rustix::process::geteuid().as_raw()
-            || meta.mode() & 0o077 != 0
-            || meta.nlink() != 1
-        {
-            return None;
-        }
-    }
-    let file = fs::File::open(file).ok()?;
-    #[cfg(windows)]
-    if winapi_util::file::information(&file)
-        .ok()?
-        .number_of_links()
-        != 1
-    {
-        return None;
-    }
+    let file = crate::platform::open_approval(&file, &meta)?;
     let record: Record = serde_json::from_reader(std::io::BufReader::new(file)).ok()?;
     (record.provider == binary(agent)).then_some(record)
 }
@@ -200,17 +180,7 @@ fn save(
 }
 
 fn lock(dir: &Path) -> Result<fs::File> {
-    // Windows cannot open a directory as a regular file for locking.
-    #[cfg(windows)]
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(dir.join("approvals.lock"))
-        .map_err(|_| STORAGE)?;
-    #[cfg(not(windows))]
-    let file = fs::File::open(dir).map_err(|_| STORAGE)?;
+    let file = crate::platform::open_lock(dir).map_err(|_| STORAGE)?;
     file.lock().map_err(|_| STORAGE)?;
     Ok(file)
 }

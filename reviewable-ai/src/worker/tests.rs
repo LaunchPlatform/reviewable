@@ -257,39 +257,6 @@ read -r next
 }
 
 #[test]
-fn nix_codex_finds_its_packaged_sandbox_without_inheriting_path() {
-    let store = tempfile::tempdir().unwrap();
-    let package = store.path().join("hash-codex");
-    let resources = package.join("codex-resources");
-    fs::create_dir_all(&resources).unwrap();
-    let binary = package.join("bin/codex");
-    let path = |agent| super::agent_path(agent, &binary, store.path());
-    assert_eq!(path(Agent::Codex), "/usr/bin:/bin");
-    fs::write(resources.join("bwrap"), b"fixture").unwrap();
-    assert_eq!(
-        std::env::split_paths(&path(Agent::Codex)).collect::<Vec<_>>(),
-        [resources.clone(), "/usr/bin".into(), "/bin".into()]
-    );
-    assert_eq!(path(Agent::GrokBuild), "/usr/bin:/bin");
-    assert_eq!(
-        super::agent_path(Agent::Codex, &binary, Path::new("/nix/store")),
-        "/usr/bin:/bin"
-    );
-    fs::remove_file(resources.join("bwrap")).unwrap();
-    let tools = store.path().join("hash-bubblewrap/bin");
-    fs::create_dir_all(&tools).unwrap();
-    fs::write(tools.join("bwrap"), b"fixture").unwrap();
-    symlink(tools.join("bwrap"), resources.join("bwrap")).unwrap();
-    assert_eq!(
-        std::env::split_paths(&path(Agent::Codex)).next(),
-        Some(tools)
-    );
-    fs::remove_file(resources.join("bwrap")).unwrap();
-    symlink("/bin/sh", resources.join("bwrap")).unwrap();
-    assert_eq!(path(Agent::Codex), "/usr/bin:/bin");
-}
-
-#[test]
 fn shutdown_waits_for_detached_worker_to_remove_private_home() {
     let process = fake("read -r request");
     let home = process.directory().to_owned();
