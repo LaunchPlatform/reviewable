@@ -1250,6 +1250,41 @@ mod tests {
     }
 
     #[test]
+    fn remembered_codex_does_not_suggest_connect_when_only_refresh_is_available() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut setup = Setup {
+            deferred: Some(PendingSession::default()),
+            ..Default::default()
+        };
+        let prefs = CliProviderPreferences {
+            catalog: vec!["example-large".into()],
+            selected_model_ids: vec!["example-large".into()],
+            ..Default::default()
+        };
+        let mut frame = || {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                panel(ui, &prefs, &CODEX, &mut setup);
+            })
+        };
+        frame().textures_delta.clear();
+        let labels = frame()
+            .shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            labels.contains("Refresh models") && labels.contains("Available"),
+            "{labels}"
+        );
+        assert!(!labels.contains("Connect to discover"), "{labels}");
+    }
+
+    #[test]
     fn remembered_codex_restores_efforts_until_the_next_verified_catalog() {
         let mut settings = CliProviders::default();
         let mut registry = ModelRegistry::default();
