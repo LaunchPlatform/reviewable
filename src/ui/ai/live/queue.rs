@@ -1,7 +1,7 @@
 //! Keep source snapshots in the window. Restarting never sends queued work.
+use super::history;
 use super::{Context, RequestStatus, Source, State};
 use crate::ui::ai::Document;
-use reviewable_ai::provider::Turn;
 use std::sync::Arc;
 
 pub(super) struct Waiting {
@@ -36,10 +36,11 @@ impl State {
                 .and_then(|d| d.view.pull.as_ref());
             conversation.title = title(&first.question, pull.map(|p| p.title.as_str()));
         }
-        let Some(m) = conversation.turns.last_mut() else {
+        let Some((m, prior)) = conversation.turns.split_last_mut() else {
             return;
         };
         m.repo = repo;
+        m.reply_to = history::parent(prior, m);
         m.status = RequestStatus::Queued;
         self.live.queue.push(Waiting {
             id,
@@ -94,53 +95,6 @@ impl State {
             self.dirty = true;
         }
     }
-
-    pub(super) fn history_for(&self, chat: usize, id: u64) -> Vec<Turn> {
-        let turns = &self.chat_and_notes.tool_tabs.chats[chat].turns;
-        let Some(index) = turns.iter().rposition(|m| m.id == id) else {
-            return Vec::new();
-        };
-        let current = &turns[index];
-        // Inline Reply targets the newest completed answer for this local note.
-        // Keep the marker on the request-local copy so it expires with the turn.
-        let mut reply_note_key = current.note_key.filter(|_| {
-            current.resume.is_none() && current.revision.is_none() && current.hover.is_none()
-        });
-        // Retain intervening context, but only mark answers preceding the
-        // original question, even when retrying an earlier retry.
-        let mut retry_of = current.retry_of;
-        let mut room = super::MAX;
-        let mut history = Vec::new();
-        for m in turns[..index].iter().rev() {
-            if retry_of == Some(m.id) {
-                retry_of = m.retry_of;
-            }
-            if m.status != RequestStatus::Complete
-                || !m.conversational
-                || m.repo != current.repo
-                || m.answer.trim().is_empty()
-            {
-                continue;
-            }
-            let user = m.prompt.as_deref().unwrap_or(&m.question);
-            let prefix =
-                if retry_of.is_none() && reply_note_key.is_some() && m.note_key == reply_note_key {
-                    reply_note_key = None;
-                    "[Reply target of the final user message]\n"
-                } else {
-                    ""
-                };
-            let Some(left) = room.checked_sub(user.len() + prefix.len() + m.answer.len()) else {
-                break;
-            };
-            room = left;
-            history.push(Turn {
-                user: user.into(),
-                assistant: format!("{prefix}{}", m.answer),
-            });
-        }
-        history
-    }
 }
 
 // A local title never needs an extra inference or uploads PR metadata.
@@ -189,48 +143,5 @@ fn title(question: &str, pull: Option<&str>) -> String {
         format!("{} · {}", part(question, 3, 19), part(pr, 3, 16))
     } else {
         part(question, 5, 32)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{RequestStatus, State};
-    use crate::ui::ai::ComposerDraft;
-
-    #[test]
-    fn reply_marks_only_the_latest_answer_for_its_note_for_one_request() {
-        let mut state = State::default();
-        for (note_key, answer) in [
-            (Some(7), "Original answer"),
-            (Some(7), "Homebrew on macOS"),
-            (Some(8), "Unrelated answer"),
-            (None, "Chat answer"),
-        ] {
-            let id = state
-                .chat_and_notes
-                .submit(note_key, ComposerDraft::default());
-            let turn = state.chat_and_notes.turn(id).unwrap();
-            turn.status = RequestStatus::Complete;
-            turn.answer = answer.into();
-        }
-        let reply = state
-            .chat_and_notes
-            .submit(Some(7), ComposerDraft::default());
-        let mut history = state.history_for(0, reply);
-        history.reverse();
-        let input = super::super::cli::prompt("", "Do we support that?", None, &history);
-        assert_eq!(input.matches("Homebrew on macOS").count(), 1);
-        assert_eq!(input.matches("Reply target").count(), 1);
-        assert!(input.contains(
-            r#"{"assistant":"[Reply target of the final user message]\nHomebrew on macOS"}"#
-        ));
-
-        let plain = state.chat_and_notes.submit(None, ComposerDraft::default());
-        let history = state.history_for(0, plain);
-        assert!(
-            history
-                .iter()
-                .all(|turn| !turn.assistant.contains("Reply target"))
-        );
     }
 }

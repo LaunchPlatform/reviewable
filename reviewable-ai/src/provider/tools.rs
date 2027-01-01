@@ -28,6 +28,11 @@ pub enum Outcome {
 
 /// A request's explicitly authorized capabilities.
 pub trait Host {
+    /// Usage for the current request, including every lookup round.
+    fn usage(&self) -> super::UsageLog {
+        super::UsageLog::default()
+    }
+
     /// Chat Completions function definitions.
     fn definitions(&self) -> Vec<Value>;
     /// Validate the entire argument object before taking action.
@@ -141,7 +146,7 @@ enum Step {
 }
 
 trait Conversation {
-    async fn next(&mut self) -> Result<Step>;
+    async fn next(&mut self, usage: &super::UsageLog) -> Result<Step>;
     fn evidence(&mut self, call: &Call, result: &str) -> Result<()>;
 }
 
@@ -154,7 +159,7 @@ async fn drive(
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled");
         }
-        let (call, prefix) = match session.next().await? {
+        let (call, prefix) = match session.next(&host.usage()).await? {
             Step::Answer(text) => return Ok(Reply::Text(text)),
             Step::Invoke(call, prefix) => (call, prefix),
         };
@@ -188,11 +193,12 @@ struct Chat<'a> {
     prompt_len: usize,
 }
 impl Conversation for Chat<'_> {
-    async fn next(&mut self) -> Result<Step> {
+    async fn next(&mut self, usage: &super::UsageLog) -> Result<Step> {
         let req = client()?
             .post(format!("{}/chat/completions", self.target.api_root))
             .json(&self.body);
         let data = json_body(checked_with_hint(authorize(self.key, req), REJECTED).await?).await?;
+        usage.record(super::InputUsage::chat(&data["usage"]));
         let choice = &data["choices"][0];
         let calls = &choice["message"]["tool_calls"];
         if calls.is_null() || calls.as_array().is_some_and(Vec::is_empty) {
@@ -337,7 +343,10 @@ mod tests {
     async fn last_round_cannot_send_an_unused_web_request() {
         struct Repeat;
         impl Conversation for Repeat {
-            fn next(&mut self) -> impl Future<Output = Result<Step>> {
+            fn next(
+                &mut self,
+                _: &crate::provider::UsageLog,
+            ) -> impl Future<Output = Result<Step>> {
                 std::future::ready(Ok(Step::Invoke(
                     Call {
                         name: "fetch_url".into(),

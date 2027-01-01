@@ -675,3 +675,15 @@ fn unavailable_effort_default_never_becomes_a_request_override() {
         assert!(options.default.is_none());
     }
 }
+
+#[test]
+fn reports_current_turn_usage_instead_of_the_thread_total() {
+    let mut f = transcript();
+    f.replies.insert(7,json!({"method":"thread/tokenUsage/updated","params":{"threadId":"thread","turnId":"turn","tokenUsage":{"last":{"inputTokens":55,"cachedInputTokens":34},"total":{"inputTokens":100}}}}));
+    let mut client = Client::new(&mut f);
+    cli_backend(&choice(), &mut client)
+        .answer("question", &AtomicBool::new(false), |_| {})
+        .unwrap();
+    assert_eq!(client.usage.input, Some(55));
+    assert_eq!(client.usage.cached, Some(34));
+}

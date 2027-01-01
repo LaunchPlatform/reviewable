@@ -25,6 +25,8 @@ pub(super) type Activity = Arc<[OnceLock<super::ToolCall>; ROUNDS * super::live:
 
 #[derive(Default)]
 pub(super) struct Actions {
+    pub usage: reviewable_ai::provider::UsageLog,
+    pub history: Option<super::live::history::History>,
     pub destination: String,
     pub explain: bool,
     pub access: Option<reviewable_ai::provider::Access>,
@@ -86,6 +88,12 @@ impl Actions {
                     web::destination(field(args, "url")?)?
                 ),
             ),
+            "read_message" | "read_thread" if self.history.is_some() => (
+                access.files,
+                format!(
+                    "Share earlier questions and answers from this chat and repository?\n{name} {args}"
+                ),
+            ),
             "read_file" | "search_review" => {
                 let files = self.files.as_ref().ok_or(DENIED)?;
                 let scope = if name == "search_review" {
@@ -133,6 +141,9 @@ impl Actions {
             }
         }
         let mut text = match name {
+            "read_message" | "read_thread" => {
+                self.history.as_ref().ok_or(DENIED)?.lookup(name, args)?
+            }
             "fetch_url" => page_text(&web::fetch(field(args, "url")?, cancel)?),
             "read_file" => self.files.as_ref().ok_or(DENIED)?.read(
                 field(args, "path")?,
@@ -160,6 +171,10 @@ impl Actions {
             return tools;
         };
         let string = json!({"type":"string"});
+        if self.history.is_some() && access.files != Permission::Off {
+            tools.push(definition("read_message","Read an earlier turn in this chat and repository. For missing reply_to=tN use turn tN and byte offset 0. Follow Next offset for more.",&json!({"turn":string,"offset":{"type":"integer","minimum":0}})));
+            tools.push(definition("read_thread","Read up to four excerpts ending at turn tN for the same AI annotation in this chat and repository.",&json!({"turn":string})));
+        }
         if access.web != Permission::Off {
             tools.push(definition("fetch_url","Read a public HTTPS page. Never send private source, keys or conversation text in URLs.",&json!({"url":string})));
         }
@@ -266,6 +281,9 @@ fn evidence<'a>(lines: impl Iterator<Item = (&'a str, u64)>) -> Outcome {
     Outcome::Evidence(text)
 }
 impl Host for Actions {
+    fn usage(&self) -> reviewable_ai::provider::UsageLog {
+        self.usage.clone()
+    }
     fn definitions(&self) -> Vec<Value> {
         let mut tools = self.lookup_tools();
         if self.explain {
@@ -317,6 +335,8 @@ impl Host for Actions {
     fn invoke(&mut self, name: &str, args: &Value, cancel: &AtomicBool) -> Result<Outcome> {
         let arguments = args.to_string();
         let known = [
+            "read_message",
+            "read_thread",
             "read_file",
             "search_review",
             "fetch_url",
@@ -344,18 +364,24 @@ impl Host for Actions {
                 }
                 call
             });
-        let count = if matches!(name, "read_source" | "read_file") {
+        let count = if matches!(name, "read_source" | "read_file" | "read_message") {
             2
         } else {
             1
         };
         let outcome = if known.is_none()
-            || (self.explain && !matches!(name, "fetch_url" | "read_file" | "search_review"))
-        {
+            || (self.explain
+                && !matches!(
+                    name,
+                    "fetch_url" | "read_file" | "search_review" | "read_message" | "read_thread"
+                )) {
             Err(DENIED)
         } else if arguments.len() > 16384 || args.as_object().is_none_or(|v| v.len() != count) {
             Err(INVALID)
-        } else if matches!(name, "read_file" | "search_review" | "fetch_url") {
+        } else if matches!(
+            name,
+            "read_file" | "search_review" | "fetch_url" | "read_message" | "read_thread"
+        ) {
             self.additional(name, args, call.ok_or(DENIED)?, cancel)
         } else {
             self.perform(name, args, cancel)

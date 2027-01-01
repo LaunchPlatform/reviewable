@@ -1,6 +1,8 @@
 //! API inference. All I/O and response parsing stays on a cancellable worker.
 pub mod context;
 pub mod tools;
+mod usage;
+pub use usage::{InputUsage, UsageLog};
 pub mod web;
 pub use super::models::{Access, ApiModelConfig, Permission, Protocol};
 use serde_json::{Value, json};
@@ -93,7 +95,19 @@ pub fn conversation<'a>(
     system: &'a str,
     history: &'a [Turn],
 ) -> impl crate::Backend {
+    measured_conversation(target, session_key, system, history, UsageLog::default())
+}
+
+/// Record provider usage for the supplied conversation.
+pub fn measured_conversation<'a>(
+    target: &'a ApiModelConfig,
+    session_key: Option<String>,
+    system: &'a str,
+    history: &'a [Turn],
+    usage: UsageLog,
+) -> impl crate::Backend {
     ApiBackend {
+        usage,
         history,
         system,
         target,
@@ -102,6 +116,7 @@ pub fn conversation<'a>(
 }
 
 struct ApiBackend<'a> {
+    usage: UsageLog,
     history: &'a [Turn],
     system: &'a str,
     target: &'a ApiModelConfig,
@@ -123,6 +138,7 @@ impl crate::Backend for ApiBackend<'_> {
                     text: prompt,
                 },
                 update,
+                &self.usage,
             ),
         )
     }
@@ -301,6 +317,7 @@ fn answer(data: &Value) -> Result<String> {
 
 #[derive(Default)]
 struct Stream {
+    usage: InputUsage,
     buffer: Vec<u8>,
     text: String,
     done: bool,
@@ -332,6 +349,9 @@ impl Stream {
                 if !event["error"].is_null() {
                     return Err(INVALID);
                 }
+                if event["usage"].is_object() {
+                    self.usage = InputUsage::chat(&event["usage"]);
+                }
                 let choice = &event["choices"][0];
                 finish(&choice["finish_reason"])?;
                 let delta = &choice["delta"];
@@ -361,10 +381,11 @@ async fn send(
     system: &str,
     prompt: Prompt<'_>,
     mut update: impl FnMut(&str),
+    usage: &UsageLog,
 ) -> Result<String> {
     if m.protocol == Protocol::BedrockConverse {
         #[cfg(feature = "bedrock")]
-        return super::bedrock::send(m, system, prompt, update).await;
+        return super::bedrock::send(m, system, prompt, update, usage).await;
         #[cfg(not(feature = "bedrock"))]
         return Err("This build does not include Bedrock support.");
     }
@@ -373,7 +394,9 @@ async fn send(
         .json(&payload(m, system, prompt));
     let mut response = checked(authorize(key, req)).await?;
     if !m.stream {
-        return answer(&json_body(response).await?);
+        let body = json_body(response).await?;
+        usage.record(InputUsage::chat(&body["usage"]));
+        return answer(&body);
     }
     let mut stream = Stream::default();
     while let Some(chunk) = response.chunk().await.map_err(|e| network(&e))? {
@@ -383,6 +406,7 @@ async fn send(
             update(&stream.text[previous..]);
         }
         if stream.done && !stream.text.trim().is_empty() {
+            usage.record(stream.usage);
             return Ok(stream.text);
         }
     }

@@ -138,7 +138,7 @@ impl<'a> Session<'a> {
 }
 
 impl Conversation for Session<'_> {
-    async fn next(&mut self) -> Result<Step> {
+    async fn next(&mut self, usage: &crate::provider::UsageLog) -> Result<Step> {
         let request = self
             .client
             .converse()
@@ -160,6 +160,7 @@ impl Conversation for Session<'_> {
                 failure(&e)
             }
         })?;
+        usage.record(crate::provider::InputUsage::bedrock(response.usage()));
         let message = response
             .output()
             .ok_or(BAD)?

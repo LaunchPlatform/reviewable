@@ -40,6 +40,7 @@ pub fn connect(process: Process) -> Result<impl CliSession> {
     Ok(Grok {
         io: process,
         ready: None,
+        usage: crate::provider::InputUsage::default(),
     })
 }
 
@@ -54,6 +55,7 @@ pub fn probe(process: Process, cancel: &AtomicBool) -> Result<()> {
     Grok {
         io: process,
         ready: None,
+        usage: crate::provider::InputUsage::default(),
     }
     .initialize(cancel)
     .map(|_| ())
@@ -183,6 +185,7 @@ impl Signed {
         let mut provider = Grok {
             io: process,
             ready: None,
+            usage: crate::provider::InputUsage::default(),
         };
         provider.login(cancel, open)?;
         provider.io.authenticated = true;
@@ -194,6 +197,10 @@ impl Signed {
         self.0.discover(cancel)
     }
 
+    pub(crate) fn usage(&self) -> crate::provider::InputUsage {
+        self.0.usage
+    }
+
     pub(crate) fn answer(
         &mut self,
         choice: &crate::CliModelChoice,
@@ -202,6 +209,7 @@ impl Signed {
         update: impl FnMut(&str),
     ) -> Result<String> {
         use crate::Backend;
+        self.0.usage = crate::provider::InputUsage::default();
         self.0.io.begin_turn();
         crate::cli_backend(choice, &mut self.0).answer(prompt, cancel, update)
     }
@@ -215,6 +223,7 @@ struct Ready {
 struct Grok<T> {
     io: T,
     ready: Option<Ready>,
+    usage: crate::provider::InputUsage,
 }
 
 fn identifier(value: &Value) -> Result<&str> {
@@ -475,7 +484,13 @@ impl<T: Transport> Grok<T> {
             let event = self.io.receive(cancel)?;
             check(cancel)?;
             if event.get("id").is_some() {
-                return match response(&event, 4)?["stopReason"].as_str() {
+                let result = response(&event, 4)?;
+                let usage = &result["usage"];
+                self.usage = crate::provider::InputUsage {
+                    input: usage["inputTokens"].as_u64(),
+                    cached: usage["cachedReadTokens"].as_u64(),
+                };
+                return match result["stopReason"].as_str() {
                     Some("end_turn") if !answer.trim().is_empty() => Ok(answer),
                     Some("cancelled") => Err(CANCELLED),
                     _ => Err("Grok Build stopped without a complete answer."),

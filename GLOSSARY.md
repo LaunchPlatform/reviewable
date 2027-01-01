@@ -116,6 +116,7 @@ comes from **Before**, even when you open it in the Unified popup.
 | --- | --- |
 | **Chat / chat tab** | A local conversation and its visible tab in AI. The **active chat** receives inline questions. Selecting References can leave the same chat active. |
 | **Chat turn** | One question with its status, answer and associated activity. A **request** is an attempt to get a response. A CLI can start a fresh provider session while Reviewable retains the conversation. |
+| **Turn reference / reply target** | A turn reference identifies a chat turn in model input. The reply target is the earlier turn whose answer the new question follows. An inline reply links turns on the same local note within one chat and repository. |
 | **Quote / model input** | A quote attaches selected text and a source label to a draft. **Add to chat** stages it. **Explain** sends it. Model input may also include surrounding code and earlier turns within the model's **context window** (token budget). |
 | **Model provider** | An integration that makes AI models available (`ModelProvider`). An **API provider** uses a configured endpoint or Bedrock. A **CLI provider** uses an approved executable such as Codex CLI or Grok Build. |
 | **Provider kind** | How Reviewable connects. `ProviderKind` is either `Api` or `Cli`. |

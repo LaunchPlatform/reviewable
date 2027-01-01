@@ -101,7 +101,20 @@ fn load(path: &std::path::Path) -> io::Result<ChatAndNoteState> {
     }
     let cancel = AtomicBool::new(false);
     for c in &mut chat_and_notes.tool_tabs.chats {
+        let mut earlier = std::collections::HashMap::new();
         for m in &mut c.turns {
+            if let Some(id) = m.reply_to
+                && (m.note_key.is_none()
+                    || earlier.get(&id) != Some(&(m.note_key, m.repo.as_deref())))
+            {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            if m.conversational
+                && m.status == RequestStatus::Complete
+                && !m.answer.trim().is_empty()
+            {
+                earlier.insert(m.id, (m.note_key, m.repo.as_deref()));
+            }
             match m.status {
                 RequestStatus::Queued | RequestStatus::Pending => {
                     m.status = RequestStatus::Cancelled;
@@ -522,7 +535,7 @@ mod tests {
         );
         assert_eq!(restored.chat_and_notes.tool_tabs.chats.len(), 1);
         let m = &restored.chat_and_notes.tool_tabs.chats[0].turns[0];
-        assert_eq!(m.question, "Keep my question");
+        assert_eq!(m.question.as_ref(), "Keep my question");
         assert_eq!(m.model_display_name, "Fast");
         let mut models = restored.chat_and_notes.models.clone();
         models.connect(reviewable_ai::CliProvider::Codex, "different");
@@ -604,8 +617,29 @@ mod tests {
         let mut restored = load(&path).unwrap();
         let turn = restored.turn(id).unwrap();
         assert_eq!(turn.thinking, "");
-        assert_eq!(turn.answer, "<think>details</think>\nAnswer");
+        assert_eq!(turn.answer.as_ref(), "<think>details</think>\nAnswer");
         assert_eq!(turn.model_display_name, "Local · Work · Reviewed side");
+    }
+
+    #[test]
+    fn restored_reply_requires_a_preceding_answer_for_the_same_note_and_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(HISTORY_FILE);
+        let mut book = ChatAndNoteState::default();
+        let first = book.submit(Some(7), ComposerDraft::default());
+        let t = book.turn(first).unwrap();
+        t.status = RequestStatus::Complete;
+        t.answer = "Homebrew".into();
+        let reply = book.submit(Some(7), ComposerDraft::default());
+        book.turn(reply).unwrap().reply_to = Some(first);
+        write(&path, &book).unwrap();
+        assert_eq!(
+            load(&path).unwrap().turn(reply).unwrap().reply_to,
+            Some(first)
+        );
+        book.turn(first).unwrap().repo = Some("other".into());
+        write(&path, &book).unwrap();
+        assert!(load(&path).is_err());
     }
 
     #[test]

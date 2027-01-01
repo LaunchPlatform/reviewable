@@ -29,7 +29,17 @@ pub(in crate::ui) struct Console {
     serial: u64,
 }
 
+#[derive(Clone, Copy, Default, serde::Serialize)]
+struct HistoryStats {
+    history_turns: usize,
+    history_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply_target: Option<&'static str>,
+}
+
 struct Trace {
+    history: HistoryStats,
+    usage: provider::UsageLog,
     tools: super::actions::Log,
     id: u64,
     serial: u64,
@@ -61,6 +71,14 @@ enum Scope<'a> {
 }
 
 impl Trace {
+    fn retrievals(&self) -> usize {
+        self.tools
+            .iter()
+            .filter_map(OnceLock::get)
+            .filter(|e| matches!(e.name, "read_message" | "read_thread"))
+            .count()
+    }
+
     fn connection_label(&self) -> &'static str {
         match self.protocol {
             None => "CLI provider",
@@ -91,6 +109,25 @@ impl Trace {
             self.system.len() + self.prompt.len(),
             self.answer.len()
         );
+        let stats = self.history;
+        let usage = self.usage.snapshot();
+        let _ = writeln!(
+            out,
+            "History per part: {} turns, {} bytes | reply target: {} | history calls: {}",
+            stats.history_turns,
+            stats.history_bytes,
+            stats.reply_target.unwrap_or("none"),
+            self.retrievals()
+        );
+        if let Some(bytes) = self.body.get() {
+            let _ = writeln!(out, "Initial request JSON: {} bytes", bytes.len());
+        }
+        if let Some(input) = usage.input {
+            let _ = writeln!(out, "Input tokens: {input}");
+        }
+        if let Some(cached) = usage.cached {
+            let _ = writeln!(out, "Cached input tokens: {cached}");
+        }
         for event in self.tools.iter().filter_map(OnceLock::get) {
             let _ = writeln!(out, "Tool {} · {}", event.name, event.status);
         }
@@ -152,6 +189,8 @@ impl Console {
         self.serial += 1;
         let body = Arc::new(OnceLock::new());
         self.traces.push(Trace {
+            history: HistoryStats::default(),
+            usage: provider::UsageLog::default(),
             tools: Arc::default(),
             id,
             serial: self.serial,
@@ -191,6 +230,20 @@ impl Console {
             error: String::new(),
         });
         body
+    }
+
+    pub(super) fn record_history(
+        &mut self,
+        turns: &[provider::Turn],
+        reply_target: Option<&'static str>,
+    ) -> provider::UsageLog {
+        let trace = self.traces.last_mut().expect("just began request");
+        trace.history = HistoryStats {
+            history_turns: turns.len(),
+            history_bytes: turns.iter().map(|t| t.user.len() + t.assistant.len()).sum(),
+            reply_target,
+        };
+        trace.usage.clone()
     }
 
     pub(super) fn attach_tools(&mut self, id: u64, log: super::actions::Log) {
@@ -675,7 +728,7 @@ mod tests {
             let message = s.chat_and_notes.turn(id).unwrap();
             assert_eq!(message.status, RequestStatus::Complete);
             if !prefix.starts_with("<think>") {
-                assert_eq!(message.answer, prefix);
+                assert_eq!(message.answer.as_ref(), prefix);
             } else if prefix.ends_with("</think>") {
                 assert!(
                     !message.answer.is_empty(),

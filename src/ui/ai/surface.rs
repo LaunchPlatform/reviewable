@@ -395,7 +395,7 @@ fn response_body(
                 *action = Some(TurnAction::Retry(m.id));
             }
             if ui.add(kit::button("Copy question")).clicked() {
-                ui.ctx().copy_text(m.question.clone());
+                ui.ctx().copy_text(m.question.to_string());
             }
         });
         if let Some(reason) = m.retry_notice {
@@ -533,11 +533,11 @@ impl State {
             return;
         };
         match action {
-            Edit(_) => m.edit = Some(m.question.clone()),
+            Edit(_) => m.edit = Some(m.question.to_string()),
             Discard(_) => m.edit = None,
             Save(_) => {
                 if let Some(text) = m.edit.take() {
-                    m.question = text;
+                    m.question = text.into();
                     self.dirty = true;
                 }
             }

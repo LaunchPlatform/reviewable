@@ -60,7 +60,10 @@ struct Request {
 }
 enum Event {
     Chunk(String),
-    Done(std::result::Result<String, String>),
+    Done(
+        std::result::Result<String, String>,
+        crate::provider::InputUsage,
+    ),
 }
 
 /// Authenticated session handle. Never included in history or the HTTP registry.
@@ -199,9 +202,9 @@ impl Connection {
                     sync(&client, &account.account);
                     // Only an explicit rejection of an unstarted turn leaves
                     // the wire synchronized. User Retry goes through discovery again.
-                    let code = match &mut client {
-                        Client::Codex(c) => c.take_rejection(),
-                        Client::Grok(_) => None,
+                    let (code, usage) = match &mut client {
+                        Client::Codex(c) => (c.take_rejection(), c.usage()),
+                        Client::Grok(g) => (None, g.usage()),
                     };
                     let retryable = matches!(code, Some(-32001 | -32602));
                     let failed = result.is_err() && !retryable;
@@ -223,7 +226,7 @@ impl Connection {
                         }
                         None => reason.to_owned(),
                     });
-                    let _ = request.output.send(Event::Done(result));
+                    let _ = request.output.send(Event::Done(result, usage));
                     if failed {
                         break;
                     }
@@ -346,7 +349,30 @@ impl Connection {
         effort: Option<&str>,
         prompt: &str,
         cancel: &AtomicBool,
+        update: impl FnMut(&str),
+    ) -> std::result::Result<String, String> {
+        self.answer_measured(
+            model,
+            effort,
+            prompt,
+            cancel,
+            update,
+            &crate::provider::UsageLog::default(),
+        )
+    }
+
+    /// Send a turn and record only provider-reported numeric token counts.
+    ///
+    /// # Errors
+    /// Rejects unsupported efforts and expired sessions without fallback.
+    pub fn answer_measured(
+        &self,
+        model: &str,
+        effort: Option<&str>,
+        prompt: &str,
+        cancel: &AtomicBool,
         mut update: impl FnMut(&str),
+        usage: &crate::provider::UsageLog,
     ) -> std::result::Result<String, String> {
         if effort.is_some_and(|level| !self.efforts(model).iter().any(|v| v == level)) {
             return Err("Unsupported reasoning effort.".into());
@@ -375,7 +401,10 @@ impl Connection {
             }
             match rx.recv_timeout(Duration::from_millis(20)) {
                 Ok(Event::Chunk(text)) => update(&text),
-                Ok(Event::Done(result)) => return result,
+                Ok(Event::Done(result, report)) => {
+                    usage.record(report);
+                    return result;
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err(CLOSED.into()),
             }
