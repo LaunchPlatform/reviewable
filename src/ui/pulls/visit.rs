@@ -4,6 +4,7 @@ use super::{CommitSelection, Event, State, Tab};
 use crate::git::CompareKind;
 use crate::shell::{InternalPage, PullVisit, ViewKind, ViewSnapshot};
 use crate::ui::context::panel::ContextPane;
+use crate::ui::text_view::PatchNavigation;
 use reviewable_model::address::encode_path;
 
 #[derive(Default)]
@@ -19,6 +20,7 @@ pub(super) struct Visit {
 
 impl State {
     pub(in crate::ui) fn detach(&mut self) {
+        self.viewer.get_mut().cancel_navigation();
         self.visit.restoring = true;
     }
 
@@ -145,17 +147,40 @@ impl State {
         }
     }
 
-    pub(in crate::ui) fn take_definition_tab(&mut self) -> Option<ViewSnapshot> {
-        if let Some(view) = self.viewer.get_mut().dependency_tab.take() {
-            return Some(*view);
+    pub(in crate::ui) fn take_navigation(&mut self, tab: u64) -> Option<PatchNavigation> {
+        let viewer = self.viewer.get_mut();
+        if self.visit.restoring || self.visit.tab != Some(tab) {
+            viewer.cancel_navigation();
+            return None;
         }
-        let (pane, file) = self.viewer.get_mut().definition_tab.take()?;
-        self.jump_view(pane, file)
+        viewer.navigation.take()
     }
 
-    pub(in crate::ui) fn take_destination(&mut self) -> Option<ViewSnapshot> {
-        let file = self.viewer.get_mut().destination.take()?;
-        self.jump_view(ContextPane::Current, file)
+    pub(in crate::ui) fn patch_location(
+        &self,
+        pane: ContextPane,
+        line: u32,
+        span: Option<(usize, usize)>,
+    ) -> Option<ViewSnapshot> {
+        if let Some(i) = self.file {
+            return self.diff_at(i, pane, line, span);
+        }
+        let mut file = self.browser.target.clone()?;
+        file.line = line;
+        file.span = span;
+        self.snapshot_at(None, Some(file))
+    }
+
+    pub(in crate::ui) fn local_destination(
+        &mut self,
+        jump: crate::ui::text_view::Jump,
+    ) -> Option<ViewSnapshot> {
+        let dest = self.patch_location(jump.pane, jump.line, jump.span)?;
+        if let Some(file) = &mut self.browser.target {
+            file.line = jump.line;
+            file.span = jump.span;
+        }
+        Some(dest)
     }
 
     /// Follow portable AI citations using the same destinations as code navigation.
@@ -249,7 +274,11 @@ impl State {
         Some(view)
     }
 
-    fn jump_view(&self, pane: ContextPane, file: crate::shell::PullFile) -> Option<ViewSnapshot> {
+    pub(in crate::ui) fn jump_view(
+        &self,
+        pane: ContextPane,
+        file: crate::shell::PullFile,
+    ) -> Option<ViewSnapshot> {
         let before = pane == ContextPane::Before;
         // Before symbols come from this file's old blob. Use its comparison
         // path even if the PR renamed it. Head symbols may be in another file.
@@ -459,33 +488,41 @@ impl State {
         }
     }
 
+    // Once paint has consumed initial_line, the tab owns the exact location.
+    // Keep it across background refreshes and non-navigation sidebar actions.
+    pub(in crate::ui) fn refreshed_snapshot(&self, view: &ViewSnapshot) -> Option<ViewSnapshot> {
+        let mut next = self.snapshot()?;
+        if view.kind == next.kind
+            && view.path == next.path
+            && view.base == next.base
+            && view.review == next.review
+            && (view.hunk_index == next.hunk_index
+                || self
+                    .viewer
+                    .borrow()
+                    .initial_line
+                    .is_some_and(|(line, _)| line == view.line))
+            && (view.highlight_side.is_some()
+                || view.pull.as_ref().is_some_and(|p| p.comment_id.is_some()))
+            && next.pull.as_ref().is_some_and(|p| p.file.is_none())
+        {
+            next.highlight_side = view.highlight_side;
+            next.line = view.line;
+            if let Some(p) = next.pull.as_mut() {
+                p.comment_id = view.pull.as_ref().and_then(|v| v.comment_id.clone());
+                p.diff_span = view.pull.as_ref().and_then(|v| v.diff_span);
+            }
+        }
+        Some(next)
+    }
+
     pub(in crate::ui) fn update_visit(&mut self, id: u64, view: &mut ViewSnapshot) {
         if self.visit.restoring || self.visit.tab != Some(id) {
             return;
         }
         if self.visit.changed
-            && let Some(mut next) = self.snapshot()
+            && let Some(next) = self.refreshed_snapshot(view)
         {
-            if view.path == next.path
-                && view.base == next.base
-                && view.review == next.review
-                && (view.hunk_index == next.hunk_index
-                    || self
-                        .viewer
-                        .borrow()
-                        .initial_line
-                        .is_some_and(|(line, _)| line == view.line))
-                && (view.highlight_side.is_some()
-                    || view.pull.as_ref().is_some_and(|p| p.comment_id.is_some()))
-                && next.pull.as_ref().is_some_and(|p| p.file.is_none())
-            {
-                next.highlight_side = view.highlight_side;
-                next.line = view.line;
-                if let Some(p) = next.pull.as_mut() {
-                    p.comment_id = view.pull.as_ref().and_then(|v| v.comment_id.clone());
-                    p.diff_span = view.pull.as_ref().and_then(|v| v.diff_span);
-                }
-            }
             *view = next;
             self.visit.changed = false;
         }
@@ -528,15 +565,16 @@ fn definition_tabs_keep_the_comparison_and_leave_the_original_untouched() {
         (ContextPane::Current, "src/diff.rs"),
         (ContextPane::Current, "helper.rs"),
     ] {
-        state.viewer.get_mut().definition_tab = Some((
-            pane,
-            crate::shell::PullFile {
-                path: path.into(),
-                line: 2,
-                span: None,
-            },
-        ));
-        let view = state.take_definition_tab().unwrap();
+        let view = state
+            .jump_view(
+                pane,
+                crate::shell::PullFile {
+                    path: path.into(),
+                    line: 2,
+                    span: None,
+                },
+            )
+            .unwrap();
         assert_eq!(view.review, "reviewed-head");
         assert_eq!(view.line, 2);
         if path == "helper.rs" {
@@ -563,29 +601,193 @@ fn definition_tabs_keep_the_comparison_and_leave_the_original_untouched() {
     }
 }
 
-#[test]
-fn pr_context_cross_file_jump_stays_in_diff() {
-    use crate::ui::{Cmd, ReviewApp};
-    let mut app = ReviewApp::new(None);
-    app.pulls = State::sample();
+#[cfg(test)]
+fn review_diff(state: State) -> crate::ui::ReviewApp {
+    let mut app = crate::ui::ReviewApp::new(None);
     app.session = Some(crate::ui::fixtures::file_session(
         ".".into(),
         crate::symbols::SymbolIndex::default(),
         "local.rs",
         "local",
     ));
+    app.pulls = state;
     app.pulls.generation = 1;
+    app.navigate(
+        &app.pulls.snapshot().unwrap(),
+        crate::ui::tabs::TabTarget::Current,
+    );
     app.pulls.select_file(0);
+    app.pulls.viewer.get_mut().split = true;
     app.navigate(
         &app.pulls.snapshot().unwrap(),
         crate::ui::tabs::TabTarget::Current,
     );
     app.pulls.remember(app.tabs.active().id);
-    app.pulls.viewer.get_mut().destination = Some(crate::shell::PullFile {
-        path: "src/diff.rs".into(),
-        line: 3,
-        span: Some((0, 4)),
-    });
+    app
+}
+
+#[test]
+fn pr_definition_history_returns_to_clicked_impl_before_overview() {
+    use crate::ui::Cmd;
+    let ctx = egui::Context::default();
+    let mut app = review_diff(State::sample_with_patch(
+        "@@ -1,2 +1,3 @@\n pub(super) struct Document {}\n impl Document {}\n+// change",
+    ));
+    // Both lines are visible. Repeating the click must not add a second Back stop.
+    for _ in 0..2 {
+        let mut viewer = app.pulls.viewer.borrow_mut();
+        viewer.ctrl_click_in_diff(app.pulls.review_document().unwrap(), 1, 2, 8);
+        drop(viewer);
+        app.poll_background(&ctx);
+        assert_eq!(app.tabs.active().view.line, 1);
+    }
+    app.apply(Cmd::PullRequest(Event::Expand(248)));
+    for (cmd, expected) in [(Cmd::Back, 2), (Cmd::Forward, 1), (Cmd::Back, 2)] {
+        app.apply(cmd);
+        app.poll_background(&ctx);
+        let view = &app.tabs.active().view;
+        assert_eq!(view.path, "src/nav.rs");
+        assert_eq!((view.highlight_side, view.line), (Some(1), expected));
+        assert_eq!(
+            app.pulls.viewer.borrow().initial_line,
+            Some((expected, None))
+        );
+    }
+    app.apply(Cmd::Back);
+    assert_eq!(
+        app.tabs.active().view.kind,
+        ViewKind::Internal(InternalPage::PullRequest(248))
+    );
+}
+
+#[test]
+fn same_definition_from_another_usage_returns_to_the_new_line() {
+    let mut app = review_diff(State::sample_with_patch(
+        "@@ -1,2 +1,3 @@\n struct Document {}\n impl Document {}\n+fn use_it(_: Document) {}",
+    ));
+    for (line, column) in [(2, 8), (3, 15)] {
+        app.pulls.viewer.borrow_mut().ctrl_click_in_diff(
+            app.pulls.review_document().unwrap(),
+            1,
+            line,
+            column,
+        );
+        app.poll_background(&egui::Context::default());
+        assert_eq!(app.tabs.active().view.line, 1);
+    }
+    for line in [3, 2] {
+        app.apply(crate::ui::Cmd::Back);
+        app.poll_background(&egui::Context::default());
+        assert_eq!(app.tabs.active().view.line, line);
+    }
+}
+
+#[test]
+fn pr_reference_history_distinguishes_two_uses_on_the_same_line() {
+    use crate::ui::Cmd;
+    let ctx = egui::Context::default();
+    let mut app = review_diff(State::sample_with_patch(
+        "@@ -1 +1 @@\n-fn f() { go(); go(); }\n+fn f() {}",
+    ));
+    for start in [9, 15, 15] {
+        app.pulls
+            .viewer
+            .get_mut()
+            .open_before_reference("src/nav.rs", start);
+        app.poll_background(&ctx);
+    }
+    for (cmd, span) in [(Cmd::Back, (9, 11)), (Cmd::Forward, (15, 17))] {
+        app.apply(cmd);
+        app.poll_background(&ctx);
+        let viewer = app.pulls.viewer.borrow();
+        assert_eq!(viewer.initial_pane, Some(ContextPane::Before));
+        assert_eq!(viewer.initial_line, Some((1, Some(span))));
+    }
+}
+
+#[cfg(test)]
+fn cross_file_request() -> PatchNavigation {
+    PatchNavigation::File {
+        from: Some(2),
+        file: crate::shell::PullFile {
+            path: "src/diff.rs".into(),
+            line: 3,
+            span: Some((0, 4)),
+        },
+    }
+}
+
+#[test]
+fn patch_navigation_new_tab_wins_without_changing_the_source_or_replaying_other_jumps() {
+    for new_tab_first in [false, true] {
+        let mut app = review_diff(State::sample());
+        let original = app.tabs.active().clone();
+        let viewer = app.pulls.viewer.get_mut();
+        let new_tab = PatchNavigation::DefinitionTab(
+            ContextPane::Current,
+            crate::shell::PullFile {
+                path: "src/nav.rs".into(),
+                line: 2,
+                span: None,
+            },
+        );
+        let file = cross_file_request();
+        let (first, last) = if new_tab_first {
+            (new_tab, file)
+        } else {
+            (file, new_tab)
+        };
+        if !new_tab_first {
+            viewer.open_before_reference("src/nav.rs", 9);
+        }
+        viewer.request_navigation(first);
+        viewer.request_navigation(last);
+        if new_tab_first {
+            viewer.open_before_reference("src/nav.rs", 9);
+        }
+        app.poll_background(&egui::Context::default());
+        assert_eq!(app.tabs.tabs().len(), 2);
+        assert_eq!(app.tabs.active().view.line, 2);
+        assert_eq!(app.tabs.tabs()[0], original);
+        assert!(app.pulls.take_navigation(original.id).is_none());
+    }
+}
+
+#[test]
+fn patch_navigation_discards_a_file_jump_from_another_tab() {
+    let mut app = review_diff(State::sample());
+    let original = app.tabs.active().clone();
+    app.pulls
+        .viewer
+        .get_mut()
+        .request_navigation(cross_file_request());
+    assert!(app.pulls.take_navigation(original.id + 1).is_none());
+    app.poll_background(&egui::Context::default());
+    assert_eq!(*app.tabs.active(), original);
+}
+
+#[test]
+fn patch_navigation_does_not_follow_a_restored_tab() {
+    let mut app = review_diff(State::sample());
+    let original = app.tabs.active().clone();
+    app.pulls
+        .viewer
+        .get_mut()
+        .request_navigation(cross_file_request());
+    app.pulls.detach();
+    app.pulls.remember(original.id);
+    app.poll_background(&egui::Context::default());
+    assert_eq!(*app.tabs.active(), original);
+}
+
+#[test]
+fn pr_context_cross_file_jump_stays_in_diff() {
+    use crate::ui::Cmd;
+    let mut app = review_diff(State::sample());
+    app.pulls
+        .viewer
+        .get_mut()
+        .request_navigation(cross_file_request());
     app.poll_background(&egui::Context::default());
     let target = &app.tabs.active().view;
     assert!(
@@ -601,6 +803,7 @@ fn pr_context_cross_file_jump_stays_in_diff() {
     assert_eq!(app.tabs.active().view.hunk_index, Some(1));
     app.apply(Cmd::Back);
     assert_eq!(app.tabs.active().view.path, "src/nav.rs");
+    assert_eq!(app.tabs.active().view.line, 2);
 }
 
 #[test]
@@ -620,15 +823,13 @@ fn prefer_diff_after_unchanged_file_and_for_search() {
         line: 3,
         span: Some((0, 4)),
     };
-    s.viewer.get_mut().destination = Some(hit.clone());
-    let dest = s.take_destination().unwrap();
+    let dest = s.jump_view(ContextPane::Current, hit.clone()).unwrap();
     assert!(
         dest.address.ends_with("/files/src/diff.rs"),
         "{}",
         dest.address
     );
-    s.viewer.get_mut().definition_tab = Some((ContextPane::Current, hit.clone()));
-    assert_eq!(s.take_definition_tab().unwrap(), dest);
+
     s.handle(
         Event::Browse(hit, true),
         &egui::Context::default(),

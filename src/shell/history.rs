@@ -165,6 +165,14 @@ impl ViewSnapshot {
         }
     }
 
+    fn pull_span(&self) -> Option<(usize, usize)> {
+        let visit = self.pull.as_ref()?;
+        visit
+            .file
+            .as_ref()
+            .map_or(visit.diff_span, |file| file.span)
+    }
+
     /// Same file, view, line, address, and compared revisions. Split layout is not a jump.
     pub(crate) fn same_place(&self, other: &Self) -> bool {
         self.path == other.path
@@ -172,6 +180,7 @@ impl ViewSnapshot {
             && self.highlight_side == other.highlight_side
             && self.endpoints == other.endpoints
             && self.reference == other.reference
+            && self.pull_span() == other.pull_span()
             && self.line == other.line
             && self.name == other.name
             && self.address == other.address
@@ -374,6 +383,17 @@ impl TabStrip {
         tab.history.back.push(here);
         tab.history.back.extend(skipped.into_iter().rev());
         Some(chosen)
+    }
+
+    /// Both ends matter when the user can still see and click the source.
+    pub(crate) fn repeats_jump(&self, from: &ViewSnapshot, to: &ViewSnapshot) -> bool {
+        let tab = self.active();
+        tab.view.same_place(to)
+            && tab
+                .history
+                .back
+                .last()
+                .is_some_and(|previous| previous.same_place(from))
     }
 
     /// Remember the current view, then show `destination` in this tab.

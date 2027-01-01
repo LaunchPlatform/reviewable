@@ -168,6 +168,12 @@ impl SymbolIndex {
             return self.doc_binding(file_index, byte, name);
         }
         match defined_at(&file.model, byte, name) {
+            // An inherent impl header is a use of the type. Follow the
+            // same links and scoped lookup as Go to definition.
+            Defined::One(id)
+                if file.grammar == "rust"
+                    && file.model.symbols[crate::idx(id)].kind
+                        == reviewable_model::model::KIND_IMPL => {}
             Defined::One(id) => {
                 return self.symbol_position(u32::try_from(file_index).ok()?, id);
             }

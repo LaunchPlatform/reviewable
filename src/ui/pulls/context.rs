@@ -883,7 +883,7 @@ pub(super) mod tests {
                 .expect("call line");
             output.drop_without_applying_deltas();
             click(&state, at);
-            assert!(state.take_destination().is_none());
+            assert!(state.take_navigation(3).is_none());
         }
         let row = |state: &State, label: &str| {
             let output = frame(state, vec![]);
@@ -914,7 +914,14 @@ pub(super) mod tests {
             }
             click(&state, pos);
             state.context.index = Some(Arc::clone(&index));
-            let dest = state.take_destination().expect("cross-file Context jump");
+            let Some(crate::ui::text_view::PatchNavigation::File { file, .. }) =
+                state.take_navigation(3)
+            else {
+                panic!("cross-file Context jump")
+            };
+            let dest = state
+                .jump_view(crate::ui::context::panel::ContextPane::Current, file)
+                .unwrap();
             if matches!(inspection, Inspection::Paths) {
                 state
                     .viewer
@@ -1009,12 +1016,16 @@ pub(super) mod tests {
         state.select_file(1);
         place_inspection(&mut state, Inspection::Paths);
         let origin = state.snapshot().unwrap();
-        state.viewer.get_mut().destination = Some(crate::shell::PullFile {
-            path: "src/helper.rs".into(),
-            line: 1,
-            span: None,
-        });
-        let dest = state.take_destination().unwrap();
+        let dest = state
+            .jump_view(
+                crate::ui::context::panel::ContextPane::Current,
+                crate::shell::PullFile {
+                    path: "src/helper.rs".into(),
+                    line: 1,
+                    span: None,
+                },
+            )
+            .unwrap();
         let ctx = egui::Context::default();
         for view in [&dest, &origin] {
             state.detach();

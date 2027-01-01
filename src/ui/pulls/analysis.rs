@@ -486,18 +486,20 @@ mod tests {
         s.remember(app.tabs.active().id);
         app.tabs.active_mut().view = s.snapshot().unwrap();
         app.pulls = s;
-        app.pulls.viewer.get_mut().dependency_tab =
-            crate::shell::ViewSnapshot::dependency(&Target {
-                name: "Context".into(),
-                line: 1,
-                external: Some(Arc::new(Source {
-                    label: "egui/src/context.rs".into(),
-                    lines: vec!["pub struct Context;".into()],
-                    syntax: None,
-                })),
-                ..Default::default()
-            })
-            .map(Box::new);
+        let dependency = crate::shell::ViewSnapshot::dependency(&Target {
+            name: "Context".into(),
+            line: 1,
+            external: Some(Arc::new(Source {
+                label: "egui/src/context.rs".into(),
+                lines: vec!["pub struct Context;".into()],
+                syntax: None,
+            })),
+            ..Default::default()
+        })
+        .unwrap();
+        app.pulls.viewer.get_mut().request_navigation(
+            crate::ui::text_view::PatchNavigation::Dependency(Box::new(dependency)),
+        );
         app.poll_background(&egui::Context::default());
         assert_eq!(app.tabs.active_index(), 1);
         app.poll_background(&egui::Context::default());

@@ -42,7 +42,7 @@ mod pan;
 pub(in crate::ui) use pan::{HorizontalPan, PanDelta, PanKeys};
 mod patch;
 mod pointer;
-pub(super) use patch::{PatchState, ReviewAccess};
+pub(super) use patch::{Jump, PatchNavigation, PatchState, ReviewAccess};
 mod row;
 mod scroll;
 pub(super) use scroll::ScrollInput;
