@@ -565,9 +565,7 @@ fn text_job(
                     };
                     text = text.strong().size(body_height() * scale);
                 } else if strong {
-                    // egui's strong() changes color only. Keep the selected body face.
-                    let size = egui::TextStyle::Body.resolve(style).size;
-                    text = text.strong().size(size * 1.1);
+                    text = text.strong();
                 }
                 if emphasis {
                     text = text.italics();
@@ -613,9 +611,22 @@ fn text_job(
         if let Some(edits) = &span.edits {
             edits::highlight(style, &mut job, start, offset, edits.kind, &edits.bytes);
         }
-    }
-    for section in &mut job.sections {
-        section.format.line_height = Some(section.format.font_id.size * 1.45);
+        for section in &mut job.sections[start..] {
+            let format = &mut section.format;
+            format.line_height = Some(format.font_id.size * 1.45);
+            // egui's strong() changes color only. Enlarge the glyphs while keeping
+            // the uniform line height required for cached paragraph reflow.
+            if matches!(
+                span.style,
+                Style::Text {
+                    strong: true,
+                    heading: None,
+                    ..
+                }
+            ) {
+                format.font_id.size *= 1.1;
+            }
+        }
     }
     job
 }
@@ -664,7 +675,9 @@ mod tests {
 
     #[test]
     fn quote_bar_spans_paragraphs_and_bullets_but_stops_between_quotes() {
-        let doc = Document::parse("> **Review**\n>\n> - first\n> - second\n>\n> End\n\n> Separate");
+        let doc = Document::parse(
+            "> **Review**\n>\n> - first\n> - second\n>\n> End\n\n> Separate\n>\n> > Nested\n>\n> Back",
+        );
         let ctx = egui::Context::default();
         for chat in [false, true] {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -676,7 +689,7 @@ mod tests {
             let mut bars = Vec::<(f32, f32)>::new();
             for shape in output.shapes {
                 if let egui::Shape::LineSegment { points: [a, b], .. } = shape.shape
-                    && a.x == b.x
+                    && (a.x - b.x).abs() < f32::EPSILON
                 {
                     if let Some(last) = bars.last_mut()
                         && a.y <= last.1
@@ -687,7 +700,7 @@ mod tests {
                     }
                 }
             }
-            assert_eq!(bars.len(), 2, "{bars:?}");
+            assert_eq!(bars.len(), 4, "{bars:?}");
             assert!(bars[0].1 - bars[0].0 > 3. * (bars[1].1 - bars[1].0));
         }
     }

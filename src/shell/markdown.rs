@@ -335,6 +335,10 @@ impl Markdown {
                 }
                 Event::End(TagEnd::BlockQuote(_)) => {
                     quotes.pop();
+                    // Resuming the parent starts a new run after the nested quote.
+                    if let Some((_, first)) = quotes.last_mut() {
+                        *first = blocks.len();
+                    }
                 }
                 Event::FootnoteReference(id) => cell.push(format!("[{id}]"), Style::Marker, None),
                 Event::Start(Tag::FootnoteDefinition(id)) => {
