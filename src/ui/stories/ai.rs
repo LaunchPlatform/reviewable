@@ -64,6 +64,15 @@ struct ToolPermissions {
     width: f32,
 }
 
+impl ToolPermissions {
+    fn new(width: f32) -> Self {
+        Self {
+            access: crate::ui::context::models::new_access(),
+            width,
+        }
+    }
+}
+
 impl StoryState for ToolPermissions {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.set_max_width(ui.available_width().min(self.width));
@@ -113,24 +122,14 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &["ai", "access"],
             group: "Settings",
             name: "Tool permissions",
-            make: || {
-                Box::new(ToolPermissions {
-                    access: crate::ui::context::models::new_access(),
-                    width: 680.,
-                })
-            },
+            make: || Box::new(ToolPermissions::new(680.)),
         },
         Story {
             folder: "Components/Preferences",
             tags: &["ai", "access", "narrow"],
             group: "Settings",
             name: "Tool permissions narrow",
-            make: || {
-                Box::new(ToolPermissions {
-                    access: crate::ui::context::models::new_access(),
-                    width: 310.,
-                })
-            },
+            make: || Box::new(ToolPermissions::new(310.)),
         },
         Story {
             folder: "Components/Review",
