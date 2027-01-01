@@ -28,10 +28,7 @@ fn clear_unavailable(book: &mut Book, saved: &super::models::Registry) {
     };
     let clear_input = |input: &mut super::Input| {
         if input.model != super::MODELS.len() {
-            input.pending_cli = book
-                .models
-                .selection(input.model)
-                .filter(|s| matches!(s, super::models::Selection::Cli { .. }));
+            input.pending_cli = book.models.cli_keys.get(&input.model).cloned();
         }
         clear(&mut input.model);
     };
@@ -233,6 +230,58 @@ impl History {
 mod tests {
     use super::{Book, Context, History, load, with, write};
     use crate::ui::context::{Input, Status};
+    #[test]
+    fn disconnected_draft_recovers_without_retargeting_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("context-v2.json");
+        let ctx = Context::default();
+        let mut first = History::at(path.clone()).unwrap();
+        first.install(&ctx);
+        with(&ctx, |s| {
+            let model = s.book.models.connect("Codex CLI", "large");
+            s.book.models.remember(model);
+            s.book.submit(
+                None,
+                Input {
+                    model,
+                    ..Input::default()
+                },
+            );
+            s.book.models.connected.clear();
+        });
+        first.finish(&ctx);
+        let mut restored = History::at(path).unwrap();
+        let book = &mut restored.book;
+        book.models.connect("Grok Build", "large");
+        let id = book.models.connect("Codex CLI", "large");
+        assert_eq!(book.model(), id);
+        assert!(
+            book.models
+                .find(book.sessions.chats[0].messages[0].model)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn fresh_annotation_follows_unsent_pick_without_changing_the_chat() {
+        let mut book = Book::default();
+        let chat = book.models.connect("Codex CLI", "large");
+        let picked = book.models.connect("Codex CLI", "small");
+        book.submit(
+            None,
+            Input {
+                model: chat,
+                ..Input::default()
+            },
+        );
+        book.models.remember(picked);
+        book.note(super::super::Location {
+            document: super::super::tests::document(),
+            lines: None,
+        });
+        assert_eq!(book.notes[0].input.model, picked);
+        assert_eq!(book.model(), chat);
+    }
     #[test]
     fn picking_an_api_model_without_sending_persists_independently_of_history() {
         let dir = tempfile::tempdir().unwrap();

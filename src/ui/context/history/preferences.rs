@@ -68,6 +68,9 @@ impl Preferences {
 
     pub(super) fn save(&mut self, registry: Registry) -> io::Result<()> {
         let bytes = serde_json::to_vec(&registry)?;
+        if bytes == self.bytes && registry.last == self.committed.last {
+            return Ok(());
+        }
         if bytes != self.bytes {
             let _lock = lock(&self.path)?;
             if fs::read(&self.path)? != self.bytes {

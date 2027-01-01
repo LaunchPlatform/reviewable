@@ -33,22 +33,14 @@ impl Selection {
 }
 
 impl Registry {
-    pub(super) fn selection(&self, id: usize) -> Option<Selection> {
-        self.find(id).map(|target| {
-            if self.agent(id) {
-                Selection::Cli {
-                    provider: target.root.clone(),
-                    model: target.model.clone(),
-                }
-            } else {
-                Selection::Api(id)
-            }
-        })
-    }
-
     pub(super) fn remember(&mut self, id: usize) {
-        if let Some(selection) = self.selection(id) {
-            self.last = Some(selection);
+        if self.find(id).is_some() {
+            self.last = Some(
+                self.cli_keys
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or(Selection::Api(id)),
+            );
         }
     }
 
@@ -69,6 +61,9 @@ pub(in crate::ui) struct Registry {
     pub(super) cli: [super::subscriptions::Preferences; 2],
     #[serde(skip)]
     pub(super) connected: Vec<Target>,
+    // Keep draft identities after disconnect. Only connected targets can send.
+    #[serde(skip)]
+    pub(super) cli_keys: HashMap<usize, Selection>,
     #[serde(skip)]
     ephemeral: usize,
     #[serde(skip)]
@@ -127,6 +122,13 @@ impl Registry {
         id
     }
     pub(super) fn register(&mut self, id: usize, provider: &str, model: &str) {
+        self.cli_keys.insert(
+            id,
+            Selection::Cli {
+                provider: provider.into(),
+                model: model.into(),
+            },
+        );
         self.connected.push(Target {
             id,
             name: super::subscriptions::short_name(model),

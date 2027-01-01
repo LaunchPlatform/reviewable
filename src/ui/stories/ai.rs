@@ -169,7 +169,6 @@ pub(super) fn stories() -> Vec<Story> {
                 "configuration",
                 "ai",
                 "default model",
-                "tools",
                 "providers",
                 "sign-in",
                 "path",

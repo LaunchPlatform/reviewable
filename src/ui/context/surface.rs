@@ -713,10 +713,7 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
         let id = ui.make_persistent_id(("model", draft.editor));
         let mut selected = ui
             .data(|d| d.get_temp(id))
-            .unwrap_or_else(|| s.book.model());
-        if selected == 0 {
-            selected = s.book.models.initial();
-        }
+            .unwrap_or_else(|| s.book.annotation_model());
         let old = selected;
         let ready = !draft.body.trim().is_empty() && s.document.is_some();
         let send = actions(
@@ -731,8 +728,8 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
         if old != selected {
             s.book.models.remember(selected);
             s.dirty = true;
+            ui.data_mut(|d| d.insert_temp(id, selected));
         }
-        ui.data_mut(|d| d.insert_temp(id, selected));
         if ready
             && (send || shortcut.is_some())
             && s.book.models.find(selected).is_some()

@@ -296,7 +296,7 @@ impl Book {
             dismissed: false,
             collapsed: false,
             input: Input {
-                model: self.model(),
+                model: self.annotation_model(),
                 ..Input::default()
             },
             editing: true,
@@ -308,6 +308,12 @@ impl Book {
             .chats
             .iter()
             .any(|c| c.messages.iter().any(|m| m.thread == Some(key)))
+    }
+    fn annotation_model(&self) -> usize {
+        self.models.last.as_ref().map_or_else(
+            || self.model(),
+            |last| last.resolve(&self.models).unwrap_or_default(),
+        )
     }
     fn model(&self) -> usize {
         self.sessions.active.map_or_else(
