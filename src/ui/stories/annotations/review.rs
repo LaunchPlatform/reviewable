@@ -56,16 +56,11 @@ impl Author {
         thread::author(ui, self.handle, self.profile, Some(texture.id()));
     }
 
-    fn timestamp(self, ui: &mut Ui) {
-        if self.profile.is_some() {
-            crate::ui::review::timestamp(
-                ui,
-                &crate::shell::ReviewTime {
-                    created: jiff::Timestamp::now() - std::time::Duration::from_secs(7200),
-                    url: "https://github.com/acme/reviewable/pull/248#discussion_r1".into(),
-                },
-            );
-        }
+    fn timestamp(self) -> Option<crate::shell::ReviewTime> {
+        self.profile.map(|_| crate::shell::ReviewTime {
+            created: jiff::Timestamp::now() - std::time::Duration::from_secs(7200),
+            url: "https://github.com/acme/reviewable/pull/248#discussion_r1".into(),
+        })
     }
 }
 
@@ -127,26 +122,22 @@ impl Thread {
                     }
                 }
             }
-            Part::Details(actions) => {
-                actions.show(ui, |ui| {
-                    self.author.timestamp(ui);
+            Part::Details(_) => {}
+            Part::Body(actions) => {
+                let tail = thread::review_text(ui, self.body);
+                thread::footer(ui, tail, actions, self.author.timestamp().as_ref(), |ui| {
                     view.line_label(ui, self.target, self.target.line);
                 });
-            }
-            Part::Body => {
-                ui.label(self.body);
             }
             Part::Replies => {
                 for (author, body) in self.replies {
                     ui.scope(|ui| {
                         let actions = kit::HoverActions::for_card(ui);
-                        ui.horizontal(|ui| {
-                            author.identity(ui);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                actions.show(ui, |ui| author.timestamp(ui));
-                            });
-                        });
-                        ui.label(*body);
+                        ui.horizontal(|ui| author.identity(ui));
+                        let tail = thread::review_text(ui, body);
+                        if let Some(time) = author.timestamp() {
+                            thread::footer(ui, tail, actions, Some(&time), |_| {});
+                        }
                     });
                 }
                 for post in posts
@@ -222,13 +213,13 @@ impl Post {
                 Status::Pending => ui.colored_label(accent(ui), "Pending"),
                 Status::Submitted => ui.colored_label(green(ui), "Submitted locally"),
             };
-            if self.kind == Kind::Comment {
-                thread::header_tools(ui, |ui| {
-                    actions.show(ui, |ui| view.line_label(ui, self.target, self.target.line));
-                });
-            }
         });
-        ui.label(&self.body);
+        let tail = thread::review_text(ui, &self.body);
+        if self.kind == Kind::Comment {
+            thread::footer(ui, tail, actions, None, |ui| {
+                view.line_label(ui, self.target, self.target.line);
+            });
+        }
     }
 }
 
@@ -478,7 +469,7 @@ impl Review {
                 let mut close = false;
                 thread::annotation(ui, |ui| {
                     ui.horizontal(|ui| {
-                        thread::provider(ui, AnnotationKind::Review, "GitHub", "Review");
+                        thread::provider(ui, AnnotationKind::Review, "Review");
                         view.line_label(ui, target, target.line);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             close = kit::icon_button(ui, "x", "Cancel comment").clicked();

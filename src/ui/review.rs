@@ -1106,6 +1106,26 @@ mod tests {
         let out = frame(ctx, state, vec![]);
         let fill = ctx.global_style().visuals.faint_bg_color;
         assert_eq!(painted_rect(&idle, fill), painted_rect(&out, fill));
+        let ink = |label: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        let color = t.galley.job.sections[0].format.color;
+                        Some(if color == egui::Color32::PLACEHOLDER {
+                            t.fallback_color
+                        } else {
+                            color
+                        })
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"))
+        };
+        let body = ctx.global_style().visuals.strong_text_color();
+        assert_eq!(ink("test"), body, "Markdown comment");
+        assert_eq!(ink("follow up"), body, "plain reply");
+        assert_ne!(ink("Review by"), body);
         let position = |label: &str| {
             out.shapes
                 .iter()
@@ -1130,7 +1150,7 @@ mod tests {
             "Resolve should precede Reply on the same row"
         );
         for label in [
-            "GitHub",
+            &icon("github-logo"),
             "Review by",
             "Lines 120–129",
             "@fangpenlin",
@@ -1155,6 +1175,7 @@ mod tests {
         crate::ui::kit::install_fonts(&ctx);
         let mut root = crate::ui::fixtures::note("f", 120, 129, "test");
         root.author = "@fangpenlin".into();
+        root.markdown = Some(crate::shell::markdown::Markdown::parse(&root.body).into());
         root.submitted = true;
         root.can_toggle = true;
         let mut reply = crate::ui::fixtures::note("f", 120, 129, "follow up");
@@ -1330,7 +1351,7 @@ mod tests {
             })
             .collect();
         for expected in [
-            "GitHub",
+            &icon("github-logo"),
             "Review by",
             "Original lines 5–8",
             "You",
@@ -1595,7 +1616,11 @@ pub(super) fn timestamp(ui: &mut Ui, time: &crate::shell::ReviewTime) {
     let label = time_label(time.created, now);
     let response = if time.url.starts_with("https://github.com/") {
         let link = kit::action_label(ui, "clock", &label, ui.visuals().hyperlink_color);
-        ui.hyperlink_to(link, &time.url)
+        if ui.opacity() == 0. {
+            kit::HoverActions::link(ui, link)
+        } else {
+            ui.hyperlink_to(link, &time.url)
+        }
     } else {
         ui.label(kit::action_label(
             ui,
@@ -1687,7 +1712,7 @@ fn timestamp_hover_and_click_use_the_exact_comment() {
 }
 
 #[test]
-fn dated_thread_keeps_the_collapse_control_inside_the_card() {
+fn dated_thread_keeps_controls_in_bounds_and_time_beside_short_text() {
     let ctx = egui::Context::default();
     super::kit::install_fonts(&ctx);
     let mut root = crate::ui::fixtures::note("f", 1000, 1200, "test");
@@ -1728,14 +1753,139 @@ fn dated_thread_keeps_the_collapse_control_inside_the_card() {
         .0
         .to_string();
     let glyph = super::kit::phosphor_icon("clock").unwrap().0;
-    for label in [format!("{glyph}Jan 2, 2020"), collapse] {
-        assert!(
-            output
-                .shapes
+    let bounds = |label: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+    let timestamp = bounds(&format!("{glyph}Jan 2, 2020"));
+    let lines = bounds("Lines 1000–1200");
+    assert!(lines.right() < timestamp.left());
+    assert!(lines.y_range().contains(timestamp.center().y));
+    let caret = bounds(&collapse);
+    assert!(caret.right() <= 535.);
+    assert!(bounds("test").right() < lines.left());
+    assert!(bounds("test").y_range().contains(timestamp.center().y));
+    assert!((caret.right()..=535.).contains(&timestamp.right()));
+}
+
+#[test]
+fn wrapped_markdown_shares_only_a_short_final_row_with_the_footer() {
+    for (words, fits) in [(13, true), (20, false)] {
+        let ctx = egui::Context::default();
+        super::kit::install_fonts(&ctx);
+        let text = "code ".repeat(words);
+        let md = crate::shell::markdown::Markdown::parse(text.trim());
+        let mut height = 0.;
+        let mut paint = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(340.);
+                    let actions = kit::HoverActions::for_card(ui);
+                    let (_, tail) = md.show_answer(ui, None);
+                    thread::ai_footer(ui, tail, actions, Some(jiff::Timestamp::now()), |ui| {
+                        thread::Anchor::Review.link(ui, 100, 110);
+                    });
+                    height = ui.min_rect().height();
+                },
+            );
+            output.textures_delta.clear();
+            (height, output)
+        };
+        let (idle, _) = paint(vec![]);
+        let (hovered, out) = paint(vec![egui::Event::PointerMoved(egui::pos2(10., 10.))]);
+        assert_eq!(idle, hovered);
+        let label = |prefix: &str| {
+            out.shapes
                 .iter()
-                .any(|s| matches!(&s.shape, egui::Shape::Text(t)
-            if t.galley.text() == label && t.pos.x + t.galley.size().x <= 535.)),
-            "clipped {label}"
-        );
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with(prefix) => Some(t),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {prefix}"))
+        };
+        let body = label("code");
+        assert!(body.galley.rows.len() > 1);
+        let last = body
+            .galley
+            .rows
+            .last()
+            .unwrap()
+            .rect()
+            .translate(body.pos.to_vec2());
+        let lines = label("Lines 100–110").visual_bounding_rect();
+        if fits {
+            assert!(
+                last.right() < lines.left() && last.y_range().contains(lines.center().y),
+                "{last:?} {lines:?}"
+            );
+        } else {
+            assert!(lines.top() >= last.bottom(), "{last:?} {lines:?}");
+        }
+    }
+}
+
+#[test]
+fn hidden_timestamp_ignores_a_direct_tap() {
+    let ctx = egui::Context::default();
+    let time = crate::shell::ReviewTime {
+        created: jiff::Timestamp::now(),
+        url: "https://github.com/o/r/pull/1#discussion_r42".into(),
+    };
+    let paint = |events| {
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_opacity(0.);
+                timestamp(ui, &time);
+            },
+        )
+    };
+    paint(vec![]).drop_without_applying_deltas();
+    let pos = egui::pos2(15., 10.);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: Modifiers::NONE,
+    };
+    paint(vec![egui::Event::PointerMoved(pos), button(true)]).drop_without_applying_deltas();
+    let click = paint(vec![button(false)]);
+    assert!(
+        !click
+            .platform_output
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::OutputCommand::OpenUrl(_)))
+    );
+}
+
+#[test]
+fn indented_markdown_leaves_space_for_inline_metadata() {
+    for source in ["> Short answer", "- First\n  - Short answer"] {
+        let ctx = egui::Context::default();
+        let md = crate::shell::markdown::Markdown::parse(source);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(400.);
+            let (_, tail) = md.show_answer(ui, None);
+            assert!(
+                tail.left() > ui.min_rect().left() && tail.left() < 250.,
+                "{source}: {tail:?}"
+            );
+            assert!(tail.bottom() >= ui.min_rect().bottom() - 0.5);
+        })
+        .drop_without_applying_deltas();
     }
 }

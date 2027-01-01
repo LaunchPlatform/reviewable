@@ -228,6 +228,8 @@ struct Message {
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Note {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    created: Option<jiff::Timestamp>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     versions: Vec<String>,
     #[serde(skip)]
@@ -270,6 +272,7 @@ impl Book {
         let key = self.next;
         self.next += 1;
         self.notes.push(Note {
+            created: None,
             versions: vec![],
             revision_target: None,
             annotation: None,
@@ -308,6 +311,14 @@ impl Book {
             .find(|m| m.id == id)
     }
     fn submit(&mut self, thread: Option<u64>, input: ComposerDraft) -> u64 {
+        // A reply to an older, undated thread must not become its creation time.
+        if let Some(key) = thread
+            && !self.has_turns(key)
+            && let Some(note) = self.notes.iter_mut().find(|n| n.key == key)
+            && note.annotation.is_none()
+        {
+            note.created = Some(jiff::Timestamp::now());
+        }
         let id = self.next;
         self.next += 1;
         let model = self.models.model_id(input.model.as_ref());

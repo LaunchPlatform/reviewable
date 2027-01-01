@@ -44,14 +44,9 @@ fn comment_tools(
             }
         });
     }
-    actions.show(ui, |ui| {
-        if let Some(time) = &comment.last_edited_at {
-            ui.weak("edited").on_hover_text(time);
-        }
-        if let Some(time) = &comment.time {
-            super::timestamp(ui, time);
-        }
-    });
+    if let Some(time) = &comment.last_edited_at {
+        actions.show(ui, |ui| ui.weak("edited").on_hover_text(time));
+    }
 }
 
 fn byline(ui: &mut Ui, comment: &ReviewComment, state: &ReviewUi<'_>) {
@@ -96,7 +91,7 @@ pub(super) fn sending(ui: &mut Ui, draft: &ReviewDraft, state: &ReviewUi<'_>) {
     let actions = HoverActions::for_card(ui);
     ui.horizontal_wrapped(|ui| {
         if draft.reply_to.is_none() {
-            thread::provider(ui, AnnotationKind::Review, "GitHub", "Review by");
+            thread::provider(ui, AnnotationKind::Review, "Review by");
         }
         identity(
             ui,
@@ -105,27 +100,18 @@ pub(super) fn sending(ui: &mut Ui, draft: &ReviewDraft, state: &ReviewUi<'_>) {
         );
         ui.add(egui::Spinner::new().size(14.).color(accent(ui)))
             .on_hover_text("Sending to GitHub…");
-        if draft.reply_to.is_none() {
-            thread::header_tools(ui, |ui| {
-                actions.show(ui, |ui| {
-                    let range = anchor(state, draft.lines, draft.end_line);
-                    ui.label(range.label(ui, draft.start_line, draft.end_line).0);
-                });
-            });
-        }
     });
-    ui.label(&draft.body);
+    let tail = thread::review_text(ui, &draft.body);
+    if draft.reply_to.is_none() {
+        thread::footer(ui, tail, actions, None, |ui| {
+            let range = anchor(state, draft.lines, draft.end_line);
+            ui.label(range.label(ui, draft.start_line, draft.end_line).0);
+        });
+    }
 }
 
-fn root_tools(
-    ui: &mut Ui,
-    actions: HoverActions,
-    index: usize,
-    c: &ReviewComment,
-    state: &mut ReviewUi<'_>,
-) {
-    comment_tools(ui, actions, index, c, state);
-    actions.show(ui, |ui| match c.subject {
+fn location(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>) {
+    match c.subject {
         ReviewSubject::File => {
             ui.weak("File");
         }
@@ -138,10 +124,16 @@ fn root_tools(
                 state.threads.jump = Some(index);
             }
         }
-    });
+    }
 }
 
-fn body(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi<'_>) {
+fn body(
+    ui: &mut Ui,
+    actions: HoverActions,
+    index: usize,
+    comment: &ReviewComment,
+    state: &mut ReviewUi<'_>,
+) {
     let root = comment.reply_to.unwrap_or(index);
     if !state.threads.read_only
         && let Some(editor) = state.threads.editors.get_mut(&root)
@@ -164,10 +156,22 @@ fn body(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi
         }
         return;
     }
-    if let Some(markdown) = &comment.markdown {
-        markdown.show_body(ui);
+    let tail = if let Some(markdown) = &comment.markdown {
+        ui.scope(|ui| {
+            ui.visuals_mut().widgets.noninteractive.fg_stroke.color =
+                ui.visuals().strong_text_color();
+            markdown.show_review_body(ui)
+        })
+        .inner
     } else {
-        ui.label(&comment.body);
+        thread::review_text(ui, &comment.body)
+    };
+    if comment.reply_to.is_none() || comment.time.is_some() {
+        thread::footer(ui, tail, actions, comment.time.as_ref(), |ui| {
+            if comment.reply_to.is_none() {
+                location(ui, index, comment, state);
+            }
+        });
     }
 }
 
@@ -194,13 +198,12 @@ fn replies(
     {
         ui.push_id(i, |ui| {
             ui.set_width(ui.available_width());
-            let rect = ui.response().rect;
+            let actions = HoverActions::for_card(ui);
             ui.horizontal_wrapped(|ui| {
                 byline(ui, reply, state);
-                let actions = HoverActions::for_rect(ui, rect);
                 thread::header_tools(ui, |ui| comment_tools(ui, actions, i, reply, state));
             });
-            body(ui, i, reply, state);
+            body(ui, actions, i, reply, state);
         });
     }
     if let Some(error) = state.threads.writes.errors.get(&index) {
@@ -301,16 +304,16 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) -> Reply
     let mut transition = ReplyTransition::Stable;
     let response = thread::show(ui, &mut controls, |ui, part| match part {
         thread::Part::Header => {
-            thread::provider(ui, AnnotationKind::Review, "GitHub", "Review by");
+            thread::provider(ui, AnnotationKind::Review, "Review by");
             byline(ui, c, state);
         }
-        thread::Part::Details(actions) => root_tools(ui, actions, index, c, state),
+        thread::Part::Details(actions) => comment_tools(ui, actions, index, c, state),
         thread::Part::Reply(actions) => {
             if show_reply_controls(index, c, state) {
                 toggle_reply = reply_button(ui, actions, state, index, button);
             }
         }
-        thread::Part::Body => body(ui, index, c, state),
+        thread::Part::Body(actions) => body(ui, actions, index, c, state),
         thread::Part::Replies => transition = replies(ui, index, c, state),
     });
     // Mount the editor after the header click so it cannot lose focus to that click.

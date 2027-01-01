@@ -267,21 +267,26 @@ impl crate::shell::markdown::diagrams::Chart {
 }
 
 impl Document {
+    #[cfg(any(test, feature = "storybook"))]
     pub(in crate::ui) fn show_body(&self, ui: &mut Ui) {
-        self.render(ui, None, None, None, &mut Clicked::default());
+        self.show_review_body(ui);
+    }
+
+    pub(in crate::ui) fn show_review_body(&self, ui: &mut Ui) -> egui::Rect {
+        self.render(ui, None, None, None, &mut Clicked::default())
     }
 
     pub(in crate::ui) fn show_answer(
         &self,
         ui: &mut Ui,
         answer: Option<(&mut Rows, Reflow)>,
-    ) -> Option<Arc<crate::exploration::LineLink>> {
+    ) -> (Option<Arc<crate::exploration::LineLink>>, egui::Rect) {
         let mut clicked = Clicked {
             answer: true,
             line: None,
         };
-        self.render(ui, None, None, answer, &mut clicked);
-        clicked.line
+        let tail = self.render(ui, None, None, answer, &mut clicked);
+        (clicked.line, tail)
     }
 
     fn render(
@@ -291,7 +296,9 @@ impl Document {
         preview: Option<(&menu::Selection, &mut Layout, std::ops::Range<usize>)>,
         answer: Option<(&mut Rows, Reflow)>,
         clicked: &mut Clicked,
-    ) {
+    ) -> egui::Rect {
+        let inline = images.is_none() && preview.is_none() && answer.is_none();
+        let mut tail = egui::Rect::NOTHING;
         let (preview, blocks) = preview
             .map_or((None, 0..self.0.len()), |(selection, layout, blocks)| {
                 (Some((selection, layout)), blocks)
@@ -308,15 +315,22 @@ impl Document {
                 ui.separator();
             }
             Block::Line(cell) => {
+                let previous = match self.0[first..index].last() {
+                    Some(Block::Line(prev)) => Some(prev),
+                    _ => None,
+                };
+                if inline && index + 1 == self.0.len() && !cell.code_block && !cell.spans.is_empty()
+                {
+                    tail = line_frame(ui, cell, previous, |ui| {
+                        wrapped_content(ui, &cell.spans, images, egui::Align::Min, clicked)
+                    });
+                    return;
+                }
                 let (size, key) = layout.as_mut().map(|cache| cache.line(index, ui)).unzip();
                 layout::show(ui, size, std::slice::from_ref(cell), |ui| {
                     if let Some(key) = key.flatten() {
                         egui::Frame::NONE.show(ui, |ui| prepared_label(ui, cell, key));
                     } else {
-                        let previous = match self.0[first..index].last() {
-                            Some(Block::Line(prev)) => Some(prev),
-                            _ => None,
-                        };
                         line(ui, cell, previous, images, selection, clicked);
                     }
                 });
@@ -337,6 +351,7 @@ impl Document {
                 draw(ui, index, &self.0[index]);
             }
         }
+        tail
     }
 }
 
@@ -369,6 +384,23 @@ fn line(
     selection: Option<&menu::Selection>,
     clicked: &mut Clicked,
 ) {
+    line_frame(ui, cell, previous, |ui| {
+        if cell.code_block {
+            snippet::show(ui, cell, selection);
+        } else if selection.is_some() {
+            preview_line(ui, cell, images);
+        } else {
+            show_cell(ui, cell, images, egui::Align::Min, clicked);
+        }
+    });
+}
+
+fn line_frame<R>(
+    ui: &mut Ui,
+    cell: &Cell,
+    previous: Option<&Cell>,
+    draw: impl FnOnce(&mut Ui) -> R,
+) -> R {
     // Bridge only adjacent lines from the same quote in this rendered range.
     let mut top = ui.next_widget_position().y;
     if let Some(quote) = cell.quote
@@ -390,22 +422,13 @@ fn line(
     }
     let indent = (f32::from(cell.indent) * 18.).min(ui.available_width() * 0.35);
     let margin = if cell.quote.is_some() { 12. } else { 0. };
-    let frame = egui::Frame::NONE
+    let result = egui::Frame::NONE
         .inner_margin(egui::epaint::MarginF32 {
             left: indent + margin,
             ..Default::default()
         })
-        .show(ui, |ui| {
-            if cell.code_block {
-                snippet::show(ui, cell, selection);
-            } else if selection.is_some() {
-                preview_line(ui, cell, images);
-            } else {
-                show_cell(ui, cell, images, egui::Align::Min, clicked);
-            }
-        })
-        .response
-        .rect;
+        .show(ui, draw);
+    let frame = result.response.rect;
     if let Some(quote) = cell.quote {
         use pulldown_cmark::BlockQuoteKind as Kind;
         let color = match quote.alert {
@@ -416,6 +439,7 @@ fn line(
         ui.painter()
             .vline(frame.left() + 2., top..=frame.bottom(), (3., color));
     }
+    result.inner
 }
 
 fn preview_line(ui: &mut Ui, cell: &Cell, images: Option<(&Images, &[Source])>) {
@@ -471,7 +495,18 @@ fn show_content(
         }
         return;
     }
+    wrapped_content(ui, spans, images, align, clicked);
+}
+
+fn wrapped_content(
+    ui: &mut Ui,
+    spans: &[Span],
+    images: Option<(&Images, &[Source])>,
+    align: egui::Align,
+    clicked: &mut Clicked,
+) -> egui::Rect {
     ui.horizontal_wrapped(|ui| {
+        let gap = ui.spacing().item_spacing.x;
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         for chunk in spans.chunk_by(|a, b| {
             a.link == b.link
@@ -521,7 +556,11 @@ fn show_content(
                 run(ui, chunk, align, clicked);
             }
         }
-    });
+        let mut tail = ui.cursor();
+        tail.min.x += gap;
+        tail
+    })
+    .inner
 }
 
 fn copy_link(ui: &mut Ui, link: &str) {

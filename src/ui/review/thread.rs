@@ -183,7 +183,7 @@ pub(in crate::ui) enum Part {
     Header,
     Reply(HoverActions),
     Details(HoverActions),
-    Body,
+    Body(HoverActions),
     Replies,
 }
 
@@ -214,6 +214,77 @@ pub(in crate::ui) fn header_tools(ui: &mut Ui, tools: impl FnOnce(&mut Ui)) {
         egui::vec2(ui.available_rect_before_wrap().width().max(0.), 24.),
         Layout::right_to_left(Align::Center).with_main_wrap(true),
         tools,
+    );
+}
+
+/// A wrapping row leaves its cursor immediately after the last line, even
+/// when earlier lines filled the entire card.
+pub(in crate::ui) fn body_text(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> egui::Rect {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(text);
+        ui.cursor()
+    })
+    .inner
+}
+
+pub(in crate::ui) fn review_text(ui: &mut Ui, text: &str) -> egui::Rect {
+    body_text(ui, RichText::new(text).strong())
+}
+
+pub(in crate::ui) fn ai_footer(
+    ui: &mut Ui,
+    tail: egui::Rect,
+    actions: HoverActions,
+    created: Option<jiff::Timestamp>,
+    location: impl FnMut(&mut Ui),
+) {
+    let time = created.map(|created| crate::shell::ReviewTime {
+        created,
+        url: String::new(),
+    });
+    footer(ui, tail, actions, time.as_ref(), location);
+}
+
+/// Measure the entire group without interaction. Hidden links reserve exactly
+/// the same space as visible ones, so revealing them never moves the code.
+pub(in crate::ui) fn footer(
+    ui: &mut Ui,
+    tail: egui::Rect,
+    actions: HoverActions,
+    time: Option<&crate::shell::ReviewTime>,
+    mut location: impl FnMut(&mut Ui),
+) {
+    let mut draw = |ui: &mut Ui| {
+        if let Some(time) = time {
+            actions.show(ui, |ui| super::timestamp(ui, time));
+        }
+        actions.show(ui, &mut location);
+    };
+    let layout = Layout::right_to_left(Align::Center);
+    let right = ui.max_rect().right().min(tail.right());
+    if tail.left() < right && tail.bottom() >= ui.min_rect().bottom() - 0.5 {
+        let row = egui::Rect::from_min_max(tail.min, egui::pos2(right, tail.bottom()));
+        let mut measure = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("measure-footer")
+                .invisible()
+                .sizing_pass()
+                .max_rect(row)
+                .layout(layout),
+        );
+        measure.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        draw(&mut measure);
+        let size = measure.min_size();
+        if size.x <= row.width() && size.y <= row.height() + 0.5 {
+            let mut inline = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(layout));
+            draw(&mut inline);
+            return;
+        }
+    }
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+        layout.with_main_wrap(true),
+        draw,
     );
 }
 
@@ -272,7 +343,7 @@ pub(in crate::ui) fn show(
         });
         let mut bottom = ui.min_rect().bottom();
         let animating = Collapsed(controls.collapsed).show_body(ui, |ui| {
-            content(ui, Part::Body);
+            content(ui, Part::Body(comment_actions));
             bottom = ui.min_rect().bottom();
             if controls.indent_replies {
                 ui.indent("thread", |ui| content(ui, Part::Replies));
@@ -288,9 +359,27 @@ pub(in crate::ui) fn show(
     ThreadResponse { toggle, animating }
 }
 
-pub(in crate::ui) fn provider(ui: &mut Ui, kind: AnnotationKind, name: &str, byline: &str) {
-    kind.heading(ui, name);
-    ui.label(byline);
+pub(in crate::ui) fn provider(ui: &mut Ui, kind: AnnotationKind, byline: &str) {
+    let (icon, name) = match kind {
+        AnnotationKind::Review => ("github-logo", "GitHub"),
+        AnnotationKind::Ai => (kind.icon(), "Agent"),
+    };
+    ui.label(kit::icon_control(icon, name, 16.).color(kind.color(ui)))
+        .accessible_name(name)
+        .on_hover_text(name);
+    ui.colored_label(byline_color(ui), byline);
+}
+
+// Ignore the chat panel's brighter body text override in inline headers.
+fn byline_color(ui: &Ui) -> Color32 {
+    let visuals = ui.visuals();
+    visuals
+        .weak_text_color
+        .unwrap_or_else(|| visuals.widgets.noninteractive.text_color())
+}
+
+pub(in crate::ui) fn model_label(ui: &Ui, name: &str) -> RichText {
+    RichText::new(name).underline().color(byline_color(ui))
 }
 
 pub(in crate::ui) fn author(

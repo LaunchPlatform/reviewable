@@ -70,8 +70,8 @@ struct Suggestion;
 impl StoryState for Suggestion {
     fn ui(&mut self, ui: &mut egui::Ui) {
         crate::ui::context::annotations::example(ui, |ui| {
-            code_line(ui, 8, "let old = cache.take();", None);
-            at_code_start(ui)
+            let line = code_line(ui, 8, "let old = cache.take();", None);
+            (line, at_code_start(ui))
         });
     }
 }
@@ -372,12 +372,14 @@ struct View {
 
 impl View {
     fn provider(ui: &mut Ui, source: Source) {
-        let (kind, name, byline) = match source {
-            Source::Agent => (AnnotationKind::Ai, "Agent", "Annotation by"),
-            Source::GitHub => (AnnotationKind::Review, "GitHub", "Review by"),
-            Source::GitLab => (AnnotationKind::Review, "GitLab", "Review by"),
-        };
-        thread::provider(ui, kind, name, byline);
+        match source {
+            Source::Agent => thread::provider(ui, AnnotationKind::Ai, "Annotation by"),
+            Source::GitHub => thread::provider(ui, AnnotationKind::Review, "Review by"),
+            Source::GitLab => {
+                AnnotationKind::Review.heading(ui, "GitLab");
+                ui.label("Review by");
+            }
+        }
     }
 
     fn line_label(&mut self, ui: &mut Ui, target: Target, start: u8) {
@@ -423,6 +425,7 @@ enum Mode {
 }
 
 struct Conversation {
+    created: jiff::Timestamp,
     mode: Mode,
     dismissed: bool,
     collapsed: bool,
@@ -464,6 +467,7 @@ impl Example {
 impl Default for Conversation {
     fn default() -> Self {
         Self {
+            created: jiff::Timestamp::now() - std::time::Duration::from_secs(7200),
             mode: Mode::Read,
             dismissed: false,
             collapsed: false,
@@ -738,17 +742,18 @@ impl Example {
         let previous = conversation.mode;
         let mut reply = None;
         let block = AnnotationKind::Ai.show(ui, |ui| {
-            reply = conversation.header(ui, &mut self.view, target, start, |ui| {
-                ui.label(EXPLANATION_MODEL).on_hover_text("Explanation model");
+            let actions = HoverActions::for_card(ui);
+            reply = conversation.header(ui, actions, |ui| {
+                ui.label(thread::model_label(ui, EXPLANATION_MODEL)).on_hover_text("Explanation model");
             });
             Collapsed(conversation.collapsed).show_body(ui, |ui| {
-                match target.side {
-                    Side::Deleted => {
-                        ui.label("The old lookup removed the tree, so this return moves it straight to the caller. There’s no tree left in the cache.");
-                    }
+                let tail = match target.side {
+                    Side::Deleted => thread::body_text(ui, "The old lookup removed the tree, so this return moves it straight to the caller. There’s no tree left in the cache."),
                     Side::Added => explanation(ui, &self.format, &mut self.diagrams),
-                }
-                conversation.show(ui, target, previous);
+                };
+                let tail = conversation.show_turns(ui, tail);
+                thread::ai_footer(ui, tail, actions, Some(conversation.created), |ui| self.view.line_label(ui, target, start));
+                conversation.show_editor(ui, target, previous);
             });
         });
         if let Some(button) = reply
@@ -783,12 +788,9 @@ impl Conversation {
     fn header(
         &mut self,
         ui: &mut Ui,
-        view: &mut View,
-        target: Target,
-        start: u8,
+        actions: HoverActions,
         model: impl FnOnce(&mut Ui),
     ) -> Option<egui::Response> {
-        let actions = HoverActions::for_card(ui);
         let mut reply = None;
 
         ui.horizontal_wrapped(|ui| {
@@ -822,7 +824,6 @@ impl Conversation {
                 } else if self.mode != Mode::Editing && !self.collapsed {
                     reply = Some(button);
                 }
-                actions.show(ui, |ui| view.line_label(ui, target, start));
             });
         });
         reply
@@ -845,7 +846,7 @@ impl Conversation {
         })
     }
 
-    fn show(&mut self, ui: &mut Ui, target: Target, previous: Mode) {
+    fn show_turns(&self, ui: &mut Ui, mut tail: egui::Rect) -> egui::Rect {
         let mut prior_model = EXPLANATION_MODEL;
         for turn in &self.turns {
             ui.separator();
@@ -854,8 +855,12 @@ impl Conversation {
                 ui.colored_label(green(ui), turn.model);
             }
             prior_model = turn.model;
-            ui.label(turn.answer);
+            tail = thread::body_text(ui, turn.answer);
         }
+        tail
+    }
+
+    fn show_editor(&mut self, ui: &mut Ui, target: Target, previous: Mode) {
         Collapsed(self.mode != Mode::Editing).show_body(ui, |ui| {
             let (edit, send) = self.agent_input(ui, "Ask a follow-up about this code…");
             if previous != Mode::Editing && self.mode == Mode::Editing {
@@ -875,7 +880,7 @@ impl Conversation {
     }
 }
 
-fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
+fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) -> egui::Rect {
     match format {
         Format::Walkthrough => {
             ui.label(
@@ -887,23 +892,21 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
             views.flow(ui);
             ui.label("On a miss, execution continues at line 45. The loader parses the file once, saves a clone on line 46 and returns the original tree.");
             views.sequence(ui);
-            ui.label("The next request for the same ID takes the shorter path. A file edit produces a different ID and starts a fresh lookup.");
+            thread::body_text(ui, "The next request for the same ID takes the shorter path. A file edit produces a different ID and starts a fresh lookup.")
         }
         Format::Sequence => {
             ui.label("A miss on line 42 sends the loader to the parser. Follow the solid requests and dashed replies to see which copy stays in the cache.");
             views.sequence(ui);
-            ui.label(
-                "The caller gets the original tree. The cache keeps the clone for later requests.",
-            );
+            thread::body_text(ui, "The caller gets the original tree. The cache keeps the clone for later requests.")
         }
         Format::Pending => {
-            ui.separator();
             ui.colored_label(accent(ui), "You   Why clone the tree here?");
             crate::ui::context::widgets::pending_reply(ui);
+            egui::Rect::NOTHING
         }
-        Format::Upstream => {}
+        Format::Upstream => egui::Rect::NOTHING,
         Format::Brief | Format::Combined | Format::Diff(_) => {
-            ui.colored_label(ui.visuals().strong_text_color(), "Cloning gives the caller its own tree while keeping the cached tree available for the next lookup.");
+            thread::body_text(ui, RichText::new("Cloning gives the caller its own tree while keeping the cached tree available for the next lookup.").strong())
         }
         Format::Article => {
             ui.label(
@@ -915,7 +918,7 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
             ui.strong("The cost of a cache hit");
             ui.label("The early return skips parsing. It still pays for a clone, and the cost depends on how Tree stores its nodes. A shared handle can be cheap to clone. A deep copy grows with the tree.");
             ui.strong("What to check next");
-            ui.label("Look at the Clone implementation before changing the return type. Returning a reference would tie the caller’s use of the tree to a borrow of the cache.");
+            thread::body_text(ui, "Look at the Clone implementation before changing the return type. Returning a reference would tie the caller’s use of the tree to a borrow of the cache.")
         }
         Format::Diagram => {
             ui.label(
@@ -925,9 +928,7 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
             );
             ui.label("A lookup by content ID decides whether the loader needs to parse the file.");
             views.flow(ui);
-            ui.label(
-                "A hit returns immediately on line 43. Only a miss reaches the parser on line 45.",
-            );
+            thread::body_text(ui, "A hit returns immediately on line 43. Only a miss reaches the parser on line 45.")
         }
     }
 }
@@ -1333,7 +1334,8 @@ mod tests {
             let ctx = egui::Context::default();
             crate::ui::kit::install_fonts(&ctx);
             ctx.set_theme(theme);
-            let markers = |format, name: &str| {
+            let markers = |format, icon: &str| {
+                let glyph = crate::ui::kit::phosphor_icon(icon).unwrap().0.to_string();
                 let mut story = Example::new(format);
                 let mut out = ctx.run_ui(egui::RawInput::default(), |ui| story.ui(ui));
                 out.textures_delta.clear();
@@ -1344,7 +1346,8 @@ mod tests {
                             return None;
                         };
                         let label = text.galley.text();
-                        if !label.ends_with(name) {
+                        assert!(!label.ends_with("Agent") && !label.ends_with("GitHub"));
+                        if label != glyph {
                             return None;
                         }
                         let border = out
@@ -1370,8 +1373,8 @@ mod tests {
                     })
                     .collect::<Vec<_>>()
             };
-            let ai = markers(Format::Diff(&[DELETED, REVIEW]), "Agent");
-            let review = markers(Format::Combined, "GitHub");
+            let ai = markers(Format::Diff(&[DELETED, REVIEW]), "sparkle");
+            let review = markers(Format::Combined, "github-logo");
             assert_eq!(ai.len(), 2);
             assert_eq!(review.len(), 1);
             assert_eq!(ai[0], ai[1], "the deleted side must keep its AI identity");

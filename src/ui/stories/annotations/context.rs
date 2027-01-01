@@ -4,7 +4,7 @@ use super::{
     Story, StoryState, View, accent, code_line, green,
 };
 use crate::ui::{call_path::CallPathView, fixtures};
-use egui::{Align, Color32, Frame, Layout, RichText, ScrollArea, Ui, vec2};
+use egui::{Align, Color32, Frame, Layout, ScrollArea, Ui, vec2};
 
 mod inspection;
 use crate::ui::context::widgets::{
@@ -485,14 +485,12 @@ impl Preview {
         let turns = self.inline.turns.len();
         AnnotationKind::Ai.show(ui, |ui| {
             let mut open_chat = false;
-            self.inline.header(ui, &mut self.view, REVIEW, 43, |ui| {
+            let actions = super::HoverActions::for_card(ui);
+            self.inline.header(ui, actions, |ui| {
                 open_chat = ui
-                    .link(RichText::new(EXPLANATION_MODEL).underline())
+                    .link(super::thread::model_label(ui, EXPLANATION_MODEL))
                     .clicked();
             });
-            if self.view.reveal.take().is_some() {
-                self.reveal_code = true;
-            }
             if open_chat {
                 self.sessions.select(Tab::Chat(0));
                 self.layout.expanded = false;
@@ -500,15 +498,25 @@ impl Preview {
                 self.reveal_chat = true;
             }
             Collapsed(self.inline.collapsed).show_body(ui, |ui| {
-                ui.separator();
-                ui.scope(|ui| {
-                    ui.label(EXPLANATION);
-                    crate::ui::context::widgets::inline_copy(ui, EXPLANATION, None);
+                let tail = ui
+                    .scope(|ui| {
+                        let mut tail = super::thread::body_text(ui, EXPLANATION);
+                        tail.max.x =
+                            crate::ui::context::widgets::inline_copy(ui, EXPLANATION, None);
+                        tail
+                    })
+                    .inner;
+                let tail = self.inline.show_turns(ui, tail);
+                super::thread::ai_footer(ui, tail, actions, Some(self.inline.created), |ui| {
+                    self.view.line_label(ui, REVIEW, 43);
                 });
                 ui.spacing_mut().item_spacing.y = 18.;
                 ui.add_space(9.);
-                self.inline.show(ui, REVIEW, prev);
+                self.inline.show_editor(ui, REVIEW, prev);
             });
+            if self.view.reveal.take().is_some() {
+                self.reveal_code = true;
+            }
         });
         if let Some(turn) = self.inline.turns.get(turns) {
             self.sessions.submit(Message {
