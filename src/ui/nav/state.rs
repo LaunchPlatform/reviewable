@@ -80,23 +80,23 @@ impl TargetView {
 
 /// Diff layouts cycled with Tab and Shift+Tab at the hunk level.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::ui) enum FileView {
+pub(in crate::ui) enum ZenDiffView {
     #[default]
     Unified,
-    /// Split diff targeting the right pane (after modification / review side).
-    SplitRight,
-    /// Split diff targeting the left pane (before modification / base side).
-    SplitLeft,
+    /// Split diff targeting the right pane (After).
+    SplitAfter,
+    /// Split diff targeting the left pane (Before).
+    SplitBefore,
 }
 
-impl FileView {
-    const ALL: [Self; 3] = [Self::Unified, Self::SplitRight, Self::SplitLeft];
+impl ZenDiffView {
+    const ALL: [Self; 3] = [Self::Unified, Self::SplitAfter, Self::SplitBefore];
 
     pub(in crate::ui) const fn label(self) -> &'static str {
         match self {
             Self::Unified => "Unified",
-            Self::SplitRight => "Split right",
-            Self::SplitLeft => "Split left",
+            Self::SplitAfter => "Split right",
+            Self::SplitBefore => "Split left",
         }
     }
 
@@ -104,20 +104,20 @@ impl FileView {
     pub(in crate::ui) fn nav_label(self, left_oid: &str, right_oid: &str) -> String {
         match self {
             Self::Unified => self.label().to_owned(),
-            Self::SplitLeft => split_pane_nav_label(self.label(), "Original", left_oid),
-            Self::SplitRight => split_pane_nav_label(self.label(), "Review", right_oid),
+            Self::SplitBefore => split_pane_nav_label(self.label(), "Before", left_oid),
+            Self::SplitAfter => split_pane_nav_label(self.label(), "After", right_oid),
         }
     }
 
     pub(in crate::ui) const fn is_split(self) -> bool {
-        matches!(self, Self::SplitRight | Self::SplitLeft)
+        matches!(self, Self::SplitAfter | Self::SplitBefore)
     }
 
-    /// Pane side index (`0` = unified or left/base split pane, `1` = right/review split pane).
+    /// Pane side index (`0` = unified or left/Before split pane, `1` = right/After split pane).
     pub(in crate::ui) const fn active_side(self) -> u8 {
         match self {
-            Self::SplitRight => 1,
-            Self::Unified | Self::SplitLeft => 0,
+            Self::SplitAfter => 1,
+            Self::Unified | Self::SplitBefore => 0,
         }
     }
 
@@ -125,8 +125,8 @@ impl FileView {
     pub(in crate::ui) const fn pulse_side(self) -> Option<u8> {
         match self {
             Self::Unified => None,
-            Self::SplitRight => Some(1),
-            Self::SplitLeft => Some(0),
+            Self::SplitAfter => Some(1),
+            Self::SplitBefore => Some(0),
         }
     }
 
@@ -146,7 +146,7 @@ fn split_pane_nav_label(name: &str, role: &str, oid: &str) -> String {
     if short.is_empty() {
         name.to_owned()
     } else {
-        format!("{name} - {role} {short}")
+        format!("{name} · {role} {short}")
     }
 }
 
@@ -274,9 +274,9 @@ pub(in crate::ui) enum NavEffect {
         path: String,
         landing: FileLanding,
     },
-    SetFileView {
-        view: FileView,
-        from_view: FileView,
+    SetZenDiffView {
+        view: ZenDiffView,
+        from_view: ZenDiffView,
         /// Source line carried across the layout switch so the viewport stays anchored.
         anchor_line: u32,
         focus_hunk: Option<usize>,
@@ -331,7 +331,7 @@ pub(in crate::ui) struct NavContext<'a> {
     pub(in crate::ui) active_file: Option<&'a str>,
     pub(in crate::ui) hunks: &'a [HunkItem<'a>],
     pub(in crate::ui) active_hunk: Option<usize>,
-    pub(in crate::ui) composer_target: Option<(FileView, u32, u32)>,
+    pub(in crate::ui) composer_target: Option<(ZenDiffView, u32, u32)>,
     pub(in crate::ui) line_text: &'a str,
     pub(in crate::ui) line_count: u32,
     pub(in crate::ui) active_line: u32,
@@ -524,7 +524,7 @@ pub(in crate::ui) struct NavMotion {
 pub(in crate::ui) struct NavState {
     level: NavLevel,
     target_view: TargetView,
-    file_view: FileView,
+    file_view: ZenDiffView,
     selection_action: SelectionAction,
     line_cursor: u32,
     line_mode: LineMode,
@@ -557,7 +557,7 @@ impl NavState {
         self.target_view
     }
 
-    pub(in crate::ui) const fn file_view(&self) -> FileView {
+    pub(in crate::ui) const fn file_view(&self) -> ZenDiffView {
         self.file_view
     }
 
@@ -679,7 +679,7 @@ impl NavState {
     }
 
     /// A line shortcut uses the visual range or just the current cursor.
-    pub(in crate::ui) fn line_target(&self) -> Option<(FileView, u32, u32)> {
+    pub(in crate::ui) fn line_target(&self) -> Option<(ZenDiffView, u32, u32)> {
         if !matches!(self.level, NavLevel::Line | NavLevel::Selection) || self.line_cursor == 0 {
             return None;
         }
@@ -743,7 +743,7 @@ impl NavState {
         &mut self,
         level: NavLevel,
         target_view: TargetView,
-        file_view: FileView,
+        file_view: ZenDiffView,
         selection_action: SelectionAction,
     ) {
         self.level = level;
@@ -755,9 +755,9 @@ impl NavState {
     /// Keeps the layout view aligned when the user clicks the Split/Unified button.
     pub(in crate::ui) const fn sync_diff_layout(&mut self, mode: crate::ui::DiffMode) {
         self.file_view = match (mode, self.file_view) {
-            (crate::ui::DiffMode::Unified, _) => FileView::Unified,
-            (crate::ui::DiffMode::Split, FileView::SplitLeft) => FileView::SplitLeft,
-            (crate::ui::DiffMode::Split, _) => FileView::SplitRight,
+            (crate::ui::DiffMode::Unified, _) => ZenDiffView::Unified,
+            (crate::ui::DiffMode::Split, ZenDiffView::SplitBefore) => ZenDiffView::SplitBefore,
+            (crate::ui::DiffMode::Split, _) => ZenDiffView::SplitAfter,
         };
     }
 
@@ -769,9 +769,9 @@ impl NavState {
         side: Option<u8>,
     ) {
         self.file_view = match (mode, side) {
-            (crate::ui::DiffMode::Unified, _) => FileView::Unified,
-            (crate::ui::DiffMode::Split, Some(0)) => FileView::SplitLeft,
-            (crate::ui::DiffMode::Split, _) => FileView::SplitRight,
+            (crate::ui::DiffMode::Unified, _) => ZenDiffView::Unified,
+            (crate::ui::DiffMode::Split, Some(0)) => ZenDiffView::SplitBefore,
+            (crate::ui::DiffMode::Split, _) => ZenDiffView::SplitAfter,
         };
     }
 
@@ -1488,7 +1488,7 @@ impl NavState {
                 let focus_hunk = ctx
                     .active_hunk
                     .or_else(|| (!ctx.hunks.is_empty()).then_some(0));
-                Some(NavEffect::SetFileView {
+                Some(NavEffect::SetZenDiffView {
                     view: self.file_view,
                     from_view,
                     anchor_line,
@@ -2071,7 +2071,7 @@ impl NavState {
         left: &str,
         right: &str,
     ) -> ViewStack {
-        let label = |view: FileView| view.nav_label(left, right);
+        let label = |view: ZenDiffView| view.nav_label(left, right);
         ViewStack {
             annotation: None,
             current: label(self.file_view),
@@ -2376,7 +2376,7 @@ impl NavState {
         }
     }
 
-    fn composer_target(&self, ctx: &NavContext<'_>) -> Option<(FileView, u32, u32)> {
+    fn composer_target(&self, ctx: &NavContext<'_>) -> Option<(ZenDiffView, u32, u32)> {
         if self.crossed_to_pending_file(ctx) {
             return None;
         }
@@ -2688,7 +2688,6 @@ mod tests {
     use super::FileItem;
     use super::FileLanding;
     use super::FileStat;
-    use super::FileView;
     use super::HunkItem;
     use super::KEY_FLASH_SECS;
     use super::NavContext;
@@ -2699,6 +2698,7 @@ mod tests {
     use super::NavState;
     use super::SelectionAction;
     use super::TargetView;
+    use super::ZenDiffView;
 
     const SAMPLE_HUNKS: [HunkItem<'static>; 2] = [
         HunkItem {
@@ -2885,11 +2885,11 @@ mod tests {
         let mut nav = NavState::new();
         for key in [NavKey::Tab, NavKey::ShiftTab] {
             assert_eq!(nav.on_key(key, &ctx, 0.1), None);
-            assert_eq!(nav.file_view(), FileView::Unified);
+            assert_eq!(nav.file_view(), ZenDiffView::Unified);
         }
         nav.on_key(NavKey::L, &ctx, 0.2);
         nav.on_key(NavKey::ShiftTab, &ctx, 0.3);
-        assert_eq!(nav.file_view(), FileView::SplitLeft);
+        assert_eq!(nav.file_view(), ZenDiffView::SplitBefore);
         nav.on_key(NavKey::L, &ctx, 0.4);
         for key in [NavKey::Tab, NavKey::ShiftTab] {
             for (mode, next) in [("Lines", "Free-form"), ("Free-form", "Lines")] {
@@ -2898,7 +2898,7 @@ mod tests {
                 assert_eq!(stack.behind.len(), 1);
                 assert_eq!(stack.behind[0].label, next);
                 assert_eq!(nav.on_key(key, &ctx, 0.5), None);
-                assert_eq!(nav.file_view(), FileView::SplitLeft);
+                assert_eq!(nav.file_view(), ZenDiffView::SplitBefore);
                 assert_eq!(nav.free_form(), next == "Free-form");
             }
         }
@@ -2933,49 +2933,49 @@ mod tests {
         // At Hunk level: Unified (default) -> Split right -> Split left -> Unified,
         // and Shift+Tab wraps backward from Unified directly to Split left.
         nav.on_key(NavKey::L, &ctx, 1.3);
-        assert_eq!(nav.file_view(), FileView::Unified);
+        assert_eq!(nav.file_view(), ZenDiffView::Unified);
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         let model = nav.model(&ctx, 1.3, rect, None).unwrap();
         assert_eq!(model.child.as_ref().unwrap().title, "main.rs:31");
         let stack = model.view_stack.unwrap();
         assert_eq!(stack.current, "Unified");
         assert_eq!(stack.behind.len(), 2);
-        assert_eq!(stack.behind[0].label, "Split right - Review 2222222");
+        assert_eq!(stack.behind[0].label, "Split right · After 2222222");
         assert_eq!(stack.behind[0].key, NavKey::Tab);
-        assert_eq!(stack.behind[1].label, "Split left - Original 1111111");
+        assert_eq!(stack.behind[1].label, "Split left · Before 1111111");
         assert_eq!(stack.behind[1].key, NavKey::ShiftTab);
 
         assert_eq!(
             nav.on_key(NavKey::Tab, &ctx, 1.4),
-            Some(NavEffect::SetFileView {
-                view: FileView::SplitRight,
-                from_view: FileView::Unified,
+            Some(NavEffect::SetZenDiffView {
+                view: ZenDiffView::SplitAfter,
+                from_view: ZenDiffView::Unified,
                 anchor_line: 31,
                 focus_hunk: Some(0),
             })
         );
-        assert_eq!(nav.file_view(), FileView::SplitRight);
+        assert_eq!(nav.file_view(), ZenDiffView::SplitAfter);
 
         assert_eq!(
             nav.on_key(NavKey::Tab, &ctx, 1.5),
-            Some(NavEffect::SetFileView {
-                view: FileView::SplitLeft,
-                from_view: FileView::SplitRight,
+            Some(NavEffect::SetZenDiffView {
+                view: ZenDiffView::SplitBefore,
+                from_view: ZenDiffView::SplitAfter,
                 anchor_line: 31,
                 focus_hunk: Some(0),
             })
         );
-        assert_eq!(nav.file_view(), FileView::SplitLeft);
+        assert_eq!(nav.file_view(), ZenDiffView::SplitBefore);
 
         // Wrap forward back to Unified, then Shift+Tab straight back to Split left.
         nav.on_key(NavKey::Tab, &ctx, 1.6);
-        assert_eq!(nav.file_view(), FileView::Unified);
+        assert_eq!(nav.file_view(), ZenDiffView::Unified);
         nav.on_key(NavKey::ShiftTab, &ctx, 1.7);
-        assert_eq!(nav.file_view(), FileView::SplitLeft);
+        assert_eq!(nav.file_view(), ZenDiffView::SplitBefore);
         let left_model = nav.model(&ctx, 1.7, rect, None).unwrap();
         assert_eq!(
             left_model.view_stack.unwrap().current,
-            "Split left - Original 1111111"
+            "Split left · Before 1111111"
         );
         // A pane with no commit keeps the plain view name.
         let mut bare = ctx;
@@ -2989,7 +2989,7 @@ mod tests {
             Some(NavEffect::FocusLine(31))
         );
         assert_eq!(nav.level(), NavLevel::Line);
-        assert_eq!(nav.file_view(), FileView::SplitLeft);
+        assert_eq!(nav.file_view(), ZenDiffView::SplitBefore);
         let line_stack = nav
             .model(&ctx, 1.9, rect, None)
             .unwrap()
@@ -3070,7 +3070,7 @@ mod tests {
         nav.adopt_line_selection(3, 3);
         nav.finish_composing();
         nav.sync_diff_layout_for_side(crate::ui::DiffMode::Split, Some(0));
-        assert_eq!(nav.file_view(), FileView::SplitLeft);
+        assert_eq!(nav.file_view(), ZenDiffView::SplitBefore);
         ctx.line_count = 0;
         ctx.composer_target = nav.line_target();
         assert_eq!(nav.on_key(NavKey::Ask, &ctx, 1.1), None);
@@ -4204,9 +4204,9 @@ mod tests {
         let effect = nav.on_key(NavKey::Tab, &ctx, 1.1);
         assert_eq!(
             effect,
-            Some(NavEffect::SetFileView {
-                view: FileView::SplitRight,
-                from_view: FileView::Unified,
+            Some(NavEffect::SetZenDiffView {
+                view: ZenDiffView::SplitAfter,
+                from_view: ZenDiffView::Unified,
                 anchor_line: 0,
                 focus_hunk: Some(1),
             })

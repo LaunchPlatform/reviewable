@@ -27,10 +27,10 @@ A single level can expose multiple **views** (modes) for the same item. `Tab` cy
 At the **Hunk** and **Line** levels, views switch the diff layout and active pane:
 
 1. **Unified** (default): single-column unified diff layout.
-2. **Split right** (`Tab`): side-by-side split diff focused on the right pane (after modification / review side). The Zen map labels it `Split right - Review` plus a short id of that commit.
-3. **Split left** (`Tab`, or `Shift+Tab` from Unified): side-by-side split diff focused on the left pane (before modification / base side), enabling line navigation and comments on removed/base lines. The Zen map labels it `Split left - Original` plus a short id of that pane's commit (the merge base on a three-dot branch diff, otherwise the base commit). A pane with no commit keeps the plain name.
+2. **Split right** (`Tab`): side-by-side split diff focused on the right pane (After). The Zen map labels it `Split right · After` plus a short id of that commit.
+3. **Split left** (`Tab`, or `Shift+Tab` from Unified): side-by-side split diff focused on the left pane (Before), enabling line navigation and comments on deleted lines. The Zen map labels it `Split left · Before` plus a short id of that pane's commit (the merge base on a three-dot branch diff, otherwise the base commit). A pane with no commit keeps the plain name.
 
-Once `L` reaches a line, the same cards lead with `Lines`, then the layout: `Lines · Unified`, `Lines · Split left - Original`, or `Lines · Split right - Review`, plus that short id. Tab still switches the layout and stays on the line. After `V` selects lines, Tab cycles the composer modes instead, and the field opens on Ask question.
+Once `L` reaches a line, the same cards lead with `Lines`, then the layout: `Lines · Unified`, `Lines · Split left · Before`, or `Lines · Split right · After`, plus that short id. Tab still switches the layout and stays on the line. After `V` selects lines, Tab cycles the composer modes instead, and the field opens on Ask question.
 
 Every layout supports drilling down from **Hunk** (`L`) -> **Line** (`V` -> `L`) -> **Selection**. Switching between **Unified**, **Split right**, and **Split left** preserves the exact visual row/position (mapping right-side and left-side line numbers across the same split row) and briefly highlights the destination.
 
@@ -113,7 +113,7 @@ Conceptual path example (showing the general tree, including an optional future 
 - Projects (H)
   - Reviewable (H)
     - PR add-vim-like-nav (H)
-      - main.rs:31 (current, Unified)  |  Split right (Tab)  |  Split left (Shift+Tab)
+      - main.rs:31 (After, Unified)  |  Split right (Tab)  |  Split left (Shift+Tab)
       - main.rs:74 (J)
 ```
 

@@ -1,9 +1,9 @@
 //! Glue between the Zen keyboard navigation state machine, the floating minimap, and `ReviewApp`.
 
 use crate::diff::DiffLineWindow;
-use crate::diff::DiffSide;
 use crate::diff::LineStepDir;
 use crate::diff::ScanScope;
+use crate::diff::SourceSide;
 use crate::git::FileStat;
 use crate::ui::Center;
 use crate::ui::Cmd;
@@ -19,12 +19,12 @@ use crate::ui::nav::CommitItem;
 use crate::ui::nav::DEFAULT_PAGE_LINES;
 use crate::ui::nav::FileItem;
 use crate::ui::nav::FileLanding;
-use crate::ui::nav::FileView;
 use crate::ui::nav::HunkItem;
 use crate::ui::nav::NavContext;
 use crate::ui::nav::NavEffect;
 use crate::ui::nav::NavKey;
 use crate::ui::nav::NavLevel;
+use crate::ui::nav::ZenDiffView;
 use crate::ui::tabs::JumpSource;
 use crate::ui::tabs::TabTarget;
 
@@ -75,7 +75,7 @@ struct OwnedNavSnapshot {
     active_file: Option<String>,
     hunks: Vec<(u32, String)>,
     active_hunk: Option<usize>,
-    composer_target: Option<(FileView, u32, u32)>,
+    composer_target: Option<(ZenDiffView, u32, u32)>,
     line_count: u32,
     active_line: u32,
     page_lines: u32,
@@ -118,7 +118,7 @@ impl OwnedNavSnapshot {
                 crate::diff::diff_side_line_window(
                     parsed,
                     focus.clamp(1, line_count),
-                    diff_side_for_view(file_view),
+                    source_side_for_view(file_view),
                 )
             }
             _ => None,
@@ -134,18 +134,16 @@ impl OwnedNavSnapshot {
             CommitSelection::None => None,
             CommitSelection::One { oid } => Some(oid.clone()),
             CommitSelection::Pair {
-                base_oid,
-                review_oid,
-                ..
+                base_oid, head_oid, ..
             } => {
                 if let Some(anchor) = visual_commit_anchor {
-                    if anchor == review_oid {
+                    if anchor == head_oid {
                         Some(base_oid.clone())
                     } else {
-                        Some(review_oid.clone())
+                        Some(head_oid.clone())
                     }
                 } else {
-                    Some(review_oid.clone())
+                    Some(head_oid.clone())
                 }
             }
         };
@@ -174,7 +172,7 @@ impl OwnedNavSnapshot {
             commit_range: session.history.selection.is_active(),
             three_dot: session.three_dot,
             base_oid: &session.base_oid,
-            review_oid: &session.review_oid,
+            head_oid: &session.head_oid,
             merge_base_oid: session.branch_merge_base_oid.as_deref(),
         });
         Some(Self {
@@ -254,23 +252,23 @@ impl OwnedNavSnapshot {
     }
 }
 
-pub(in crate::ui) const fn diff_side_for_view(file_view: FileView) -> DiffSide {
+pub(in crate::ui) const fn source_side_for_view(file_view: ZenDiffView) -> SourceSide {
     match file_view {
-        FileView::SplitLeft => DiffSide::Left,
-        FileView::SplitRight | FileView::Unified => DiffSide::Right,
+        ZenDiffView::SplitBefore => SourceSide::Before,
+        ZenDiffView::SplitAfter | ZenDiffView::Unified => SourceSide::After,
     }
 }
 
-const fn highlight_side_matches_view(highlight_side: Option<u8>, file_view: FileView) -> bool {
+const fn highlight_side_matches_view(highlight_side: Option<u8>, file_view: ZenDiffView) -> bool {
     match file_view {
-        FileView::SplitLeft => matches!(highlight_side, Some(0)),
-        FileView::SplitRight | FileView::Unified => !matches!(highlight_side, Some(0)),
+        ZenDiffView::SplitBefore => matches!(highlight_side, Some(0)),
+        ZenDiffView::SplitAfter | ZenDiffView::Unified => !matches!(highlight_side, Some(0)),
     }
 }
 
 fn active_line_for_view(
     session: &crate::ui::Session,
-    file_view: FileView,
+    file_view: ZenDiffView,
     line_count: u32,
     hunks: &[(u32, String)],
     active_hunk: Option<usize>,
@@ -304,7 +302,7 @@ struct SplitPaneSource<'a> {
     commit_range: bool,
     three_dot: bool,
     base_oid: &'a str,
-    review_oid: &'a str,
+    head_oid: &'a str,
     merge_base_oid: Option<&'a str>,
 }
 
@@ -323,7 +321,7 @@ fn split_pane_oids(source: &SplitPaneSource<'_>) -> (String, String) {
     } else {
         source.base_oid
     };
-    (left.to_owned(), source.review_oid.to_owned())
+    (left.to_owned(), source.head_oid.to_owned())
 }
 
 pub(in crate::ui) fn composer_target(
@@ -331,7 +329,7 @@ pub(in crate::ui) fn composer_target(
     index: Option<usize>,
     nav: &crate::ui::nav::NavState,
     draft: Option<&crate::shell::ReviewDraft>,
-) -> Option<(FileView, u32, u32)> {
+) -> Option<(ZenDiffView, u32, u32)> {
     let view = nav.file_view();
     let path = match center {
         Center::Diff { path, .. } | Center::File { path, .. } => path,
@@ -345,11 +343,11 @@ pub(in crate::ui) fn composer_target(
         // Empty panes show adjacent context. Only whole-hunk shortcuts
         // switch to the side that contains the change.
         let (side, (start, end)) = match (view, mark.removed, mark.added) {
-            (FileView::SplitLeft, Some(lines), _) | (_, Some(lines), None) => {
-                (FileView::SplitLeft, lines)
+            (ZenDiffView::SplitBefore, Some(lines), _) | (_, Some(lines), None) => {
+                (ZenDiffView::SplitBefore, lines)
             }
-            (FileView::Unified, _, Some(lines)) => (FileView::Unified, lines),
-            (_, _, Some(lines)) => (FileView::SplitRight, lines),
+            (ZenDiffView::Unified, _, Some(lines)) => (ZenDiffView::Unified, lines),
+            (_, _, Some(lines)) => (ZenDiffView::SplitAfter, lines),
             (_, None, None) => return None,
         };
         (side, start, end)
@@ -362,7 +360,7 @@ pub(in crate::ui) fn composer_target(
         && draft.path == *path
         && (draft.reply_to.is_some()
             || draft.has_text()
-                && (draft.lines.is_base() != (target == FileView::SplitLeft)
+                && (draft.source_side.is_before() != (target == ZenDiffView::SplitBefore)
                     || (draft.start_line, draft.end_line) != (start, end)))
     {
         return None;
@@ -374,13 +372,13 @@ pub(in crate::ui) fn center_metrics(
     center: &Center,
     hunk_at: u32,
     hunk_index: Option<usize>,
-    file_view: FileView,
+    file_view: ZenDiffView,
 ) -> (Vec<(u32, String)>, Option<usize>, u32) {
     match center {
         Center::Diff { parsed, cache, .. } => {
             let marks = &cache.hunk_marks;
             let active_hunk = cache.active_hunk_index(hunk_index, hunk_at);
-            let unified = (file_view == FileView::Unified).then_some(&cache.unified);
+            let unified = (file_view == ZenDiffView::Unified).then_some(&cache.unified);
             let hunks = marks
                 .iter()
                 .map(|mark| {
@@ -389,8 +387,8 @@ pub(in crate::ui) fn center_metrics(
                     (line, hunk_header_context(&mark.label))
                 })
                 .collect();
-            let max_line =
-                crate::diff::diff_side_max_line(parsed, diff_side_for_view(file_view)).unwrap_or(0);
+            let max_line = crate::diff::diff_side_max_line(parsed, source_side_for_view(file_view))
+                .unwrap_or(0);
             (hunks, active_hunk, max_line)
         }
         Center::File { lines, .. } => {
@@ -483,12 +481,12 @@ fn held_fade(started: f64, duration: f64, hold: f64, now: f64) -> f32 {
 /// has no lines in `parsed`.
 pub(in crate::ui) fn map_line_between_views(
     parsed: &crate::diff::ParsedDiff,
-    from_view: FileView,
-    to_view: FileView,
+    from_view: ZenDiffView,
+    to_view: ZenDiffView,
     anchor_line: u32,
 ) -> Option<u32> {
-    let from_side = diff_side_for_view(from_view);
-    let to_side = diff_side_for_view(to_view);
+    let from_side = source_side_for_view(from_view);
+    let to_side = source_side_for_view(to_view);
     if from_side == to_side {
         if anchor_line > 0 && crate::diff::diff_side_has_line(parsed, anchor_line, to_side) {
             return Some(anchor_line);
@@ -518,10 +516,10 @@ fn nearest_mark_index_for_view(
     parsed: &crate::diff::ParsedDiff,
     marks: &[crate::diff::HunkMark],
     target: u32,
-    file_view: FileView,
+    file_view: ZenDiffView,
 ) -> Option<usize> {
     let unified =
-        (file_view == FileView::Unified).then(|| crate::diff::unified_model(&parsed.lines));
+        (file_view == ZenDiffView::Unified).then(|| crate::diff::unified_model(&parsed.lines));
     marks
         .iter()
         .enumerate()
@@ -908,7 +906,7 @@ impl crate::ui::ReviewApp {
             && let Some(index) = self.code.visible_hunk(&cache.hunk_marks, mode, clicked)
         {
             self.hunk_index = Some(index);
-            self.hunk_at = cache.hunk_marks[index].line;
+            self.hunk_at = cache.hunk_marks[index].anchor_line;
         }
         if !follow_line {
             return;
@@ -934,9 +932,9 @@ impl crate::ui::ReviewApp {
         let source_line = |row: usize| {
             let code = mapped.rows.get(row)?;
             if side == Some(1) {
-                code.side1
+                code.right_line
             } else {
-                code.side0
+                code.single_or_left_line
             }
         };
         let line = if let Some(row) = clicked {
@@ -1090,9 +1088,9 @@ impl crate::ui::ReviewApp {
             prev_mode,
             self.session.as_ref().and_then(|s| s.highlight_side),
         ) {
-            (DiffMode::Unified, _) => FileView::Unified,
-            (DiffMode::Split, Some(0)) => FileView::SplitLeft,
-            (DiffMode::Split, Some(1)) => FileView::SplitRight,
+            (DiffMode::Unified, _) => ZenDiffView::Unified,
+            (DiffMode::Split, Some(0)) => ZenDiffView::SplitBefore,
+            (DiffMode::Split, Some(1)) => ZenDiffView::SplitAfter,
             (DiffMode::Split, _) => {
                 if self
                     .session
@@ -1100,7 +1098,7 @@ impl crate::ui::ReviewApp {
                     .and_then(|s| s.highlight_line)
                     .is_some()
                 {
-                    FileView::SplitRight
+                    ZenDiffView::SplitAfter
                 } else {
                     self.nav.file_view()
                 }
@@ -1110,9 +1108,9 @@ impl crate::ui::ReviewApp {
         self.nav.sync_diff_layout_for_side(
             mode,
             match from_view {
-                FileView::SplitLeft => Some(0),
-                FileView::SplitRight => Some(1),
-                FileView::Unified => None,
+                ZenDiffView::SplitBefore => Some(0),
+                ZenDiffView::SplitAfter => Some(1),
+                ZenDiffView::Unified => None,
             },
         );
         let to_view = self.nav.file_view();
@@ -1582,9 +1580,9 @@ impl crate::ui::ReviewApp {
             return None;
         }
         match self.nav.file_view() {
-            FileView::SplitLeft => Some(0),
-            FileView::SplitRight => Some(1),
-            FileView::Unified => None,
+            ZenDiffView::SplitBefore => Some(0),
+            ZenDiffView::SplitAfter => Some(1),
+            ZenDiffView::Unified => None,
         }
     }
 
@@ -1614,11 +1612,11 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    fn nav_line_origin(&self) -> crate::shell::LineOrigin {
-        if self.diff_mode == DiffMode::Split && self.nav.file_view() == FileView::SplitLeft {
-            crate::shell::LineOrigin::Base
+    fn nav_source_side(&self) -> crate::diff::SourceSide {
+        if self.diff_mode == DiffMode::Split && self.nav.file_view() == ZenDiffView::SplitBefore {
+            crate::diff::SourceSide::Before
         } else {
-            crate::shell::LineOrigin::Review
+            crate::diff::SourceSide::After
         }
     }
 
@@ -1646,7 +1644,7 @@ impl crate::ui::ReviewApp {
             NavEffect::OpenFile { path, landing } => {
                 self.follow_nav_load(DeferredNavLoad::File { path, landing });
             }
-            NavEffect::SetFileView {
+            NavEffect::SetZenDiffView {
                 view,
                 from_view,
                 anchor_line,
@@ -1696,8 +1694,8 @@ impl crate::ui::ReviewApp {
 
     fn preserve_position_after_view_switch(
         &mut self,
-        from_view: FileView,
-        to_view: FileView,
+        from_view: ZenDiffView,
+        to_view: ZenDiffView,
         anchor_line: u32,
         focus_hunk: Option<usize>,
         now: f64,
@@ -1726,8 +1724,12 @@ impl crate::ui::ReviewApp {
             (Some(anchor_line.max(1)), None),
             |session| match &session.center {
                 Center::Diff { parsed, cache, .. } => {
-                    let hunk_info = focus_hunk
-                        .and_then(|idx| cache.hunk_marks.get(idx).map(|mark| (idx, mark.line)));
+                    let hunk_info = focus_hunk.and_then(|idx| {
+                        cache
+                            .hunk_marks
+                            .get(idx)
+                            .map(|mark| (idx, mark.anchor_line))
+                    });
                     let mapped = map_line_between_views(parsed, from_view, to_view, anchor_line);
                     (mapped, hunk_info)
                 }
@@ -1777,8 +1779,8 @@ impl crate::ui::ReviewApp {
     /// ease that is already running on that area.
     fn keep_view_switch_scroll(
         &mut self,
-        from_view: FileView,
-        to_view: FileView,
+        from_view: ZenDiffView,
+        to_view: ZenDiffView,
         anchor_line: u32,
     ) {
         if self.nav.level() == NavLevel::Hunk {
@@ -1824,8 +1826,8 @@ impl crate::ui::ReviewApp {
     /// 1-based row of `anchor_line` in `to_view`, on the side it had in `from_view`.
     fn row_in_destination(
         &self,
-        from_view: FileView,
-        to_view: FileView,
+        from_view: ZenDiffView,
+        to_view: ZenDiffView,
         anchor_line: u32,
     ) -> Option<u32> {
         if anchor_line == 0 {
@@ -1865,7 +1867,7 @@ impl crate::ui::ReviewApp {
     /// view's first frame already has that row in the same place.
     fn arm_view_switch_land(
         &mut self,
-        from_view: FileView,
+        from_view: ZenDiffView,
         anchor_line: u32,
         focus_hunk: Option<usize>,
     ) {
@@ -1879,7 +1881,7 @@ impl crate::ui::ReviewApp {
     /// 1-based viewport row the switch should keep on screen, in `from_view`.
     fn view_switch_row(
         &self,
-        from_view: FileView,
+        from_view: ZenDiffView,
         anchor_line: u32,
         focus_hunk: Option<usize>,
     ) -> Option<u32> {
@@ -1890,14 +1892,14 @@ impl crate::ui::ReviewApp {
         if self.nav.level() == NavLevel::Hunk
             && let Some(mark) = focus_hunk.and_then(|idx| cache.hunk_marks.get(idx))
         {
-            let layout = if from_view == FileView::Unified {
+            let layout = if from_view == ZenDiffView::Unified {
                 crate::diff::DiffLayout::Unified
             } else {
                 crate::diff::DiffLayout::Split
             };
             return Some(crate::diff::hunk_scroll_row(mark, layout));
         }
-        let mode = if from_view == FileView::Unified {
+        let mode = if from_view == ZenDiffView::Unified {
             DiffMode::Unified
         } else {
             DiffMode::Split
@@ -1912,14 +1914,14 @@ impl crate::ui::ReviewApp {
     }
 
     /// Pixels from the viewport top to `row_1based` in the layout just painted.
-    fn row_viewport_offset(&self, from_view: FileView, row_1based: u32) -> Option<f32> {
+    fn row_viewport_offset(&self, from_view: ZenDiffView, row_1based: u32) -> Option<f32> {
         let cached = self.code.viewer_layout.as_ref()?;
         let kind_matches = matches!(
             (cached.key.kind, from_view),
-            (crate::ui::LayoutKind::Unified, FileView::Unified)
+            (crate::ui::LayoutKind::Unified, ZenDiffView::Unified)
                 | (
                     crate::ui::LayoutKind::Split,
-                    FileView::SplitLeft | FileView::SplitRight
+                    ZenDiffView::SplitBefore | ZenDiffView::SplitAfter
                 )
         );
         if !kind_matches {
@@ -1945,7 +1947,7 @@ impl crate::ui::ReviewApp {
             crate::ui::ScrollPolicy::IfOffscreen
         };
         let file_view = self.nav.file_view();
-        let side = diff_side_for_view(file_view);
+        let side = source_side_for_view(file_view);
         let pulse_side = file_view.pulse_side();
         let resolved = self
             .session
@@ -2039,7 +2041,7 @@ impl crate::ui::ReviewApp {
             };
             let mark = cache.hunk_marks.get(index)?;
             let reveal_for = |view| {
-                let unified = (view == FileView::Unified).then_some(&cache.unified);
+                let unified = (view == ZenDiffView::Unified).then_some(&cache.unified);
                 super::events::hunk_reveal(parsed, mark, Some(index), view, unified)
             };
             let reveal = reveal_for(file_view);
@@ -2047,9 +2049,9 @@ impl crate::ui::ReviewApp {
             if self.nav_mode == NavMode::Off && matches!(reveal, Cmd::RevealHunk { nav: None, .. })
             {
                 let other = match file_view {
-                    FileView::SplitLeft => FileView::SplitRight,
-                    FileView::SplitRight => FileView::SplitLeft,
-                    FileView::Unified => return Some(reveal),
+                    ZenDiffView::SplitBefore => ZenDiffView::SplitAfter,
+                    ZenDiffView::SplitAfter => ZenDiffView::SplitBefore,
+                    ZenDiffView::Unified => return Some(reveal),
                 };
                 let fallback = reveal_for(other);
                 if matches!(fallback, Cmd::RevealHunk { nav: Some(_), .. }) {
@@ -2088,10 +2090,8 @@ impl crate::ui::ReviewApp {
         else {
             return;
         };
-        let side = self.nav_active_side();
-        let origin = self.nav_line_origin();
-        let mut draft =
-            crate::shell::ReviewDraft::from_lines(&path, start_line, end_line, side, origin);
+        let origin = self.nav_source_side();
+        let mut draft = crate::shell::ReviewDraft::from_lines(&path, start_line, end_line, origin);
         draft.source = crate::shell::DraftSource::Zen;
         draft.mode = self.nav.selection_action();
         self.pin_review_address(&mut draft);
@@ -2201,10 +2201,10 @@ impl crate::ui::ReviewApp {
         else {
             return false;
         };
-        let origin = self.nav_line_origin();
+        let origin = self.nav_source_side();
         if let Some(draft) = &mut self.draft {
             if draft.path == path
-                && draft.lines == origin
+                && draft.source_side == origin
                 && draft.start_line == start_line
                 && draft.end_line == end_line
                 && draft.reply_to.is_none()
@@ -2298,10 +2298,11 @@ impl crate::ui::DocumentMinimap {
 
 #[cfg(test)]
 mod tests {
-    use super::FileView;
     use super::NavKey;
     use super::NavLevel;
+    use super::SourceSide;
     use super::SplitPaneSource;
+    use super::ZenDiffView;
     use super::split_pane_oids;
     use crate::ui::Center;
     use crate::ui::Cmd;
@@ -2319,7 +2320,7 @@ mod tests {
             commit_range: false,
             three_dot: true,
             base_oid: "base-tip",
-            review_oid: "review-tip",
+            head_oid: "review-tip",
             merge_base_oid: Some("merge-base"),
         });
         assert_eq!(branch, ("merge-base".to_owned(), "review-tip".to_owned()));
@@ -2329,7 +2330,7 @@ mod tests {
             commit_range: false,
             three_dot: true,
             base_oid: "base-tip",
-            review_oid: "review-tip",
+            head_oid: "review-tip",
             merge_base_oid: Some(""),
         });
         assert_eq!(
@@ -2342,7 +2343,7 @@ mod tests {
             commit_range: true,
             three_dot: true,
             base_oid: "older",
-            review_oid: "newer",
+            head_oid: "newer",
             merge_base_oid: Some("stale-merge-base"),
         });
         assert_eq!(commit_pair, ("older".to_owned(), "newer".to_owned()));
@@ -2352,7 +2353,7 @@ mod tests {
             commit_range: false,
             three_dot: true,
             base_oid: "base-tip",
-            review_oid: "review-tip",
+            head_oid: "review-tip",
             merge_base_oid: Some("merge-base"),
         });
         assert_eq!(file, (String::new(), String::new()));
@@ -2388,7 +2389,7 @@ mod tests {
 
     #[test]
     fn zen_line_actions_focus_the_cursor_or_selection_without_typing_the_key() {
-        use crate::shell::{ComposerMode, LineOrigin};
+        use crate::shell::ComposerMode;
         use egui::Key;
         let patch =
             "@@ -10,5 +20,6 @@\n before\n-old\n-older\n+new\n+newer\n+newest\n after\n last\n";
@@ -2426,7 +2427,7 @@ mod tests {
                 .drop_without_applying_deltas();
             let draft = app.draft.unwrap();
             assert_eq!(draft.mode, mode);
-            assert_eq!(draft.lines, LineOrigin::Base);
+            assert_eq!(draft.source_side, SourceSide::Before);
             assert_eq!((draft.start_line, draft.end_line), range);
             assert!(app.review_flags.draft_focus);
         }
@@ -2454,7 +2455,7 @@ mod tests {
 
     #[test]
     fn zen_hunk_actions_focus_only_changed_lines_without_typing_the_shortcut() {
-        use crate::shell::{ComposerMode, LineOrigin};
+        use crate::shell::ComposerMode;
         let patch =
             "@@ -10,5 +20,6 @@\n before\n-old\n-older\n+new\n+newer\n+newest\n after\n last\n";
         for (key, text, mode, left, origin, range) in [
@@ -2463,7 +2464,7 @@ mod tests {
                 "c",
                 ComposerMode::Review,
                 false,
-                LineOrigin::Review,
+                SourceSide::After,
                 (21, 23),
             ),
             (
@@ -2471,7 +2472,7 @@ mod tests {
                 "a",
                 ComposerMode::Ask,
                 true,
-                LineOrigin::Base,
+                SourceSide::Before,
                 (11, 12),
             ),
         ] {
@@ -2502,7 +2503,7 @@ mod tests {
                 .drop_without_applying_deltas();
             let draft = app.draft.as_ref().unwrap();
             assert_eq!(draft.mode, mode);
-            assert_eq!(draft.lines, origin);
+            assert_eq!(draft.source_side, origin);
             assert_eq!((draft.start_line, draft.end_line), range);
             assert!(app.review_flags.draft_focus);
         }
@@ -2647,7 +2648,7 @@ mod tests {
         app.sync_zen_composer();
         let draft = app.draft.as_ref().unwrap();
         assert_eq!(app.diff_mode, DiffMode::Split);
-        assert_eq!(draft.lines, crate::shell::LineOrigin::Base);
+        assert_eq!(draft.source_side, crate::diff::SourceSide::Before);
         assert_eq!((draft.start_line, draft.end_line), (3, 4));
     }
 
@@ -2886,13 +2887,11 @@ mod tests {
         );
         switch(&mut app, "src/lib.rs");
         assert_eq!(app.draft.as_ref().unwrap().body, "Still editing");
-        let original = std::mem::replace(
-            &mut app.session.as_mut().unwrap().review_oid,
-            "b".repeat(40),
-        );
+        let original =
+            std::mem::replace(&mut app.session.as_mut().unwrap().head_oid, "b".repeat(40));
         frame(&mut app);
         assert!(app.draft.is_none());
-        app.session.as_mut().unwrap().review_oid = original;
+        app.session.as_mut().unwrap().head_oid = original;
         frame(&mut app);
         assert_eq!(app.draft.as_ref().unwrap().body, "Still editing");
     }
@@ -2983,7 +2982,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = test_app();
         assert_eq!(app.diff_mode, DiffMode::Unified);
-        assert_eq!(app.nav.file_view(), FileView::Unified);
+        assert_eq!(app.nav.file_view(), ZenDiffView::Unified);
 
         // Warm-up frame so top_bar widgets register in egui's focus cache.
         run_top_bar_frame(&ctx, &mut app, Vec::new(), 1.0);
@@ -2997,7 +2996,7 @@ mod tests {
             vec![key_event(egui::Key::Tab, egui::Modifiers::NONE)],
             1.1,
         );
-        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitAfter);
         assert_eq!(app.diff_mode, DiffMode::Split);
         assert_eq!(
             ctx.memory(egui::Memory::focused),
@@ -3012,7 +3011,7 @@ mod tests {
             vec![key_event(egui::Key::Tab, egui::Modifiers::NONE)],
             1.2,
         );
-        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitBefore);
         assert_eq!(app.diff_mode, DiffMode::Split);
         assert_eq!(ctx.memory(egui::Memory::focused), None);
 
@@ -3023,7 +3022,7 @@ mod tests {
             vec![key_event(egui::Key::Tab, egui::Modifiers::NONE)],
             1.3,
         );
-        assert_eq!(app.nav.file_view(), FileView::Unified);
+        assert_eq!(app.nav.file_view(), ZenDiffView::Unified);
         assert_eq!(app.diff_mode, DiffMode::Unified);
         assert_eq!(ctx.memory(egui::Memory::focused), None);
 
@@ -3034,7 +3033,7 @@ mod tests {
             vec![key_event(egui::Key::Tab, egui::Modifiers::SHIFT)],
             1.4,
         );
-        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitBefore);
         assert_eq!(app.diff_mode, DiffMode::Split);
         assert_eq!(ctx.memory(egui::Memory::focused), None);
     }
@@ -3054,7 +3053,7 @@ mod tests {
         );
         assert_eq!(
             app.nav.file_view(),
-            FileView::Unified,
+            ZenDiffView::Unified,
             "Tab must not switch file views when Zen mode is off"
         );
     }
@@ -3130,7 +3129,7 @@ mod tests {
         // Tab -> Split right: same line, right-pane pulse starts.
         app.apply_nav_key(NavKey::Tab, 2.0);
         assert_eq!(app.diff_mode, DiffMode::Split);
-        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitAfter);
         assert_eq!(
             app.session.as_ref().and_then(|s| s.highlight_line),
             Some(start_line)
@@ -3157,7 +3156,7 @@ mod tests {
 
         // Tab -> Split left: maps to same split row on left pane, left-pane pulse starts.
         app.apply_nav_key(NavKey::Tab, 4.0);
-        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitBefore);
         let left_pulse = app.nav_line_pulse.expect("Split left starts line pulse");
         assert_eq!(left_pulse.side, Some(0));
         assert_eq!(left_pulse.started, 4.0);
@@ -3192,7 +3191,7 @@ mod tests {
             side: Some(0),
         });
         assert_eq!(app.nav.level(), NavLevel::Line);
-        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitBefore);
         assert_eq!(app.nav.line_cursor(), 1);
     }
 
@@ -3411,7 +3410,7 @@ mod tests {
                 .code
                 .geoms
                 .iter()
-                .find(|geom| geom.row == row && geom.side == 0)
+                .find(|geom| geom.row == row && geom.display_pane.index() == 0)
                 .or_else(|| app.code.geoms.iter().find(|geom| geom.row == row))?;
             Some(geom.rect.top() - viewport.top())
         };
@@ -3558,7 +3557,7 @@ mod tests {
         app.code.split_reveal.advance(0.1, 1.0);
         app.apply_nav_key(NavKey::L, 1.1);
         wheel_down(&egui::Context::default(), &mut app);
-        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitBefore);
         let line = app.nav.line_cursor();
         assert!(
             (130..180).contains(&line),
@@ -3749,19 +3748,19 @@ mod tests {
 
     fn paired_pane_widths(app: &ReviewApp) -> Option<(f32, f32)> {
         let row = app.code.geoms.iter().find_map(|geom| {
-            (geom.side == 0
+            (geom.display_pane.index() == 0
                 && app
                     .code
                     .geoms
                     .iter()
-                    .any(|peer| peer.row == geom.row && peer.side == 1))
+                    .any(|peer| peer.row == geom.row && peer.display_pane.index() == 1))
             .then_some(geom.row)
         })?;
         let width = |side: u8| {
             app.code
                 .geoms
                 .iter()
-                .find(|geom| geom.row == row && geom.side == side)
+                .find(|geom| geom.row == row && geom.display_pane.index() == side)
                 .map(|geom| geom.rect.width())
         };
         Some((width(0)?, width(1)?))
@@ -3821,7 +3820,7 @@ mod tests {
         );
 
         app.apply_nav_key(NavKey::Tab, 2.0);
-        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitBefore);
         paint(&mut app, 2.0);
         paint(&mut app, 2.0 + secs * 0.5);
         let (same, _) = paired_pane_widths(&app).expect("still split");
@@ -3905,7 +3904,7 @@ mod tests {
         app.code.selection = Some(crate::ui::CodeSelection {
             anchor: crate::ui::TextLoc { row: 1, col: 0 },
             head: crate::ui::TextLoc { row: 1, col: 3 },
-            side: 1,
+            display_pane: crate::ui::CodePane::Right,
             dragging: false,
         });
 
@@ -3997,7 +3996,7 @@ mod tests {
         paint(&mut app, 0.4);
         app.apply_nav_key(NavKey::L, 0.5);
         app.apply_nav_key(NavKey::Tab, 0.6);
-        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitAfter);
         app.apply_nav_key(NavKey::L, 0.7);
         assert_eq!(app.nav.level(), NavLevel::Line);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(1));
@@ -4008,13 +4007,13 @@ mod tests {
 
         app.nav.sync_diff_layout_for_side(DiffMode::Split, Some(0));
         app.preserve_position_after_view_switch(
-            FileView::SplitRight,
-            FileView::SplitLeft,
+            ZenDiffView::SplitAfter,
+            ZenDiffView::SplitBefore,
             app.nav.line_cursor(),
             app.hunk_index,
             2.0,
         );
-        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitBefore);
         let neighbor = app
             .session
             .as_ref()
@@ -4080,7 +4079,7 @@ mod tests {
 
         app.apply_nav_key(NavKey::L, 0.5);
         app.apply_nav_key(NavKey::Tab, 0.6);
-        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitAfter);
         app.apply_nav_key(NavKey::L, 0.7);
         assert_eq!(app.nav.level(), NavLevel::Line);
         for step in 0..=8 {
@@ -4092,13 +4091,13 @@ mod tests {
 
         app.nav.sync_diff_layout_for_side(DiffMode::Split, Some(0));
         app.preserve_position_after_view_switch(
-            FileView::SplitRight,
-            FileView::SplitLeft,
+            ZenDiffView::SplitAfter,
+            ZenDiffView::SplitBefore,
             app.nav.line_cursor(),
             app.hunk_index,
             1.08,
         );
-        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitBefore);
         assert!(
             app.session
                 .as_ref()
@@ -4131,21 +4130,21 @@ mod tests {
 
         app.apply_nav_key(NavKey::L, 1.0);
         app.apply_nav_key(NavKey::ShiftTab, 1.1);
-        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitBefore);
         assert_eq!(app.nav.level(), NavLevel::Hunk);
         app.apply_nav_key(NavKey::L, 1.2);
         assert_eq!(app.nav.level(), NavLevel::Line);
         app.apply_nav_key(NavKey::V, 1.3);
         app.apply_nav_key(NavKey::J, 1.4);
         let span = app.nav_visual_span().expect("visual span active");
-        assert_eq!(span.0, 0, "Split left highlights left/base pane (side 0)");
+        assert_eq!(span.0, 0, "Split left highlights left/Before pane (side 0)");
 
         app.apply_nav_key(NavKey::L, 1.5);
         app.apply_nav_key(NavKey::ShiftTab, 1.55);
         app.apply_nav_key(NavKey::Enter, 1.6);
         let draft = app.draft.expect("comment draft opened");
-        assert_eq!(draft.side, 0);
-        assert_eq!(draft.lines, crate::shell::LineOrigin::Base);
+
+        assert_eq!(draft.source_side, crate::diff::SourceSide::Before);
     }
 
     #[test]
@@ -4155,11 +4154,11 @@ mod tests {
 
         app.apply_nav_key(NavKey::L, 0.9);
         app.apply_nav_key(NavKey::Tab, 1.0);
-        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitAfter);
         assert_eq!(app.nav_split_focus(), Some(1), "Split right focuses right");
 
         app.apply_nav_key(NavKey::Tab, 1.1);
-        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitBefore);
         assert_eq!(app.nav_split_focus(), Some(0), "Split left focuses left");
 
         app.nav_mode = NavMode::Off;
@@ -4927,7 +4926,7 @@ mod tests {
                     .code
                     .geoms
                     .iter()
-                    .find(|g| g.side == side && g.line_no == Some(1))
+                    .find(|g| g.display_pane.index() == side && g.line_no == Some(1))
                     .expect("split row");
                 row.text_left - row.origin.x
             })
@@ -4993,7 +4992,7 @@ mod tests {
                 .code
                 .geoms
                 .iter()
-                .find(|g| g.side == side && g.line_no == Some(line))
+                .find(|g| g.display_pane.index() == side && g.line_no == Some(line))
                 .expect("visible change");
             row.text_left - row.origin.x
         };
@@ -5546,7 +5545,7 @@ mod tests {
 
         app.apply_nav_key(NavKey::L, 1.0);
         app.apply_nav_key(NavKey::Tab, 1.1);
-        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitAfter);
         assert_eq!(app.nav_split_focus(), Some(1));
         app.apply_nav_key(NavKey::J, 1.2);
         assert_eq!(
@@ -5581,8 +5580,8 @@ mod tests {
             .code
             .geoms
             .iter()
-            .find(|geom| geom.side == 1 && geom.line_no == Some(6))
-            .expect("second hunk on review line 6");
+            .find(|geom| geom.display_pane.index() == 1 && geom.line_no == Some(6))
+            .expect("second hunk on After line 6");
         assert_eq!(
             right_hunk_rects,
             [egui::Rect::from_x_y_ranges(
@@ -5612,7 +5611,7 @@ mod tests {
         app.apply_nav_key(NavKey::H, 4.95);
         app.apply_nav_key(NavKey::Tab, 5.0);
         app.apply_nav_key(NavKey::L, 5.01);
-        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitBefore);
         assert_eq!(app.nav_split_focus(), Some(0));
         app.apply_nav_key(NavKey::K, 5.1);
         let left_line_rects = paint_and_find_highlights(&mut app, 6.5);
@@ -5712,11 +5711,11 @@ mod tests {
         let marks = crate::diff::hunk_marks(&parsed.lines);
         assert_eq!(marks.len(), 3, "three edit regions");
         assert_eq!(
-            marks[0].line, marks[1].line,
+            marks[0].anchor_line, marks[1].anchor_line,
             "insertion and later deletion share a line number"
         );
         assert_ne!(marks[1].split_row, marks[0].split_row);
-        assert_ne!(marks[2].line, marks[0].line);
+        assert_ne!(marks[2].anchor_line, marks[0].anchor_line);
 
         let mut app = test_app();
         app.session.as_mut().expect("session").center = Center::diff(
@@ -5856,7 +5855,7 @@ mod tests {
         session.three_dot = true;
         session.branch_merge_base_oid = Some(before.clone());
         session.base_oid = "c".repeat(40);
-        session.review_oid.clone_from(&current);
+        session.head_oid.clone_from(&current);
         session.changes = std::sync::Arc::from([crate::git::ChangedFile {
             hunk_count: 0,
             path: "src/lib.rs".to_owned(),
@@ -5908,7 +5907,7 @@ mod tests {
                 .code
                 .geoms
                 .iter()
-                .find(|g| g.side == 1 && g.line_no == Some(2))
+                .find(|g| g.display_pane.index() == 1 && g.line_no == Some(2))
                 .unwrap();
             assert_eq!(flashed, [target.rect]);
         }
@@ -6497,13 +6496,13 @@ mod tests {
 
         app.apply_nav_key(NavKey::L, 1.0);
         app.apply_nav_key(NavKey::Tab, 1.1);
-        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitAfter);
         assert_eq!(app.nav.level(), NavLevel::Hunk);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(2));
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), Some(1));
         assert_eq!(hud_snapshot(&app, 1.15).current.title, "lib.rs:2");
 
-        // J -> Hunk 1 (replacement old 5 / new 8): SplitRight highlights right line 8, NOT 5.
+        // J -> Hunk 1 (replacement old 5 / new 8): SplitAfter highlights right line 8, NOT 5.
         app.apply_nav_key(NavKey::J, 1.2);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(8));
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), Some(1));
@@ -6532,9 +6531,9 @@ mod tests {
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), Some(1));
         assert_eq!(hud_snapshot(&app, 1.45).current.title, "lib.rs:13");
 
-        // Tab -> SplitLeft: stays on Hunk 3, highlights adjacent left line 10 on left pane.
+        // Tab -> SplitBefore: stays on Hunk 3, highlights adjacent left line 10 on left pane.
         app.apply_nav_key(NavKey::Tab, 1.5);
-        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitBefore);
         assert_eq!(
             app.session.as_ref().and_then(|s| s.highlight_line),
             Some(10)
@@ -6542,13 +6541,13 @@ mod tests {
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), Some(0));
         assert_eq!(hud_snapshot(&app, 1.55).current.title, "lib.rs:10");
 
-        // K -> Hunk 2 (pure deletion old 8): SplitLeft highlights left line 8.
+        // K -> Hunk 2 (pure deletion old 8): SplitBefore highlights left line 8.
         app.apply_nav_key(NavKey::K, 1.6);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(8));
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), Some(0));
         assert_eq!(hud_snapshot(&app, 1.65).current.title, "lib.rs:8");
 
-        // K -> Hunk 1 (replacement old 5 / new 8): SplitLeft highlights left line 5.
+        // K -> Hunk 1 (replacement old 5 / new 8): SplitBefore highlights left line 5.
         app.apply_nav_key(NavKey::K, 1.7);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(5));
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), Some(0));
@@ -6561,7 +6560,7 @@ mod tests {
 
         // Tab -> Unified: stays on Hunk 1, highlights unified line 8 with no split side.
         app.apply_nav_key(NavKey::Tab, 1.8);
-        assert_eq!(app.nav.file_view(), FileView::Unified);
+        assert_eq!(app.nav.file_view(), ZenDiffView::Unified);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(8));
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), None);
         assert_eq!(hud_snapshot(&app, 1.85).current.title, "lib.rs:8");
@@ -6584,7 +6583,7 @@ mod tests {
 ";
         let mut app = diff_test_app(diff);
 
-        // SplitRight -> Hunk 1 (old 3 / new 6) -> L into Lines mode.
+        // SplitAfter -> Hunk 1 (old 3 / new 6) -> L into Lines mode.
         app.apply_nav_key(NavKey::L, 1.0);
         app.apply_nav_key(NavKey::Tab, 1.1);
         app.apply_nav_key(NavKey::J, 1.2);
@@ -6606,7 +6605,7 @@ mod tests {
         app.apply_nav_key(NavKey::Tab, 1.5);
         app.apply_nav_key(NavKey::L, 1.51);
         app.apply_nav_key(NavKey::Bottom, 1.52);
-        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitBefore);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(6));
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), Some(0));
         let hud_left = hud_snapshot(&app, 1.55);
@@ -6626,7 +6625,7 @@ mod tests {
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(6));
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), Some(0));
 
-        // Stepping to Hunk 0 and back to Hunk 1 in SplitLeft, then pressing L, lands on left line 3.
+        // Stepping to Hunk 0 and back to Hunk 1 in SplitBefore, then pressing L, lands on left line 3.
         app.apply_nav_key(NavKey::H, 1.8);
         app.apply_nav_key(NavKey::K, 1.82);
         app.apply_nav_key(NavKey::J, 1.84);
@@ -6649,17 +6648,17 @@ mod tests {
 ";
         let mut app = diff_test_app(diff);
 
-        // SplitRight -> Hunk 0 -> L into Lines mode at line 1.
+        // SplitAfter -> Hunk 0 -> L into Lines mode at line 1.
         app.apply_nav_key(NavKey::L, 1.0);
         app.apply_nav_key(NavKey::Tab, 1.1);
         app.apply_nav_key(NavKey::L, 1.2);
         assert_eq!(app.nav.level(), NavLevel::Line);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(1));
 
-        // H then Tab -> SplitLeft (empty side): clears the highlight and blocks entry into lines.
+        // H then Tab -> SplitBefore (empty side): clears the highlight and blocks entry into lines.
         app.apply_nav_key(NavKey::H, 1.25);
         app.apply_nav_key(NavKey::Tab, 1.3);
-        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitBefore);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), None);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), Some(0));
         assert!(
@@ -6690,7 +6689,7 @@ mod tests {
 ";
         let mut app = diff_test_app(diff);
 
-        // SplitRight -> Hunk 0 (line 2) -> L into Lines mode -> J to 3 -> J snaps over gap to 35.
+        // SplitAfter -> Hunk 0 (line 2) -> L into Lines mode -> J to 3 -> J snaps over gap to 35.
         app.apply_nav_key(NavKey::L, 1.0);
         app.apply_nav_key(NavKey::Tab, 1.1);
         app.apply_nav_key(NavKey::L, 1.2);
@@ -6761,11 +6760,11 @@ mod tests {
  line 6
 ";
         let mut app = diff_test_app(diff);
-        // Enter SplitLeft, then exit Zen mode.
+        // Enter SplitBefore, then exit Zen mode.
         app.apply_nav_key(NavKey::L, 0.9);
         app.apply_nav_key(NavKey::Tab, 1.0);
         app.apply_nav_key(NavKey::Tab, 1.1);
-        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitBefore);
         app.toggle_zen_without_ctx();
         assert_eq!(app.nav_mode, NavMode::Off);
 
@@ -6778,14 +6777,14 @@ mod tests {
             side: Some(1),
             index: Some(1),
         });
-        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitAfter);
 
         // Re-entering Zen mode preserves alignment with the highlighted right pane.
         app.toggle_zen_without_ctx();
-        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitAfter);
         assert_eq!(app.nav_split_focus(), Some(1));
 
-        // Clicking Unified header button from SplitRight line 6 preserves line 6.
+        // Clicking Unified header button from SplitAfter line 6 preserves line 6.
         app.preserve_position_after_mode_button(DiffMode::Unified);
         assert_eq!(app.diff_mode, DiffMode::Unified);
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(6));
@@ -6876,10 +6875,10 @@ mod tests {
         app.apply_nav_key(NavKey::L, 0.9);
         app.apply_nav_key(NavKey::Tab, 1.0);
         app.apply_nav_key(NavKey::Tab, 1.1);
-        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitBefore);
         assert_eq!(app.nav.level(), NavLevel::Hunk);
         app.apply_nav_key(NavKey::J, 1.3);
-        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitBefore);
         assert_eq!(app.nav_split_focus(), Some(0));
         assert_eq!(
             app.session

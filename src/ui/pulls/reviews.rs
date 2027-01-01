@@ -65,7 +65,7 @@ pub(super) struct Location {
     pub id: String,
     pub file: usize,
     pub line: u32,
-    pub side: u8,
+    pub source_side: crate::diff::SourceSide,
 }
 
 #[derive(Default)]
@@ -106,14 +106,14 @@ impl CommentIndex {
                 id: id.clone(),
                 file,
                 line: comment.end_line,
-                side: comment.side,
+                source_side: comment.source_side,
             };
             *index.counts.entry(comment.path.clone()).or_default() += 1;
             if comment.submitted {
-                let side = if comment.lines.is_base() {
-                    "Original "
+                let side = if comment.source_side.is_before() {
+                    "Before "
                 } else {
-                    ""
+                    "After "
                 };
                 let label = if comment.end_line == 0 {
                     format!("{} · File", comment.path)
@@ -140,7 +140,7 @@ impl CommentIndex {
                         id: comment.id.clone(),
                         file,
                         line: 0,
-                        side: 1,
+                        source_side: crate::diff::SourceSide::After,
                     },
                 );
             }
@@ -305,10 +305,10 @@ pub(super) fn load(
                 None
             };
             let text = if let Some(anchor) = anchor.as_ref().filter(|a| a.end != 0) {
-                let side = if anchor.origin.is_base() {
-                    "Original"
+                let side = if anchor.origin.is_before() {
+                    "Before"
                 } else {
-                    "Current"
+                    "After"
                 };
                 let _ = write!(label, " · {side} L{}", anchor.start);
                 if anchor.start != anchor.end {
@@ -477,7 +477,11 @@ fn mutation_name(query: &str) -> &'static str {
 }
 
 fn line_input(d: &ReviewDraft) -> Value {
-    let side = if d.lines.is_base() { "LEFT" } else { "RIGHT" };
+    let side = if d.source_side.is_before() {
+        "LEFT"
+    } else {
+        "RIGHT"
+    };
     let mut input = json!({"body":d.body,"path":d.path,"line":d.end_line,"side":side});
     if d.start_line != d.end_line {
         input["startLine"] = json!(d.start_line);
@@ -517,7 +521,11 @@ impl Write {
                     Action::File(..) => Some(false),
                     _ => None,
                 };
-                let side = if d.lines.is_base() { "LEFT" } else { "RIGHT" };
+                let side = if d.source_side.is_before() {
+                    "LEFT"
+                } else {
+                    "RIGHT"
+                };
                 Some(Comment {
                     delivery: if d.delivery == Delivery::Publish {
                         "direct"
@@ -940,7 +948,7 @@ impl State {
         let write = Write {
             repo: self.repo.clone(),
             number: pull.number,
-            head: pull.head.clone(),
+            head: pull.head_oid.clone(),
             base: pull.base_oid.clone(),
             pull_id: review.pull_id.clone(),
             pending: review.id.clone(),
@@ -975,7 +983,11 @@ impl State {
             return;
         }
         let revisions = &details.changes.revisions;
-        let book = (pull.number, revisions.base.clone(), revisions.head.clone());
+        let book = (
+            pull.number,
+            revisions.before_oid.clone(),
+            revisions.after_oid.clone(),
+        );
         let (comment, pending) = match &request {
             super::Request::Review(write) => match &write.action {
                 Action::Edit { id, state, .. } | Action::Delete { id, state, .. } => {

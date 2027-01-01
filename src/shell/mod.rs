@@ -18,8 +18,8 @@ pub(crate) use history::tab_label;
 pub(crate) use history::{PullFile, PullVisit};
 pub(crate) use history::{TabState, TabStrip};
 pub(crate) use review::{
-    ComposerMode, Delivery, DraftSource, Excerpt, LineOrigin, ReviewComment, ReviewDraft,
-    ReviewSubject, ReviewTime, ordered_lines,
+    ComposerMode, Delivery, DraftSource, Excerpt, ReviewComment, ReviewDraft, ReviewSubject,
+    ReviewTime, ordered_lines,
 };
 
 /// No symbol-to-docs index is built. Callers must not open a browser.
@@ -129,13 +129,13 @@ fn is_ident_char(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::EditorRange;
-    use super::LineOrigin;
     use super::ReviewDraft;
     use super::TabStrip;
     use super::ViewKind;
     use super::ViewSnapshot;
     use super::highlight_ranges_for_node;
     use super::history_label;
+    use crate::diff::SourceSide;
 
     fn named(path: &str, line: u32, name: &str) -> ViewSnapshot {
         let mut view = place(path, line);
@@ -153,12 +153,12 @@ mod tests {
             kind: ViewKind::Diff,
             line,
             name: String::new(),
-            review: "feature".to_owned(),
-            base: "main".to_owned(),
+            requested_head: "feature".to_owned(),
+            requested_base: "main".to_owned(),
             compare: crate::git::CompareKind::Branches,
             split: false,
             split_ratio: 0.5,
-            highlight_side: None,
+            highlight_source: None,
             hunk_at: 0,
             hunk_index: None,
             address: String::new(),
@@ -168,7 +168,7 @@ mod tests {
     #[test]
     fn history_distinguishes_opposite_sides_and_repeated_references_on_one_line() {
         let mut left = named("lib.rs", 10, "call");
-        left.highlight_side = Some(0);
+        left.highlight_source = Some(SourceSide::Before);
         left.reference = Some(super::ReferenceTarget {
             source: super::ReferenceSource::Commit("rev".to_owned()),
             source_path: "lib.rs".to_owned(),
@@ -176,7 +176,7 @@ mod tests {
             token: "call".to_owned(),
         });
         let mut right = left.clone();
-        right.highlight_side = Some(1);
+        right.highlight_source = Some(SourceSide::After);
         let mut second = right.clone();
         second.reference.as_mut().unwrap().span = (8, 12);
         let mut strip = TabStrip::new(left.clone());
@@ -335,15 +335,14 @@ mod tests {
 
     #[test]
     fn a_reverse_line_drag_creates_an_ordered_pending_note() {
-        let mut draft = ReviewDraft::from_lines("src/ui.rs", 14, 10, 1, LineOrigin::Review);
+        let mut draft = ReviewDraft::from_lines("src/ui.rs", 14, 10, SourceSide::After);
         draft.body = "why this range".to_owned();
         let note = draft.pending();
         assert_eq!(note.path, "src/ui.rs");
         assert_eq!(note.start_line, 10);
         assert_eq!(note.end_line, 14);
         assert!(!note.submitted);
-        assert_eq!(note.side, 1);
-        assert_eq!(note.lines, LineOrigin::Review);
+        assert_eq!(note.source_side, SourceSide::After);
         assert_eq!(note.body, "why this range");
         assert_eq!(note.address, "reviewable://worktree/src/ui.rs#L10C1-L15C1");
     }

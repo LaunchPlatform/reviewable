@@ -334,7 +334,7 @@ fn dispatch() { crate::app::on_submit("records", "query"); }
             .into(),
         );
     }
-    let index = crate::symbols::SymbolIndex::reviewed_tree(
+    let index = crate::symbols::SymbolIndex::from_source_tree(
         &sources,
         "abc",
         crate::git::review::Retention::Session,

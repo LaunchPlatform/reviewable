@@ -4,6 +4,7 @@ use super::idents::name_span;
 use super::idents::word_span;
 use crate::diff::ParsedDiff;
 use crate::ui::Center;
+use crate::ui::CodePane;
 use crate::ui::CodeSelection;
 use crate::ui::DiffMode;
 use crate::ui::LocHit;
@@ -23,7 +24,7 @@ pub(super) struct SelPaint<'a> {
     pub(super) row_rect: egui::Rect,
     pub(super) text: &'a str,
     pub(super) row: usize,
-    pub(super) side: u8,
+    pub(super) display_pane: CodePane,
     pub(super) selection: Option<CodeSelection>,
     pub(super) focused: bool,
 }
@@ -51,7 +52,12 @@ pub(in crate::ui) fn selection_query(
 ) -> Option<String> {
     let selection = selection?;
     let (start, end) = ordered_locs(selection.anchor, selection.head);
-    let text = super::line_at(center?, painted_mode, start.row, selection.side);
+    let text = super::line_at(
+        center?,
+        painted_mode,
+        start.row,
+        selection.display_pane.index(),
+    );
     let until = if start.row == end.row {
         end.col
     } else {
@@ -133,7 +139,7 @@ impl crate::ui::CodeState {
         };
         let (start, end) = ordered_locs(selection.anchor, selection.head);
         let lines = (start.row..=end.row)
-            .map(|row| super::line_at(center, mode, row, selection.side))
+            .map(|row| super::line_at(center, mode, row, selection.display_pane.index()))
             .collect::<Vec<_>>();
         let text = range_text(
             &lines,
@@ -144,7 +150,7 @@ impl crate::ui::CodeState {
             },
         );
         let base =
-            matches!(center, Center::Diff { .. }) && mode == DiffMode::Split && selection.side == 0;
+            matches!(center, Center::Diff { .. }) && selection.display_pane == CodePane::Left;
         let line = |row: usize| match center {
             Center::File { .. } => u32::try_from(row + 1).ok(),
             Center::Diff { parsed, .. } if mode == DiffMode::Split => {
@@ -167,7 +173,7 @@ pub(in crate::ui) fn selected_text(
     mode: DiffMode,
     selection: CodeSelection,
 ) -> String {
-    let owned = center_lines(&session.center, mode, selection.side);
+    let owned = center_lines(&session.center, mode, selection.display_pane.index());
     let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
     range_text(&lines, selection.anchor, selection.head)
 }
@@ -185,7 +191,7 @@ pub(super) fn apply_press(
 ) {
     if matches!(extend, SelectionExtend::Extend)
         && let Some(current) = selection.as_mut()
-        && current.side == hit.side
+        && current.display_pane == hit.display_pane
     {
         current.head = hit.loc;
         current.dragging = true;
@@ -194,7 +200,7 @@ pub(super) fn apply_press(
     *selection = Some(CodeSelection {
         anchor: hit.loc,
         head: hit.loc,
-        side: hit.side,
+        display_pane: hit.display_pane,
         dragging: true,
     });
 }
@@ -207,7 +213,7 @@ pub(super) fn gutter_line_at(geoms: &[RowGeom], pos: egui::Pos2) -> Option<(u8, 
     let geom = geoms
         .iter()
         .find(|geom| geom.rect.contains(pos) && pos.x < geom.text_left && geom.line_no.is_some())?;
-    Some((geom.side, geom.line_no?))
+    Some((geom.display_pane.index(), geom.line_no?))
 }
 
 pub(super) fn loc_at(geoms: &[RowGeom], pos: egui::Pos2) -> Option<LocHit> {
@@ -219,7 +225,7 @@ pub(super) fn loc_at(geoms: &[RowGeom], pos: egui::Pos2) -> Option<LocHit> {
             row: geom.row,
             col: char_at(&geom.galley, geom.origin, pos),
         },
-        side: geom.side,
+        display_pane: geom.display_pane,
     })
 }
 
@@ -234,7 +240,10 @@ pub(super) fn loc_on_side(geoms: &[RowGeom], pos: egui::Pos2, side: u8) -> Optio
 pub(super) fn nearest_geom(geoms: &[RowGeom], pos: egui::Pos2, side: u8) -> Option<&RowGeom> {
     let mut best: Option<&RowGeom> = None;
     let mut best_dy = f32::INFINITY;
-    for geom in geoms.iter().filter(|geom| geom.side == side) {
+    for geom in geoms
+        .iter()
+        .filter(|geom| geom.display_pane.index() == side)
+    {
         let dy = vertical_distance(geom.rect, pos.y);
         let replace = match best {
             None => true,
@@ -291,7 +300,7 @@ pub(super) fn paint_text_selection(
     let Some(selection) = paint.selection else {
         return;
     };
-    if selection.side != paint.side {
+    if selection.display_pane != paint.display_pane {
         return;
     }
     let Some(cols) = selection_cols(paint.text, paint.row, selection) else {
@@ -363,13 +372,13 @@ pub(super) fn word_selection(
     text: &str,
     col: usize,
     row: usize,
-    side: u8,
+    display_pane: CodePane,
 ) -> Option<CodeSelection> {
     let (start, end) = word_span(text, col)?;
     Some(CodeSelection {
         anchor: TextLoc { row, col: start },
         head: TextLoc { row, col: end },
-        side,
+        display_pane,
         dragging: false,
     })
 }
@@ -383,22 +392,22 @@ pub(super) fn jump_caret(
     span: Option<(usize, usize)>,
     side: Option<u8>,
 ) -> CodeSelection {
-    let place = |text: &str, side: u8| match span {
-        Some((start, end)) => span_selection(text, start, end, row, side),
-        None => caret_on(text, name, row, side),
+    let place = |text: &str, display_pane: CodePane| match span {
+        Some((start, end)) => span_selection(text, start, end, row, display_pane),
+        None => caret_on(text, name, row, display_pane),
     };
     if mode == DiffMode::Split {
         let data = parsed.rows.get(row);
         let right = data.and_then(|row| row.right_text.as_deref()).unwrap_or("");
         let left = data.and_then(|row| row.left_text.as_deref()).unwrap_or("");
         if side == Some(1) || (side.is_none() && name_span(right, name).is_some()) {
-            place(right, 1)
+            place(right, CodePane::Right)
         } else {
-            place(left, 0)
+            place(left, CodePane::Left)
         }
     } else {
         let text = unified.rows.get(row).map_or("", |line| line.text.as_str());
-        place(text, 0)
+        place(text, CodePane::Single)
     }
 }
 
@@ -407,7 +416,7 @@ pub(in crate::ui) fn span_selection(
     start: usize,
     end: usize,
     row: usize,
-    side: u8,
+    display_pane: CodePane,
 ) -> CodeSelection {
     let count = text.chars().count();
     let start = start.min(count);
@@ -415,17 +424,22 @@ pub(in crate::ui) fn span_selection(
     CodeSelection {
         anchor: TextLoc { row, col: start },
         head: TextLoc { row, col: end },
-        side,
+        display_pane,
         dragging: false,
     }
 }
 
-pub(super) fn caret_on(text: &str, name: &str, row: usize, side: u8) -> CodeSelection {
+pub(super) fn caret_on(
+    text: &str,
+    name: &str,
+    row: usize,
+    display_pane: CodePane,
+) -> CodeSelection {
     let (start, end) = name_span(text, name).unwrap_or((0, 0));
     CodeSelection {
         anchor: TextLoc { row, col: start },
         head: TextLoc { row, col: end },
-        side,
+        display_pane,
         dragging: false,
     }
 }
@@ -435,10 +449,10 @@ pub(in crate::ui) fn selection_nonempty(selection: Option<CodeSelection>) -> boo
 }
 impl crate::ui::CodeState {
     pub(in crate::ui) fn select_all(&mut self, center: &Center, mode: DiffMode, focused: u8) {
-        let side = if mode == DiffMode::Split && matches!(center, Center::Diff { .. }) {
-            focused
+        let display_pane = if mode == DiffMode::Split && matches!(center, Center::Diff { .. }) {
+            CodePane::split(focused)
         } else {
-            0
+            CodePane::Single
         };
         let len = match center {
             Center::None => return,
@@ -450,9 +464,11 @@ impl crate::ui::CodeState {
             anchor: TextLoc { row: 0, col: 0 },
             head: TextLoc {
                 row,
-                col: super::line_at(center, mode, row, side).chars().count(),
+                col: super::line_at(center, mode, row, display_pane.index())
+                    .chars()
+                    .count(),
             },
-            side,
+            display_pane,
             dragging: false,
         });
         self.focused = true;
@@ -470,7 +486,7 @@ mod tests {
             vec!["λ東é!".into(), "next".into()],
             crate::ui::FileExtent::Full,
         );
-        let mut selection = span_selection("λ東é!", 1, 3, 0, 0);
+        let mut selection = span_selection("λ東é!", 1, 3, 0, crate::ui::CodePane::Single);
         let query = |selection| selection_query(Some(&center), DiffMode::Unified, selection);
         assert_eq!(query(Some(selection)).as_deref(), Some("東é"));
         std::mem::swap(&mut selection.anchor, &mut selection.head);
@@ -490,7 +506,13 @@ mod tests {
             crate::ui::DiffOrigin::Gitoxide,
         );
         for (side, expected) in [(0, "le"), (1, "東é")] {
-            let selection = Some(span_selection("東é!", 0, 2, 0, side));
+            let selection = Some(span_selection(
+                "東é!",
+                0,
+                2,
+                0,
+                crate::ui::CodePane::split(side),
+            ));
             assert_eq!(
                 selection_query(Some(&center), DiffMode::Split, selection).as_deref(),
                 Some(expected)

@@ -14,16 +14,21 @@ struct Call {
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub(super) struct Proposal {
     pub(super) lines: Range,
-    column: usize,
+    start_scalar_offset: usize,
     quote: String,
     pub(super) note: String,
 }
 
 impl Proposal {
-    pub(super) fn matches_selection(&self, text: &str, column: usize) -> bool {
-        self.column == column && self.quote == text
+    pub(super) fn matches_selection(&self, text: &str, start_scalar_offset: usize) -> bool {
+        self.start_scalar_offset == start_scalar_offset && self.quote == text
     }
-    fn resolve(call: Call, selected: &str, scope: &Range, column: usize) -> Option<Self> {
+    fn resolve(
+        call: Call,
+        selected: &str,
+        scope: &Range,
+        start_scalar_offset: usize,
+    ) -> Option<Self> {
         let Call { quote, note } = call;
         if quote.trim().is_empty() || quote.len() > 512 || !valid_note(&note) {
             return None;
@@ -41,17 +46,17 @@ impl Proposal {
         if start == 0 || end > scope.end {
             return None;
         }
-        let column = prefix.rsplit_once('\n').map_or_else(
-            || column + prefix.chars().count(),
+        let start_scalar_offset = prefix.rsplit_once('\n').map_or_else(
+            || start_scalar_offset + prefix.chars().count(),
             |(_, last)| last.chars().count(),
         );
         Some(Self {
             lines: Range {
-                base: scope.base,
+                source_side: scope.source_side,
                 start,
                 end,
             },
-            column,
+            start_scalar_offset,
             quote,
             note,
         })
@@ -59,25 +64,28 @@ impl Proposal {
 
     pub(super) fn excerpt(&self) -> crate::shell::Excerpt {
         let end = self.quote.rsplit_once('\n').map_or_else(
-            || self.column.saturating_add(self.quote.chars().count()),
+            || {
+                self.start_scalar_offset
+                    .saturating_add(self.quote.chars().count())
+            },
             |(_, last)| last.chars().count(),
         );
         crate::shell::Excerpt {
-            start: self.column,
+            start: self.start_scalar_offset,
             end,
         }
     }
 
     pub(super) fn show(&self, ui: &mut egui::Ui) {
-        let side = if self.lines.base {
-            "Original"
-        } else {
-            "Reviewed"
+        let side = match self.lines.source_side {
+            Some(crate::diff::SourceSide::Before) => "Before · ",
+            Some(crate::diff::SourceSide::After) => "After · ",
+            None => "",
         };
         ui.weak(format!(
-            "{side} · Line {} · Column {}",
+            "{side}Line {} · Column {}",
             self.lines.start,
-            self.column.saturating_add(1)
+            self.start_scalar_offset.saturating_add(1)
         ));
         ui.monospace(&self.quote);
         crate::ui::review::thread::body_text(ui, &self.note);
@@ -101,7 +109,7 @@ pub(super) fn proposals(
     args: &serde_json::Value,
     selected: &str,
     scope: &Range,
-    column: usize,
+    start_scalar_offset: usize,
 ) -> Option<Vec<Proposal>> {
     let notes = args["notes"].as_array()?;
     if !(1..=6).contains(&notes.len()) {
@@ -113,7 +121,7 @@ pub(super) fn proposals(
             return None;
         }
         let call = serde_json::from_value(note.clone()).ok()?;
-        let proposal = Proposal::resolve(call, selected, scope, column)?;
+        let proposal = Proposal::resolve(call, selected, scope, start_scalar_offset)?;
         if proposals.contains(&proposal) {
             return None;
         }
@@ -326,7 +334,7 @@ impl State {
             .find(|n| {
                 n.annotation.as_ref().is_some_and(|p| {
                     p.lines == proposal.lines
-                        && p.matches_selection(&proposal.quote, proposal.column)
+                        && p.matches_selection(&proposal.quote, proposal.start_scalar_offset)
                         // The card belongs to the initial wording, even after two notes converge.
                         && n.versions.first().unwrap_or(&p.note) == &proposal.note
                 }) && n.location.document.matches(doc)
@@ -359,7 +367,7 @@ pub(in crate::ui) fn example(
     ui: &mut egui::Ui,
     source: impl FnOnce(&mut egui::Ui) -> (egui::Rect, egui::UiBuilder),
 ) {
-    let p=Proposal{lines:Range{base:false,start:8,end:8},column:10,quote:"cache.take()".into(),note:"Takes the current value and leaves the slot empty. Check what the next read should return.".into()};
+    let p=Proposal{lines:Range{source_side:Some(crate::diff::SourceSide::After),start:8,end:8},start_scalar_offset:10,quote:"cache.take()".into(),note:"Takes the current value and leaves the slot empty. Check what the next read should return.".into()};
     let id = ui.make_persistent_id("pinned");
     if p.card(ui) && ui.data(|d| d.get_temp::<super::Note>(id).is_none()) {
         let mut book = super::Book::default();
@@ -369,7 +377,7 @@ pub(in crate::ui) fn example(
                 view: crate::ui::fixtures::view("cache.rs", super::ViewKind::File, 8, "cache"),
                 blob: None,
                 before_path: None,
-                original_oid: None,
+                before_oid: None,
             },
             lines: Some(p.lines.clone()),
         });
@@ -396,7 +404,7 @@ pub(in crate::ui) fn example(
                     note.created,
                     |_| {},
                     |ui| {
-                        if thread::Anchor::Review.link(ui, 8, 8) {
+                        if thread::Anchor::After.link(ui, 8, 8) {
                             ui.scroll_to_rect(line, Some(egui::Align::Center));
                         }
                     },
@@ -438,7 +446,7 @@ mod tests {
         assert!(proposals(&json!({"replace":"new"}), "new", &SCOPE, 0).is_none());
     }
     const SCOPE: Range = Range {
-        base: true,
+        source_side: Some(crate::diff::SourceSide::Before),
         start: 25,
         end: 27,
     };
@@ -446,13 +454,13 @@ mod tests {
     fn unique_quotes_use_original_unicode_columns_and_line_boundaries() {
         let args = serde_json::json!({"notes":[{"quote":"x()","note":"First call"},{"quote":"y(\n  2)","note":"Another call"}]});
         let p = proposals(&args, "東京 x()\n  y(\n  2)", &SCOPE, 4).unwrap();
-        assert_eq!(p[0].column, 7);
-        assert_eq!(p[1].column, 2);
+        assert_eq!(p[0].start_scalar_offset, 7);
+        assert_eq!(p[1].start_scalar_offset, 2);
         assert_eq!(p[1].excerpt(), crate::shell::Excerpt { start: 2, end: 4 });
         assert_eq!(
             p[1].lines,
             Range {
-                base: true,
+                source_side: Some(crate::diff::SourceSide::Before),
                 start: 26,
                 end: 27
             }

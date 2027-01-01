@@ -38,7 +38,7 @@ pub(super) struct PinColors<'a> {
 pub(super) struct SplitPins {
     pub(super) ratio: f32,
     pub(super) reveal: f32,
-    /// Deletion-gutter inset still on the review pane while the split moves.
+    /// Deletion-gutter inset still on the After pane while the split moves.
     pub(super) review_inset: f32,
 }
 
@@ -160,7 +160,7 @@ pub(super) fn paint_diff_scopes(
         colors.old,
         StickyEdge::Scrollbar,
         viewport.left(),
-        // Same area as the split review pane, so switching to Split does not
+        // Same area as the split After pane, so switching to Split does not
         // fade this stack out and a new one in.
         1,
     );
@@ -198,7 +198,7 @@ fn paint_split_panes(
             pane: frame.pane(0),
             body,
             scopes: old_scopes,
-            side: HeaderSide::Old,
+            side: HeaderSide::Before,
             colored: colors.old,
             avoid,
             edge: StickyEdge::Pane,
@@ -216,7 +216,7 @@ fn paint_split_panes(
             pane: frame.pane(1),
             body,
             scopes: new_scopes,
-            side: HeaderSide::New,
+            side: HeaderSide::After,
             colored: colors.new,
             avoid,
             edge: StickyEdge::Scrollbar,
@@ -262,8 +262,8 @@ fn paint_pane(ui: &mut egui::Ui, pin: &PanePin<'_>, cmds: &mut Vec<Cmd>) -> Opti
         )
     });
     let (new_side, old_side) = match pin.side {
-        HeaderSide::Old => (None, pin.colored),
-        HeaderSide::New | HeaderSide::File => (pin.colored, None),
+        HeaderSide::Before => (None, pin.colored),
+        HeaderSide::After | HeaderSide::File => (pin.colored, None),
     };
     let painted = paint_headers(
         ui,
@@ -329,8 +329,8 @@ fn paint_headers(
     let mut token_rows = Vec::with_capacity(headers.len());
     for header in headers {
         let colored = match header.side {
-            HeaderSide::Old => old_side,
-            HeaderSide::New | HeaderSide::File => new_side,
+            HeaderSide::Before => old_side,
+            HeaderSide::After | HeaderSide::File => new_side,
         };
         token_rows.push(label_tokens(
             &header.label,
@@ -453,8 +453,8 @@ fn diff_reveal(body: DiffBody<'_>, header: &StickyHeader) -> Option<(u32, u32)> 
 /// Split pane the flash belongs to. A file or unified row has no pane.
 fn pulse_side(side: HeaderSide) -> Option<u8> {
     match side {
-        HeaderSide::Old => Some(0),
-        HeaderSide::New => Some(1),
+        HeaderSide::Before => Some(0),
+        HeaderSide::After => Some(1),
         HeaderSide::File => None,
     }
 }
@@ -570,11 +570,11 @@ fn is_hunk_row(body: DiffBody<'_>, row: usize) -> bool {
     match body {
         DiffBody::Split(rows) => rows
             .get(row)
-            .is_some_and(|row| row.left_kind == Some(LineKind::Hunk)),
+            .is_some_and(|row| row.left_kind == Some(LineKind::HunkHeader)),
         DiffBody::Unified(model) => model
             .rows
             .get(row)
-            .is_some_and(|row| row.kind == LineKind::Hunk),
+            .is_some_and(|row| row.kind == LineKind::HunkHeader),
     }
 }
 
@@ -643,14 +643,14 @@ fn side_anchor_line(
 
 fn side_of(pair: (Option<u32>, Option<u32>), side: HeaderSide) -> Option<u32> {
     match side {
-        HeaderSide::Old => pair.0,
-        HeaderSide::New | HeaderSide::File => pair.1,
+        HeaderSide::Before => pair.0,
+        HeaderSide::After | HeaderSide::File => pair.1,
     }
 }
 
 /// Source lines whose rows still intersect the viewport.
 struct OnScreen {
-    /// File lines, or the review side of a diff.
+    /// File lines, or the After side of a diff.
     current: Vec<u32>,
     old: Vec<u32>,
 }
@@ -666,8 +666,8 @@ fn off_screen_headers(headers: Vec<StickyHeader>, screen: &OnScreen) -> Vec<Stic
 
 fn definition_on_screen(header: &StickyHeader, screen: &OnScreen) -> bool {
     let lines = match header.side {
-        HeaderSide::Old => &screen.old,
-        HeaderSide::New | HeaderSide::File => &screen.current,
+        HeaderSide::Before => &screen.old,
+        HeaderSide::After | HeaderSide::File => &screen.current,
     };
     lines
         .iter()
@@ -769,7 +769,7 @@ fn content_pair(body: DiffBody<'_>, row: usize) -> Option<(Option<u32>, Option<u
     match body {
         DiffBody::Split(rows) => {
             let row = rows.get(row)?;
-            if row.left_kind == Some(LineKind::Hunk)
+            if row.left_kind == Some(LineKind::HunkHeader)
                 || (row.left_no.is_none() && row.right_no.is_none())
             {
                 return None;
@@ -778,7 +778,7 @@ fn content_pair(body: DiffBody<'_>, row: usize) -> Option<(Option<u32>, Option<u
         }
         DiffBody::Unified(model) => {
             let row = model.rows.get(row)?;
-            if row.kind == LineKind::Hunk || (row.old_no.is_none() && row.new_no.is_none()) {
+            if row.kind == LineKind::HunkHeader || (row.old_no.is_none() && row.new_no.is_none()) {
                 return None;
             }
             Some((row.old_no, row.new_no))
@@ -790,7 +790,7 @@ fn rendered_lines(body: DiffBody<'_>) -> Vec<RenderedLine> {
     match body {
         DiffBody::Split(rows) => rows
             .iter()
-            .filter(|row| row.left_kind != Some(LineKind::Hunk))
+            .filter(|row| row.left_kind != Some(LineKind::HunkHeader))
             .map(|row| RenderedLine {
                 old: row.left_no,
                 new: row.right_no,
@@ -799,7 +799,7 @@ fn rendered_lines(body: DiffBody<'_>) -> Vec<RenderedLine> {
         DiffBody::Unified(model) => {
             let mut lines = Vec::new();
             for row in &model.rows {
-                if row.kind == LineKind::Hunk {
+                if row.kind == LineKind::HunkHeader {
                     continue;
                 }
                 lines.push(RenderedLine {
@@ -823,14 +823,14 @@ fn rendered_lines(body: DiffBody<'_>) -> Vec<RenderedLine> {
 fn row_for_source(body: DiffBody<'_>, side: HeaderSide, line: u32) -> Option<u32> {
     let index = match body {
         DiffBody::Split(rows) => rows.iter().position(|row| {
-            row.left_kind != Some(LineKind::Hunk)
+            row.left_kind != Some(LineKind::HunkHeader)
                 && match side {
-                    HeaderSide::Old => row.left_no == Some(line),
-                    HeaderSide::New | HeaderSide::File => row.right_no == Some(line),
+                    HeaderSide::Before => row.left_no == Some(line),
+                    HeaderSide::After | HeaderSide::File => row.right_no == Some(line),
                 }
         }),
         DiffBody::Unified(model) => match side {
-            HeaderSide::Old => model
+            HeaderSide::Before => model
                 .rows
                 .iter()
                 .position(|row| row.old_no == Some(line))
@@ -845,7 +845,7 @@ fn row_for_source(body: DiffBody<'_>, side: HeaderSide, line: u32) -> Option<u32
                         })
                         .map(|mark| mark.row)
                 }),
-            HeaderSide::New | HeaderSide::File => {
+            HeaderSide::After | HeaderSide::File => {
                 model.rows.iter().position(|row| row.new_no == Some(line))
             }
         },
@@ -870,7 +870,7 @@ mod tests {
             "@@ -1,4 +1,4 @@ fn draw\n context\n-old\n+added\n context\n",
         );
         let model = crate::diff::unified_model(&parsed.lines);
-        assert_eq!(model.rows[0].kind, LineKind::Hunk);
+        assert_eq!(model.rows[0].kind, LineKind::HunkHeader);
         assert!(content_pair(DiffBody::Unified(&model), 0).is_none());
         let pair = content_pair(DiffBody::Unified(&model), 1).expect("context row");
         assert!(pair.0.is_some() || pair.1.is_some());
@@ -880,7 +880,7 @@ mod tests {
             first_diff_lines(&layout, 0.0, DiffBody::Unified(&model)).expect("visible line");
         assert!(old_line.is_some() || new_line.is_some());
         let source = new_line.or(old_line).expect("source line");
-        let row = row_for_source(DiffBody::Unified(&model), HeaderSide::New, source);
+        let row = row_for_source(DiffBody::Unified(&model), HeaderSide::After, source);
         assert_eq!(row, Some(2));
         let header = crate::scope_headers::StickyHeader {
             name: "context".to_owned(),
@@ -888,21 +888,21 @@ mod tests {
             target_line: source,
             header_end_line: source,
             end_line: source,
-            side: HeaderSide::New,
+            side: HeaderSide::After,
             header_lines: Vec::new(),
         };
         let (revealed_row, revealed_line) =
             super::diff_reveal(DiffBody::Unified(&model), &header).expect("reveal");
         assert_eq!(revealed_row, 2);
         assert_eq!(revealed_line, source);
-        assert_eq!(super::pulse_side(HeaderSide::New), Some(1));
-        assert_eq!(super::pulse_side(HeaderSide::Old), Some(0));
+        assert_eq!(super::pulse_side(HeaderSide::After), Some(1));
+        assert_eq!(super::pulse_side(HeaderSide::Before), Some(0));
         assert_eq!(super::pulse_side(HeaderSide::File), None);
     }
 
     #[test]
     fn a_left_pin_reveals_the_base_line_on_its_own_row() {
-        // One added import shifts the function: base line 4, review line 5, same row.
+        // One added import shifts the function: Before line 4, After line 5, same row.
         let parsed = crate::diff::parse_unified(
             "\
 @@ -1,7 +1,8 @@
@@ -934,7 +934,7 @@ mod tests {
             target_line: 4,
             header_end_line: 4,
             end_line: 7,
-            side: HeaderSide::Old,
+            side: HeaderSide::Before,
             header_lines: Vec::new(),
         };
         let (revealed_row, revealed_line) =
@@ -947,7 +947,7 @@ mod tests {
         assert_eq!(super::pulse_side(header.side), Some(0));
 
         let right = crate::scope_headers::StickyHeader {
-            side: HeaderSide::New,
+            side: HeaderSide::After,
             target_line: 5,
             header_end_line: 5,
             ..header
@@ -1295,7 +1295,7 @@ pub(in crate::ui) fn file_session(
 
     fn hunk_row() -> crate::diff::SplitRow {
         crate::diff::SplitRow {
-            left_kind: Some(LineKind::Hunk),
+            left_kind: Some(LineKind::HunkHeader),
             left_no: None,
             left_text: Some("@@".to_owned()),
             right_kind: None,
@@ -1320,7 +1320,7 @@ pub(in crate::ui) fn file_session(
             18.0 * 8.0,
             body,
             &[scope(1, 20, "fn alpha()")],
-            HeaderSide::Old,
+            HeaderSide::Before,
             &screen,
         );
         let new = super::headers_for_side(
@@ -1329,7 +1329,7 @@ pub(in crate::ui) fn file_session(
             18.0 * 8.0,
             body,
             &[scope(30, 50, "fn beta()")],
-            HeaderSide::New,
+            HeaderSide::After,
             &screen,
         );
         let names = |headers: &[crate::scope_headers::StickyHeader]| -> Vec<String> {
@@ -1337,8 +1337,8 @@ pub(in crate::ui) fn file_session(
         };
         assert_eq!(names(&old), vec!["fn alpha()".to_owned()]);
         assert_eq!(names(&new), vec!["fn beta()".to_owned()]);
-        assert_eq!(old[0].side, HeaderSide::Old);
-        assert_eq!(new[0].side, HeaderSide::New);
+        assert_eq!(old[0].side, HeaderSide::Before);
+        assert_eq!(new[0].side, HeaderSide::After);
     }
 
     #[test]
@@ -1360,7 +1360,7 @@ pub(in crate::ui) fn file_session(
             bottom,
             body,
             &[scope(1, 20, "fn alpha()")],
-            HeaderSide::Old,
+            HeaderSide::Before,
             &screen,
         );
         let ended = super::headers_for_side(
@@ -1369,7 +1369,7 @@ pub(in crate::ui) fn file_session(
             bottom,
             body,
             &[scope(1, 10, "fn alpha()")],
-            HeaderSide::Old,
+            HeaderSide::Before,
             &screen,
         );
         assert_eq!(
@@ -1407,7 +1407,7 @@ pub(in crate::ui) fn file_session(
                     bottom,
                     body,
                     scopes,
-                    HeaderSide::Old,
+                    HeaderSide::Before,
                     &screen,
                 )
             })
@@ -1435,7 +1435,7 @@ pub(in crate::ui) fn file_session(
             18.0 * 4.0,
             body,
             &[scope(70, 90, "fn beta()")],
-            HeaderSide::Old,
+            HeaderSide::Before,
             &super::lines_on_screen(&layout, on_header, 18.0 * 2.0, Some(body)),
         );
         assert_eq!(
@@ -1453,7 +1453,7 @@ pub(in crate::ui) fn file_session(
             before_beta,
             body,
             &[scope(1, 30, "fn alpha()")],
-            HeaderSide::Old,
+            HeaderSide::Before,
             &super::lines_on_screen(&layout, on_header, before_beta - on_header, Some(body)),
         );
         assert_eq!(

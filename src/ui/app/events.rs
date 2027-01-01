@@ -3,10 +3,10 @@
 
 use std::path::PathBuf;
 
-use crate::diff::DiffSide;
 use crate::diff::HunkMark;
 use crate::diff::ParsedDiff;
 use crate::diff::ScanScope;
+use crate::diff::SourceSide;
 use crate::diff::UnifiedModel;
 use crate::shell::file_click_opens_new_tab;
 use crate::ui::Center;
@@ -42,9 +42,9 @@ use crate::ui::hover_toolbar::HoverToolbarProps;
 use crate::ui::minimap::MinimapEvent;
 use crate::ui::minimap::MinimapProps;
 use crate::ui::minimap::MinimapTextureCache;
-use crate::ui::nav::FileView;
 use crate::ui::nav::NavHover;
 use crate::ui::nav::NavMapEvent;
+use crate::ui::nav::ZenDiffView;
 
 use crate::ui::sidebar::SidebarEvent;
 use crate::ui::sidebar::SidebarProps;
@@ -297,7 +297,7 @@ pub(in crate::ui) fn sidebar(
             branch_diff_range: session
                 .branch_merge_base_oid
                 .as_deref()
-                .zip(session.branch_review_oid.as_deref())
+                .zip(session.branch_head_oid.as_deref())
                 .filter(|(base, review)| base != review),
             commits_tail: session.history.tail,
             commit_selection: &session.history.selection,
@@ -694,34 +694,34 @@ pub(super) fn show_nav_map(
 }
 
 /// Active-pane source line corresponding to `mark` under `file_view`, or `None` when the active
-/// side has no lines in that hunk section (for example, `SplitLeft` on a newly added file or
-/// `SplitRight`/`Unified` on a deletion-only section).
+/// side has no lines in that hunk section (for example, `SplitBefore` on a newly added file or
+/// `SplitAfter`/`Unified` on a deletion-only section).
 pub(in crate::ui) fn hunk_line_for_view(
     parsed: &ParsedDiff,
     mark: &HunkMark,
-    file_view: FileView,
+    file_view: ZenDiffView,
     unified: Option<&UnifiedModel>,
 ) -> Option<u32> {
     match file_view {
-        FileView::Unified => match unified {
+        ZenDiffView::Unified => match unified {
             Some(model) => model.rows.get(mark.unified_row).and_then(|row| row.new_no),
             None => crate::diff::split_row_line_for_side(
                 &parsed.rows,
                 mark.split_row,
-                DiffSide::Right,
+                SourceSide::After,
                 ScanScope::HunkSection,
             ),
         },
-        FileView::SplitRight => crate::diff::split_row_line_for_side(
+        ZenDiffView::SplitAfter => crate::diff::split_row_line_for_side(
             &parsed.rows,
             mark.split_row,
-            DiffSide::Right,
+            SourceSide::After,
             ScanScope::HunkSection,
         ),
-        FileView::SplitLeft => crate::diff::split_row_line_for_side(
+        ZenDiffView::SplitBefore => crate::diff::split_row_line_for_side(
             &parsed.rows,
             mark.split_row,
-            DiffSide::Left,
+            SourceSide::Before,
             ScanScope::HunkSection,
         ),
     }
@@ -784,17 +784,17 @@ pub(in crate::ui) fn hunk_reveal(
     parsed: &ParsedDiff,
     mark: &HunkMark,
     index: Option<usize>,
-    file_view: FileView,
+    file_view: ZenDiffView,
     unified: Option<&UnifiedModel>,
 ) -> Cmd {
-    let layout = if file_view == FileView::Unified {
+    let layout = if file_view == ZenDiffView::Unified {
         crate::diff::DiffLayout::Unified
     } else {
         crate::diff::DiffLayout::Split
     };
     let nav = hunk_line_for_view(parsed, mark, file_view, unified);
     Cmd::RevealHunk {
-        line: mark.line,
+        line: mark.anchor_line,
         row: crate::diff::hunk_scroll_row(mark, layout),
         end_row: crate::diff::hunk_scroll_end_row(mark, layout),
         nav,

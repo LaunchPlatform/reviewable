@@ -387,8 +387,8 @@ impl View {
         let anchor = match (target.side, number) {
             (Side::Deleted, 42 | 43) => Anchor::Deleted,
             (Side::Added, 42 | 43) => Anchor::Added,
-            (Side::Deleted, _) => Anchor::Original,
-            (Side::Added, _) => Anchor::Review,
+            (Side::Deleted, _) => Anchor::Before,
+            (Side::Added, _) => Anchor::After,
         };
         if anchor.link(ui, u32::from(start), u32::from(number)) {
             self.reveal = Some((start, target));
@@ -603,8 +603,7 @@ impl Example {
                     "src/cache.rs",
                     42,
                     REVIEW.line.into(),
-                    1,
-                    crate::shell::LineOrigin::Review,
+                    crate::diff::SourceSide::After,
                 );
                 if !crate::ui::context::has_available_model(ui.ctx()) {
                     crate::ui::context::select_fixture_model(ui.ctx());

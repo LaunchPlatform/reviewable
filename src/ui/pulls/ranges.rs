@@ -52,36 +52,37 @@ impl State {
     }
 }
 
-use crate::shell::{LineOrigin, ReviewDraft};
+use crate::diff::SourceSide;
+use crate::shell::ReviewDraft;
 
 #[derive(Clone, Default)]
 pub(super) struct Ranges {
-    context: Vec<Context>,
-    original: Vec<(u32, u32)>,
-    current: Vec<(u32, u32)>,
+    context: Vec<UnchangedRun>,
+    before_hunks: Vec<(u32, u32)>,
+    after_hunks: Vec<(u32, u32)>,
 }
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
 #[derive(Clone)]
-struct Context {
-    first: u32,
-    last: u32,
-    right: u32,
+struct UnchangedRun {
+    before_start: u32,
+    before_end: u32,
+    after_start: u32,
 }
 
 impl Ranges {
     pub(super) fn from_patch(lines: &[DiffLine]) -> Self {
         let mut ranges = Self::default();
-        let mut original = true;
-        let mut current = true;
+        let mut first_before = true;
+        let mut first_after = true;
         for line in lines {
-            if line.hunk_break || line.kind == crate::diff::LineKind::Hunk {
-                original = true;
-                current = true;
+            if line.hunk_break || line.kind == crate::diff::LineKind::HunkHeader {
+                first_before = true;
+                first_after = true;
             }
             for (number, first, hunks) in [
-                (line.old_no, &mut original, &mut ranges.original),
-                (line.new_no, &mut current, &mut ranges.current),
+                (line.old_no, &mut first_before, &mut ranges.before_hunks),
+                (line.new_no, &mut first_after, &mut ranges.after_hunks),
             ] {
                 if let Some(n) = number {
                     if !*first && let Some(last) = hunks.last_mut() {
@@ -97,15 +98,15 @@ impl Ranges {
             };
             if !line.hunk_break
                 && let Some(span) = ranges.context.last_mut()
-                && span.last.checked_add(1) == Some(old)
-                && span.right.checked_add(old - span.first) == Some(new)
+                && span.before_end.checked_add(1) == Some(old)
+                && span.after_start.checked_add(old - span.before_start) == Some(new)
             {
-                span.last = old;
+                span.before_end = old;
             } else {
-                ranges.context.push(Context {
-                    first: old,
-                    last: old,
-                    right: new,
+                ranges.context.push(UnchangedRun {
+                    before_start: old,
+                    before_end: old,
+                    after_start: new,
                 });
             }
         }
@@ -113,10 +114,10 @@ impl Ranges {
     }
 
     fn contains(&self, draft: &ReviewDraft) -> bool {
-        let hunks = if draft.lines.is_base() {
-            &self.original
+        let hunks = if draft.source_side.is_before() {
+            &self.before_hunks
         } else {
-            &self.current
+            &self.after_hunks
         };
         let i = hunks.partition_point(|&(_, end)| end < draft.start_line);
         hunks
@@ -130,10 +131,10 @@ impl Ranges {
         if draft.reply_to.is_some() {
             return None;
         }
-        let hunks = if draft.lines.is_base() {
-            &self.original
+        let hunks = if draft.source_side.is_before() {
+            &self.before_hunks
         } else {
-            &self.current
+            &self.after_hunks
         };
         let i = hunks.partition_point(|&(_, end)| end < draft.start_line);
         let &(first, last) = hunks.get(i)?;
@@ -158,24 +159,23 @@ impl super::Changes {
         draft.reply_to.is_none() && !self.ranges_for(i).is_some_and(|r| r.contains(draft))
     }
 
-    // Translate only a wholly unchanged run. A left-side selection that
-    // includes deletions and context must keep both original coordinates.
+    // Translate only a wholly unchanged run. A Before selection that
+    // includes deletions and context keeps both Before coordinates.
     pub(super) fn review_target(&self, i: usize, draft: &mut ReviewDraft) {
-        if !draft.lines.is_base() {
+        if !draft.source_side.is_before() {
             return;
         }
         let Some(Ranges { context: spans, .. }) = self.ranges_for(i) else {
             return;
         };
-        let idx = spans.partition_point(|s| s.last < draft.start_line);
+        let idx = spans.partition_point(|s| s.before_end < draft.start_line);
         if let Some(span) = spans.get(idx)
-            && span.first <= draft.start_line
-            && draft.end_line <= span.last
+            && span.before_start <= draft.start_line
+            && draft.end_line <= span.before_end
         {
-            draft.start_line = span.right + (draft.start_line - span.first);
-            draft.end_line = span.right + (draft.end_line - span.first);
-            draft.lines = LineOrigin::Review;
-            draft.side = 1;
+            draft.start_line = span.after_start + (draft.start_line - span.before_start);
+            draft.end_line = span.after_start + (draft.end_line - span.before_start);
+            draft.source_side = SourceSide::After;
         }
     }
 }
@@ -200,22 +200,16 @@ fn suggest_only_the_selected_part_of_a_single_github_hunk() {
  .is_some_and
  {";
     let ranges = Ranges::from_patch(&crate::diff::parse_unified(patch).lines);
-    let select = |a, b, origin: LineOrigin| {
-        let draft = ReviewDraft::from_lines(
-            "src/ui/app/nav.rs",
-            a,
-            b,
-            u8::from(!origin.is_base()),
-            origin,
-        );
+    let select = |a, b, origin: SourceSide| {
+        let draft = ReviewDraft::from_lines("src/ui/app/nav.rs", a, b, origin);
         ranges.suggestion(&draft)
     };
-    assert_eq!(select(1943, 1955, LineOrigin::Review), Some((1944, 1953)));
-    assert_eq!(select(1955, 1947, LineOrigin::Review), Some((1947, 1953)));
-    assert_eq!(select(1944, 1953, LineOrigin::Review), None);
-    assert_eq!(select(1943, 1957, LineOrigin::Review), None);
-    assert_eq!(select(1954, 1955, LineOrigin::Review), None);
-    assert_eq!(select(1938, 1946, LineOrigin::Base), Some((1939, 1945)));
+    assert_eq!(select(1943, 1955, SourceSide::After), Some((1944, 1953)));
+    assert_eq!(select(1955, 1947, SourceSide::After), Some((1947, 1953)));
+    assert_eq!(select(1944, 1953, SourceSide::After), None);
+    assert_eq!(select(1943, 1957, SourceSide::After), None);
+    assert_eq!(select(1954, 1955, SourceSide::After), None);
+    assert_eq!(select(1938, 1946, SourceSide::Before), Some((1939, 1945)));
 }
 
 #[cfg(test)]

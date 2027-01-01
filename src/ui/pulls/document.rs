@@ -141,7 +141,7 @@ impl Changes {
         selected: Option<usize>,
         predicted: Option<usize>,
     ) -> std::ops::Range<usize> {
-        self.revisions.base = base;
+        self.revisions.before_oid = base;
 
         let count = match &center {
             Center::Diff { cache, .. } => cache.hunk_marks.len(),
@@ -251,13 +251,13 @@ impl State {
             .filter_map(|file| Some((file.path.as_str(), file.old_path.as_deref()?)))
             .collect();
         for (_, comment) in &mut incoming {
-            if comment.lines.is_base() {
+            if comment.source_side.is_before() {
                 let before = aliases
                     .get(comment.path.as_str())
                     .copied()
                     .unwrap_or(&comment.path);
                 comment.address = crate::symbols::line_note_address(
-                    Some(&revisions.base),
+                    Some(&revisions.before_oid),
                     before,
                     comment.start_line,
                     comment.end_line,
@@ -266,8 +266,8 @@ impl State {
         }
         self.viewer.get_mut().update_threads(
             number,
-            &revisions.base,
-            &revisions.head,
+            &revisions.before_oid,
+            &revisions.after_oid,
             details.viewer_handle.take(),
             incoming,
         );
@@ -322,8 +322,8 @@ pub(super) fn document(
     let store = revisions.store.ok_or(Failure::NoRemote)?;
     let parsed = crate::git::document::load(
         &store.root,
-        &revisions.base,
-        &revisions.head,
+        &revisions.before_oid,
+        &revisions.after_oid,
         file.diff_paths(),
         Some(file),
         store.retention(),
@@ -337,7 +337,7 @@ pub(super) fn document(
     });
     Ok((
         Center::prepare_diff(file.path.clone(), parsed, super::DiffOrigin::GitHub, cancel),
-        revisions.base,
+        revisions.before_oid,
     ))
 }
 
@@ -417,18 +417,19 @@ fn review_once_keeps_git_store_between_commit_views_until_visit_ends() {
 
 #[test]
 fn github_replies_attach_to_the_resolved_comparison() {
-    use crate::shell::{LineOrigin, ReviewDraft};
+    use crate::diff::SourceSide;
+    use crate::shell::ReviewDraft;
     let mut state = State::sample();
     let details = state.details.as_mut().unwrap();
     let changes = Arc::make_mut(&mut details.changes);
     changes.revisions = super::Revisions {
-        base: "branch-point".into(),
-        head: "head".into(),
+        before_oid: "branch-point".into(),
+        after_oid: "head".into(),
         store: None,
     };
     let path = changes.files[0].path.clone();
     changes.files[0].old_path = Some("old.rs".into());
-    let comment = ReviewDraft::from_lines(&path, 1, 1, 0, LineOrigin::Base).pending();
+    let comment = ReviewDraft::from_lines(&path, 1, 1, SourceSide::Before).pending();
     details.inline = Some(vec![("root".into(), comment)]);
     state.install_threads();
     assert!(state.details.as_ref().unwrap().inline.is_none());

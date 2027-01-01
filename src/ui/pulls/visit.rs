@@ -78,7 +78,7 @@ impl State {
         let mut view = self.overview_snapshot(n, p.title.clone());
         let visit = view.pull.as_mut()?;
         visit.file = browser;
-        visit.branch.clone_from(&p.branch);
+        visit.branch.clone_from(&p.head_branch);
         visit.cursor = self.cursor;
         let root = &view.address;
         let mut scope = root.clone();
@@ -86,24 +86,24 @@ impl State {
             view.compare = CompareKind::Commits;
             match pick {
                 CommitSelection::One { oid } => {
-                    view.review.clone_from(oid);
+                    view.requested_head.clone_from(oid);
                     scope = format!("{root}/commit/{oid}");
                 }
                 CommitSelection::Pair {
                     anchor_oid,
                     base_oid,
-                    review_oid,
+                    head_oid,
                 } => {
                     visit.anchor_oid = Some(anchor_oid.clone());
-                    view.base.clone_from(base_oid);
-                    view.review.clone_from(review_oid);
-                    scope = format!("{root}/compare/{base_oid}...{review_oid}");
+                    view.requested_base.clone_from(base_oid);
+                    view.requested_head.clone_from(head_oid);
+                    scope = format!("{root}/compare/{base_oid}...{head_oid}");
                 }
                 CommitSelection::None => return None,
             }
         } else {
-            view.base.clone_from(&p.base_oid);
-            view.review.clone_from(&p.head);
+            view.requested_base.clone_from(&p.base_oid);
+            view.requested_head.clone_from(&p.head_oid);
         }
         if file.is_some() || self.commit.is_some() {
             view.kind = ViewKind::PullDiff(n);
@@ -140,7 +140,7 @@ impl State {
             view.address = format!(
                 "reviewable://github.com/{}/pull/{n}/tree/{}/{}#L{}",
                 encode_path(&self.repo),
-                view.review,
+                view.requested_head,
                 encode_path(&file.path),
                 file.line
             );
@@ -237,11 +237,12 @@ impl State {
             line,
             span: None,
         };
-        if self.snapshot().is_some_and(|v| v.review == oid) && self.visit.pending.is_none() {
+        if self.snapshot().is_some_and(|v| v.requested_head == oid) && self.visit.pending.is_none()
+        {
             return Some((self.jump_view(ContextPane::Current, file)?, end));
         }
         if let Some(changes) = self.changes()
-            && changes.revisions.base == oid
+            && changes.revisions.before_oid == oid
             && let Some(i) = changes
                 .files
                 .iter()
@@ -250,10 +251,10 @@ impl State {
             return Some((self.diff_at(i, ContextPane::Before, line, None)?, end));
         }
         // The user may have switched tabs since the answer arrived.
-        let pull = self.list.iter().find(|p| p.head == oid)?;
+        let pull = self.list.iter().find(|p| p.head_oid == oid)?;
         let mut view = self.overview_snapshot(pull.number, pull.title.clone());
-        view.base.clone_from(&pull.base_oid);
-        view.review.clone_from(&pull.head);
+        view.requested_base.clone_from(&pull.base_oid);
+        view.requested_head.clone_from(&pull.head_oid);
         view.pull.as_mut()?.file = Some(file);
         self.set_browser_location(pull.number, &mut view);
         Some((view, end))
@@ -268,7 +269,11 @@ impl State {
     ) -> Option<ViewSnapshot> {
         let mut view = self.snapshot_at(Some(index), None)?;
         view.split |= pane == ContextPane::Before;
-        view.highlight_side = Some(u8::from(pane == ContextPane::Current));
+        view.highlight_source = Some(if pane == ContextPane::Before {
+            crate::diff::SourceSide::Before
+        } else {
+            crate::diff::SourceSide::After
+        });
         view.line = line;
         view.pull.as_mut()?.diff_span = span;
         Some(view)
@@ -337,19 +342,19 @@ impl State {
             self.end_visit();
         }
         if view.compare == CompareKind::Commits {
-            let selection = if view.base.is_empty() {
+            let selection = if view.requested_base.is_empty() {
                 CommitSelection::One {
-                    oid: view.review.clone(),
+                    oid: view.requested_head.clone(),
                 }
             } else {
                 CommitSelection::Pair {
-                    base_oid: view.base.clone(),
-                    review_oid: view.review.clone(),
+                    base_oid: view.requested_base.clone(),
+                    head_oid: view.requested_head.clone(),
                     anchor_oid: view
                         .pull
                         .as_ref()
                         .and_then(|v| v.anchor_oid.clone())
-                        .unwrap_or_else(|| view.base.clone()),
+                        .unwrap_or_else(|| view.requested_base.clone()),
                 }
             };
             if !continuing
@@ -377,7 +382,9 @@ impl State {
         });
         self.remember(id);
         // Fill in branch and revisions that were unknown when a stack link was clicked.
-        if view.kind == ViewKind::Internal(InternalPage::PullRequest(n)) && view.review.is_empty() {
+        if view.kind == ViewKind::Internal(InternalPage::PullRequest(n))
+            && view.requested_head.is_empty()
+        {
             self.visit.changed = true;
         }
         let viewer = self.viewer.get_mut();
@@ -400,15 +407,15 @@ impl State {
         // PR and range snapshots identify the requested endpoints. The fetched
         // old file can come from a merge base distinct from the base tip.
         match self.commit.as_ref().map(|c| &c.0) {
-            Some(CommitSelection::One { oid }) => view.base.is_empty() && *oid == view.review,
+            Some(CommitSelection::One { oid }) => {
+                view.requested_base.is_empty() && *oid == view.requested_head
+            }
             Some(CommitSelection::Pair {
-                base_oid,
-                review_oid,
-                ..
-            }) => *base_oid == view.base && *review_oid == view.review,
-            _ => self
-                .current()
-                .is_some_and(|p| p.base_oid == view.base && p.head == view.review),
+                base_oid, head_oid, ..
+            }) => *base_oid == view.requested_base && *head_oid == view.requested_head,
+            _ => self.current().is_some_and(|p| {
+                p.base_oid == view.requested_base && p.head_oid == view.requested_head
+            }),
         }
     }
 
@@ -449,7 +456,7 @@ impl State {
             self.viewer.get_mut().initial_comment =
                 view.pull.as_ref().and_then(|p| p.comment_id.clone());
         }
-        if let Some(side) = view.highlight_side
+        if let Some(side) = view.highlight_source
             && view.line > 0
             && same
         {
@@ -461,9 +468,9 @@ impl State {
                 } else {
                     crate::ui::DiffMode::Unified
                 },
-                Some(side),
+                Some(crate::ui::CodePane::split_index(side)),
             );
-            viewer.initial_pane = Some(if side == 0 {
+            viewer.initial_pane = Some(if side.is_before() {
                 ContextPane::Before
             } else {
                 ContextPane::Current
@@ -494,19 +501,19 @@ impl State {
         let mut next = self.snapshot()?;
         if view.kind == next.kind
             && view.path == next.path
-            && view.base == next.base
-            && view.review == next.review
+            && view.requested_base == next.requested_base
+            && view.requested_head == next.requested_head
             && (view.hunk_index == next.hunk_index
                 || self
                     .viewer
                     .borrow()
                     .initial_line
                     .is_some_and(|(line, _)| line == view.line))
-            && (view.highlight_side.is_some()
+            && (view.highlight_source.is_some()
                 || view.pull.as_ref().is_some_and(|p| p.comment_id.is_some()))
             && next.pull.as_ref().is_some_and(|p| p.file.is_none())
         {
-            next.highlight_side = view.highlight_side;
+            next.highlight_source = view.highlight_source;
             next.line = view.line;
             if let Some(p) = next.pull.as_mut() {
                 p.comment_id = view.pull.as_ref().and_then(|v| v.comment_id.clone());
@@ -539,9 +546,9 @@ fn before_definition_restores_its_line_in_the_reviewed_diff() {
     state.list[0].base_oid = "branch-tip".into();
     std::sync::Arc::make_mut(&mut state.details.as_mut().unwrap().changes)
         .revisions
-        .base = "merge-base".into();
+        .before_oid = "merge-base".into();
     let mut target = state.snapshot().unwrap();
-    target.highlight_side = Some(0);
+    target.highlight_source = Some(crate::diff::SourceSide::Before);
     target.line = 2;
     target.split = true;
     state.visit.pending = Some(target);
@@ -556,7 +563,7 @@ fn before_definition_restores_its_line_in_the_reviewed_diff() {
 #[test]
 fn definition_tabs_keep_the_comparison_and_leave_the_original_untouched() {
     let mut state = State::sample();
-    state.list[0].head = "reviewed-head".into();
+    state.list[0].head_oid = "reviewed-head".into();
     state.select_file(0);
     let original = state.snapshot().unwrap();
     for (pane, path) in [
@@ -575,7 +582,7 @@ fn definition_tabs_keep_the_comparison_and_leave_the_original_untouched() {
                 },
             )
             .unwrap();
-        assert_eq!(view.review, "reviewed-head");
+        assert_eq!(view.requested_head, "reviewed-head");
         assert_eq!(view.line, 2);
         if path == "helper.rs" {
             assert_eq!(view.pull.unwrap().file.unwrap().path, path);
@@ -592,8 +599,12 @@ fn definition_tabs_keep_the_comparison_and_leave_the_original_untouched() {
                     .ends_with(&format!("/files/{}", encode_path(target)))
             );
             assert_eq!(
-                view.highlight_side,
-                Some(u8::from(pane == ContextPane::Current))
+                view.highlight_source,
+                Some(if pane == ContextPane::Before {
+                    crate::diff::SourceSide::Before
+                } else {
+                    crate::diff::SourceSide::After
+                })
             );
             assert!(view.pull.unwrap().file.is_none());
         }
@@ -647,7 +658,10 @@ fn pr_definition_history_returns_to_clicked_impl_before_overview() {
         app.poll_background(&ctx);
         let view = &app.tabs.active().view;
         assert_eq!(view.path, "src/nav.rs");
-        assert_eq!((view.highlight_side, view.line), (Some(1), expected));
+        assert_eq!(
+            (view.highlight_source, view.line),
+            (Some(crate::diff::SourceSide::After), expected)
+        );
         assert_eq!(
             app.pulls.viewer.borrow().initial_line,
             Some((expected, None))
@@ -796,7 +810,10 @@ fn pr_context_cross_file_jump_stays_in_diff() {
         target.address
     );
     assert_eq!(target.line, 3);
-    assert_eq!(target.highlight_side, Some(1));
+    assert_eq!(
+        target.highlight_source,
+        Some(crate::diff::SourceSide::After)
+    );
     assert_eq!(target.pull.as_ref().unwrap().diff_span, Some((0, 4)));
     app.poll_background(&egui::Context::default());
     assert_eq!(app.tabs.active().view.line, 3);
@@ -879,7 +896,7 @@ fn ai_github_link_opens_the_reviewed_diff_instead_of_the_browser() {
     ));
     app.pulls = State::sample();
     let head = "a".repeat(40);
-    app.pulls.list[0].head.clone_from(&head);
+    app.pulls.list[0].head_oid.clone_from(&head);
     app.apply(Cmd::PullRequest(Event::Open(0)));
     app.pulls.worker = None;
     app.apply(Cmd::PullRequest(Event::File(0)));
@@ -929,7 +946,10 @@ fn ai_github_link_opens_the_reviewed_diff_instead_of_the_browser() {
     let target = &app.tabs.active().view;
     assert_eq!(target.path, "src/diff.rs");
     assert_eq!(target.line, 2);
-    assert_eq!(target.highlight_side, Some(1));
+    assert_eq!(
+        target.highlight_source,
+        Some(crate::diff::SourceSide::After)
+    );
     assert_eq!(target.kind, ViewKind::PullDiff(248));
 }
 
@@ -939,14 +959,17 @@ fn github_citations_respect_repository_revision_and_rename_side() {
     state.select_file(1);
     let head = "a".repeat(40);
     let base = "b".repeat(40);
-    state.list[0].head.clone_from(&head);
+    state.list[0].head_oid.clone_from(&head);
     let changes = std::sync::Arc::make_mut(&mut state.details.as_mut().unwrap().changes);
-    changes.revisions.base.clone_from(&base);
+    changes.revisions.before_oid.clone_from(&base);
     changes.files[0].old_path = Some("old name.rs".into());
     let root = "https://github.com/Acme/Reviewable";
     let resolve = |path: &str| state.github_citation(&format!("{root}/{path}"));
     let (old, end) = resolve(&format!("blob/{base}/old%20name.rs#L80-L84")).unwrap();
-    assert_eq!((old.line, end, old.highlight_side), (80, 84, Some(0)));
+    assert_eq!(
+        (old.line, end, old.highlight_source),
+        (80, 84, Some(crate::diff::SourceSide::Before))
+    );
     assert_eq!(old.path, "src/nav.rs");
     assert!(old.split);
     let (tree, _) = resolve(&format!("blob/{head}/src/other.rs#L17")).unwrap();
@@ -1002,11 +1025,11 @@ fn github_highlight_follows_a_tree_visit_promoted_to_a_diff() {
     ));
     let head = "b".repeat(40);
     let mut loaded = State::sample();
-    loaded.list[0].head.clone_from(&head);
+    loaded.list[0].head_oid.clone_from(&head);
     loaded.select_file(0);
     app.pulls = State::sample();
     app.pulls.selected = None;
-    app.pulls.list[0].head.clone_from(&head);
+    app.pulls.list[0].head_oid.clone_from(&head);
     context::follow_github(
         &ctx,
         &format!("https://github.com/acme/reviewable/blob/{head}/src/nav.rs#L1-L3"),

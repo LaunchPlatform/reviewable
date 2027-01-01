@@ -987,7 +987,7 @@ fn diff_body(text: &str) -> Vec<(crate::diff::LineKind, Option<u32>, Option<u32>
         .collect()
 }
 
-/// A diverged history with an add, edit, delete, and rename on the review side.
+/// A diverged history with an add, edit, delete, and rename on the After side.
 fn diverged_repo() -> TempDir {
     let temp = temp_git();
     init_repo(&temp);
@@ -1091,7 +1091,7 @@ fn gitoxide_and_the_binary_agree_on_a_diverged_history() {
         if change.path == "new_name.rs" {
             let body: Vec<_> = diff_body(&gix)
                 .into_iter()
-                .filter(|(kind, ..)| *kind != crate::diff::LineKind::Hunk)
+                .filter(|(kind, ..)| *kind != crate::diff::LineKind::HunkHeader)
                 .collect();
             assert_eq!(body.len(), 4);
             assert!(

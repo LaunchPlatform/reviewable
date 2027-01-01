@@ -1,4 +1,4 @@
-//! One immutable tree per active PR comparison. Replacing a context drops its
+//! One immutable tree per active PR comparison. Replacing the index state drops its
 //! worker receivers, so late results cannot be published into the next tab.
 use super::{Center, CommitSelection, State, Worker, tree};
 use crate::symbols::SymbolIndex;
@@ -6,7 +6,7 @@ use crate::ui::type_hover::Phase;
 use std::sync::Arc;
 
 #[derive(Default)]
-pub(super) struct Context {
+pub(super) struct PrSourceIndexState {
     key: Option<(u64, String)>,
     loader: Option<Worker<Result<tree::Tree, &'static str>>>,
     tree: Option<Arc<tree::Tree>>,
@@ -23,7 +23,7 @@ pub(super) struct Context {
 pub(super) struct Parked {
     tab: u64,
     author: crate::settings::PrAuthor,
-    context: Context,
+    source_index: PrSourceIndexState,
 }
 
 #[derive(Default)]
@@ -43,7 +43,7 @@ impl State {
             .or_else(|| Some(&self.changes()?.files.get(self.file?)?.path))
     }
 
-    pub(in crate::ui) fn reviewed_oid(&self) -> Option<&str> {
+    pub(in crate::ui) fn snapshot_oid(&self) -> Option<&str> {
         let p = self.current()?;
         if self.preview.changes.is_some()
             || p.status == super::PullStatus::Unavailable
@@ -54,21 +54,21 @@ impl State {
         }
         Some(match self.commit.as_ref().map(|c| &c.0) {
             Some(CommitSelection::One { oid }) => oid,
-            Some(CommitSelection::Pair { review_oid, .. }) => review_oid,
-            _ => &p.head,
+            Some(CommitSelection::Pair { head_oid, .. }) => head_oid,
+            _ => &p.head_oid,
         })
     }
 
-    pub(in crate::ui) fn reviewed_tree(&self) -> Option<&Arc<tree::Tree>> {
-        let (n, id) = self.context.key.as_ref()?;
-        if *n != self.number()? || id != self.reviewed_oid()? {
+    pub(in crate::ui) fn snapshot_tree(&self) -> Option<&Arc<tree::Tree>> {
+        let (n, id) = self.source_index.key.as_ref()?;
+        if *n != self.number()? || id != self.snapshot_oid()? {
             return None;
         }
-        self.context.tree.as_ref()
+        self.source_index.tree.as_ref()
     }
 
     pub(in crate::ui) fn review_catalog(&self) -> Arc<[crate::git::ChangedFile]> {
-        Arc::clone(&self.context.catalog)
+        Arc::clone(&self.source_index.catalog)
     }
 
     pub(in crate::ui) fn change_index(&self, path: &str) -> Option<usize> {
@@ -89,7 +89,7 @@ impl State {
             tabs.active().view.kind.workspace(),
             Some(InternalPage::PullRequest(_))
         ) && !self.writing
-            && self.context.analysis.eligible
+            && self.source_index.analysis.eligible
             && self.trusted_review(trust)
             && let Some(tab) = self.visit.tab
             && let Some(author) = self.current().and_then(|p| p.identity.clone())
@@ -97,11 +97,11 @@ impl State {
             self.parked = Some(Box::new(Parked {
                 tab,
                 author,
-                context: std::mem::take(&mut self.context),
+                source_index: std::mem::take(&mut self.source_index),
             }));
         }
         if let Some(saved) = &self.parked {
-            let Some((number, _)) = saved.context.key.as_ref() else {
+            let Some((number, _)) = saved.source_index.key.as_ref() else {
                 self.parked = None;
                 return;
             };
@@ -116,7 +116,7 @@ impl State {
         }
     }
 
-    pub(in crate::ui) fn poll_context(
+    pub(in crate::ui) fn poll_source_index(
         &mut self,
         ctx: &egui::Context,
         root: &std::path::Path,
@@ -131,7 +131,7 @@ impl State {
             && self.current().and_then(|p| p.identity.as_ref()) == Some(&saved.author)
         {
             // poll_tree checks the PR, revision and backing store before polling any worker.
-            self.context = saved.context;
+            self.source_index = saved.source_index;
         }
         self.poll_tree(ctx, root, trust);
         self.viewer.get_mut().phase = self.hover_phase(trust, crate::ui::app::PROGRESS_SHOW_DELAY);
@@ -145,7 +145,7 @@ impl State {
         let eligible = if self.preview.changes.is_some() {
             self.trusted_review(trust)
         } else {
-            self.context.analysis.eligible
+            self.source_index.analysis.eligible
         };
         if !eligible {
             return Some(Phase::SyntaxOnly);
@@ -161,10 +161,10 @@ impl State {
                 .filter(|t| t.elapsed() >= delay)
                 .map(|_| Phase::Preparing);
         }
-        let context = &self.context;
-        let phase = if context.loader.is_some() {
+        let state = &self.source_index;
+        let phase = if state.loader.is_some() {
             Phase::Preparing
-        } else if context.indexing.is_some() {
+        } else if state.indexing.is_some() {
             Phase::Indexing
         } else if let Some(analyzer) = self.active_analyzer() {
             Phase::Analyzing(analyzer)
@@ -172,7 +172,7 @@ impl State {
             return Some(Phase::SyntaxOnly);
         };
         // Keep the indicator visible as the same revision moves between workers.
-        context
+        state
             .started
             .filter(|t| t.elapsed() >= delay)
             .map(|_| phase)
@@ -184,27 +184,27 @@ impl State {
         root: &std::path::Path,
         trust: crate::analysis::TrustChoice,
     ) {
-        let Some((n, id)) = self.number().zip(self.reviewed_oid()) else {
-            self.context = Context::default();
+        let Some((n, id)) = self.number().zip(self.snapshot_oid()) else {
+            self.source_index = PrSourceIndexState::default();
             return;
         };
         let Some(store) = self
             .changes()
-            .filter(|c| c.revisions.head == id)
+            .filter(|c| c.revisions.after_oid == id)
             .and_then(|c| c.revisions.store.clone())
         else {
-            self.context = Context::default();
+            self.source_index = PrSourceIndexState::default();
             return;
         };
         if !self
-            .context
+            .source_index
             .key
             .as_ref()
             .is_some_and(|(a, b)| *a == n && b == id)
         {
             let oid = id.to_owned();
             let dir = Arc::clone(&store);
-            self.context = Context {
+            self.source_index = PrSourceIndexState {
                 key: Some((n, oid.clone())),
                 started: Some(std::time::Instant::now()),
                 ..Default::default()
@@ -215,27 +215,29 @@ impl State {
                 ctx.clone(),
                 move |cancel| tree::load(&oid, &dir.root, cancel),
             ) {
-                Ok(w) => self.context.loader = Some(w),
-                Err(_) => self.context.error = Some("Could not start the review tree worker."),
+                Ok(w) => self.source_index.loader = Some(w),
+                Err(_) => {
+                    self.source_index.error = Some("Could not start the PR source tree worker.");
+                }
             }
         }
         if let Some(changes) = self.changes()
-            && self.context.catalog.len() != changes.files.len()
+            && self.source_index.catalog.len() != changes.files.len()
         {
-            self.context.catalog = changes.files.clone().into();
+            self.source_index.catalog = changes.files.clone().into();
         }
-        if let Some(result) = Worker::poll(&mut self.context.loader) {
-            match result.unwrap_or(Err("Review tree worker stopped.")) {
-                Err(error) => self.context.error = Some(error),
+        if let Some(result) = Worker::poll(&mut self.source_index.loader) {
+            match result.unwrap_or(Err("PR source tree worker stopped.")) {
+                Err(error) => self.source_index.error = Some(error),
                 Ok(tree) => {
                     let tree = Arc::new(tree);
-                    self.context.tree = Some(Arc::clone(&tree));
-                    let oid = self.reviewed_oid().unwrap_or_default().to_owned();
-                    self.context.indexing = Worker::queued(
+                    self.source_index.tree = Some(Arc::clone(&tree));
+                    let oid = self.snapshot_oid().unwrap_or_default().to_owned();
+                    self.source_index.indexing = Worker::queued(
                         crate::ui::worker::Priority::Project,
                         ctx.clone(),
                         move |cancel| {
-                            Arc::new(SymbolIndex::reviewed_tree(
+                            Arc::new(SymbolIndex::from_source_tree(
                                 &tree.sources,
                                 &oid,
                                 store.retention(),
@@ -247,12 +249,12 @@ impl State {
                 }
             }
         }
-        if let Some(Ok(index)) = Worker::poll(&mut self.context.indexing) {
+        if let Some(Ok(index)) = Worker::poll(&mut self.source_index.indexing) {
             self.viewer
                 .get_mut()
                 .inspection_mut()
                 .refresh_async(ctx, &index);
-            self.context.index = Some(index);
+            self.source_index.index = Some(index);
         }
         if let Some(index) = self.project_index() {
             self.viewer.get_mut().inspection_mut().poll_refresh(&index);
@@ -282,7 +284,7 @@ impl State {
             return;
         }
         if self.browser.worker.is_none() {
-            let Some(tree) = self.reviewed_tree().cloned() else {
+            let Some(tree) = self.snapshot_tree().cloned() else {
                 return;
             };
             let path = target.path.clone();
@@ -357,8 +359,8 @@ pub(super) mod tests {
             output.drop_without_applying_deltas();
             text
         };
-        app.pulls.context.started = Some(Instant::now());
-        app.pulls.context.loader = Some(Worker::fixture(
+        app.pulls.source_index.started = Some(Instant::now());
+        app.pulls.source_index.loader = Some(Worker::fixture(
             Arc::default(),
             std::sync::mpsc::channel().1,
         ));
@@ -366,15 +368,15 @@ pub(super) mod tests {
         assert!(!labels(&app).contains("Preparing project"));
         app.progress_show_delay = Duration::ZERO;
         assert!(labels(&app).contains("Preparing project"));
-        app.pulls.context.loader = None;
-        app.pulls.context.indexing = Some(Worker::fixture(
+        app.pulls.source_index.loader = None;
+        app.pulls.source_index.indexing = Some(Worker::fixture(
             Arc::default(),
             std::sync::mpsc::channel().1,
         ));
         let text = labels(&app);
         assert!(text.contains("Indexing symbols"), "{text}");
         assert!(!text.contains("Cancel"));
-        app.pulls.context.indexing = None;
+        app.pulls.source_index.indexing = None;
         assert!(!labels(&app).contains("Indexing symbols"));
     }
 
@@ -383,8 +385,8 @@ pub(super) mod tests {
         use crate::analysis::TrustChoice::Trusted;
         use std::time::{Duration, Instant};
         let mut s = State::sample();
-        s.context.started = Some(Instant::now());
-        s.context.loader = Some(Worker::fixture(
+        s.source_index.started = Some(Instant::now());
+        s.source_index.loader = Some(Worker::fixture(
             Arc::default(),
             std::sync::mpsc::channel().1,
         ));
@@ -392,14 +394,14 @@ pub(super) mod tests {
             s.hover_phase(Trusted, Duration::ZERO),
             Some(Phase::SyntaxOnly)
         );
-        s.context.analysis.eligible = true;
+        s.source_index.analysis.eligible = true;
         assert_eq!(s.hover_phase(Trusted, Duration::MAX), None);
         assert_eq!(
             s.hover_phase(Trusted, Duration::ZERO),
             Some(Phase::Preparing)
         );
-        s.context.loader = None;
-        s.context.indexing = Some(Worker::fixture(
+        s.source_index.loader = None;
+        s.source_index.indexing = Some(Worker::fixture(
             Arc::default(),
             std::sync::mpsc::channel().1,
         ));
@@ -407,7 +409,7 @@ pub(super) mod tests {
             s.hover_phase(Trusted, Duration::ZERO),
             Some(Phase::Indexing)
         );
-        s.context.indexing = None;
+        s.source_index.indexing = None;
         assert_eq!(
             s.hover_phase(Trusted, Duration::ZERO),
             Some(Phase::SyntaxOnly)
@@ -420,8 +422,8 @@ pub(super) mod tests {
         use std::time::{Duration, Instant};
         let mut state = ready();
         state.list[0].identity = Some(state.sample_identity());
-        let oid = state.reviewed_oid().unwrap().to_owned();
-        let tree = Arc::get_mut(state.context.tree.as_mut().unwrap()).unwrap();
+        let oid = state.snapshot_oid().unwrap().to_owned();
+        let tree = Arc::get_mut(state.source_index.tree.as_mut().unwrap()).unwrap();
         tree.sources.insert(
             "Cargo.toml".into(),
             "[package]\nname='sample'\nversion='0.1.0'\nedition='2024'".into(),
@@ -432,7 +434,7 @@ pub(super) mod tests {
             writeln!(source, "fn f{n}() {{ main(); }}").unwrap();
         }
         tree.sources.insert("src/main.rs".into(), source);
-        state.context.index = Some(Arc::new(SymbolIndex::reviewed_tree(
+        state.source_index.index = Some(Arc::new(SymbolIndex::from_source_tree(
             &tree.sources,
             &oid,
             crate::git::review::Retention::Session,
@@ -450,7 +452,7 @@ pub(super) mod tests {
                 state.active_analyzer().is_some(),
                 "finished without interactive hover"
             );
-            if let Some(client) = state.context.analysis.interactive.as_ref() {
+            if let Some(client) = state.source_index.analysis.interactive.as_ref() {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let ticket = client
                     .request("src/main.rs", 0, 16, move || {
@@ -460,7 +462,7 @@ pub(super) mod tests {
                 rx.recv_timeout(Duration::from_secs(30)).unwrap();
                 assert_eq!(ticket.text(), Some("let number: u32"));
                 state.cancel_review_analysis();
-                assert!(state.context.analysis.interactive.is_none());
+                assert!(state.source_index.analysis.interactive.is_none());
                 // The test process may exit immediately after this test.
                 crate::wait_for_pr_cleanup();
                 break;
@@ -487,9 +489,9 @@ pub(super) mod tests {
         git(&root, &["add", "."]);
         git(&root, &["commit", "-m", "sources"]);
         let mut state = State::sample();
-        state.list[0].head = crate::git::commit_id(&root, "HEAD").unwrap();
+        state.list[0].head_oid = crate::git::commit_id(&root, "HEAD").unwrap();
         let rev = &mut Arc::make_mut(&mut state.details.as_mut().unwrap().changes).revisions;
-        rev.head.clone_from(&state.list[0].head);
+        rev.after_oid.clone_from(&state.list[0].head_oid);
         rev.store = Some(Arc::new(
             crate::git::review::Store::open(&root, crate::git::review::Retention::Persistent)
                 .unwrap(),
@@ -497,17 +499,17 @@ pub(super) mod tests {
         state.repo = "org/main".into();
         let ctx = egui::Context::default();
         for _ in 0..400 {
-            state.poll_context(
+            state.poll_source_index(
                 &ctx,
                 std::path::Path::new("."),
                 crate::analysis::TrustChoice::Syntax,
             );
-            if state.context.index.is_some() {
+            if state.source_index.index.is_some() {
                 return state;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        panic!("missing review sources: {:?}", state.context.error)
+        panic!("missing review sources: {:?}", state.source_index.error)
     }
 
     #[test]
@@ -521,10 +523,10 @@ pub(super) mod tests {
             "pub fn remote_only() {}\n".into(),
             crate::git::review::Retention::Session,
         );
-        let index = SymbolIndex::reviewed_file(
+        let index = SymbolIndex::from_source_file(
             path,
             &blob,
-            state.reviewed_oid().unwrap(),
+            state.snapshot_oid().unwrap(),
             &std::sync::atomic::AtomicBool::default(),
         );
         let target = index.symbol_at(path, 1, "remote_only").unwrap();
@@ -535,9 +537,9 @@ pub(super) mod tests {
             view,
         );
         let (tx, rx) = std::sync::mpsc::channel();
-        state.context.indexing = Some(Worker::fixture(Arc::default(), rx));
-        state.context.started = Instant::now().checked_sub(Duration::from_secs(1));
-        let project = state.context.index.take().unwrap();
+        state.source_index.indexing = Some(Worker::fixture(Arc::default(), rx));
+        state.source_index.started = Instant::now().checked_sub(Duration::from_secs(1));
+        let project = state.source_index.index.take().unwrap();
         let ctx = egui::Context::default();
         let frame = |state: &State, events| {
             let output = ctx.run_ui(
@@ -565,7 +567,7 @@ pub(super) mod tests {
             (labels, button)
         };
         // A fast inspection without a visible indexing phase must not flash.
-        let indexing = state.context.indexing.take();
+        let indexing = state.source_index.indexing.take();
         state
             .viewer
             .get_mut()
@@ -573,7 +575,7 @@ pub(super) mod tests {
             .refresh_async(&ctx, &project);
         let (labels, _) = frame(&state, vec![]);
         assert!(!labels.contains("Processing files"), "{labels}");
-        state.context.indexing = indexing;
+        state.source_index.indexing = indexing;
         let (labels, button) = frame(&state, vec![]);
         assert!(
             labels.contains("Processing files") && labels.contains("Preview"),
@@ -581,7 +583,7 @@ pub(super) mod tests {
         );
         assert!(button.is_none());
         // The index can finish a frame before the map worker delivers its result.
-        let indexing = state.context.indexing.take();
+        let indexing = state.source_index.indexing.take();
         state
             .viewer
             .get_mut()
@@ -593,11 +595,11 @@ pub(super) mod tests {
             "Premature final result: {labels}"
         );
         assert!(button.is_none());
-        state.context.indexing = indexing;
+        state.source_index.indexing = indexing;
         tx.send(project).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            state.poll_context(
+            state.poll_source_index(
                 &ctx,
                 std::path::Path::new("."),
                 crate::analysis::TrustChoice::Syntax,
@@ -639,7 +641,7 @@ pub(super) mod tests {
     #[test]
     fn reviewed_files_search_and_index_share_the_same_revision() {
         let mut state = ready();
-        let tree = state.reviewed_tree().unwrap();
+        let tree = state.snapshot_tree().unwrap();
         assert_eq!(&*tree.paths, ["src/helper.rs", "src/main.rs"]);
         assert_eq!(tree.root.children[0].children.len(), 2);
         let query = crate::search::SearchQuery {
@@ -659,32 +661,32 @@ pub(super) mod tests {
         assert_eq!(results.files[0].path, "src/main.rs");
         assert_eq!(results.files[0].matches[0].line, 2);
         let symbol = state
-            .context
+            .source_index
             .index
             .as_ref()
             .unwrap()
             .symbol_at("src/helper.rs", 1, "remote_only")
             .unwrap();
-        assert!(symbol.address.contains(&state.list[0].head));
+        assert!(symbol.address.contains(&state.list[0].head_oid));
         state.commit = Some((
             CommitSelection::Pair {
                 base_oid: "bbb".into(),
-                review_oid: "ccc".into(),
+                head_oid: "ccc".into(),
                 anchor_oid: "bbb".into(),
             },
             super::super::Changes::default(),
         ));
-        assert_eq!(state.reviewed_oid(), Some("ccc"));
-        assert!(state.reviewed_tree().is_none());
-        state.poll_context(
+        assert_eq!(state.snapshot_oid(), Some("ccc"));
+        assert!(state.snapshot_tree().is_none());
+        state.poll_source_index(
             &egui::Context::default(),
             std::path::Path::new("."),
             crate::analysis::TrustChoice::Syntax,
         );
-        assert!(state.context.index.is_none());
-        assert!(state.context.tree.is_none());
+        assert!(state.source_index.index.is_none());
+        assert!(state.source_index.tree.is_none());
         state.sync_trust(&[]);
-        assert!(state.context.tree.is_none());
+        assert!(state.source_index.tree.is_none());
     }
 
     #[test]
@@ -700,7 +702,7 @@ pub(super) mod tests {
             "checkout",
         ));
         app.pulls = ready();
-        Arc::get_mut(app.pulls.context.tree.as_mut().unwrap())
+        Arc::get_mut(app.pulls.source_index.tree.as_mut().unwrap())
             .unwrap()
             .sources
             .insert("docs/file-switch.md".into(), "# Timing files".into());
@@ -737,10 +739,10 @@ pub(super) mod tests {
             "checkout",
         ));
         app.pulls = ready();
-        let head = app.pulls.list[0].head.clone();
+        let head = app.pulls.list[0].head_oid.clone();
         app.apply(Cmd::PullRequest(Event::File(0)));
         app.apply(Cmd::SideTab(SideTab::Git));
-        assert_eq!(app.pulls.reviewed_oid(), Some(head.as_str()));
+        assert_eq!(app.pulls.snapshot_oid(), Some(head.as_str()));
         app.apply(Cmd::SideTab(SideTab::Files));
         app.apply(Cmd::File {
             path: "src/helper.rs".into(),
@@ -748,11 +750,11 @@ pub(super) mod tests {
         });
         let view = &app.tabs.active().view;
         assert!(view.address.contains("/pull/248/tree/"));
-        assert_eq!(view.review, head);
+        assert_eq!(view.requested_head, head);
         app.apply(Cmd::PullRequest(Event::LeaveReview));
         assert!(app.tabs.active().view.pull.is_none());
         app.apply(Cmd::Back);
-        assert_eq!(app.tabs.active().view.review, head);
+        assert_eq!(app.tabs.active().view.requested_head, head);
     }
 
     #[test]
@@ -910,10 +912,10 @@ pub(super) mod tests {
             let index = state.project_index().unwrap();
             if preview {
                 // Simulate a provider dropping the edge while it is still on screen.
-                state.context.index = Some(Arc::default());
+                state.source_index.index = Some(Arc::default());
             }
             click(&state, pos);
-            state.context.index = Some(Arc::clone(&index));
+            state.source_index.index = Some(Arc::clone(&index));
             let Some(crate::ui::text_view::PatchNavigation::File { file, .. }) =
                 state.take_navigation(3)
             else {
@@ -1063,7 +1065,7 @@ pub(super) mod tests {
         assert!(
             visit
                 .address
-                .ends_with(&format!("/tree/{}/src/main.rs#L2", state.list[0].head))
+                .ends_with(&format!("/tree/{}/src/main.rs#L2", state.list[0].head_oid))
         );
         assert_eq!(state.zen(NavKey::H), Some(Event::Back));
         assert_eq!(state.zen(NavKey::J), None);
@@ -1071,7 +1073,7 @@ pub(super) mod tests {
         state.detach();
         state.restore(3, 248, &visit, &ctx, root);
         for _ in 0..200 {
-            state.poll_context(&ctx, root, crate::analysis::TrustChoice::Syntax);
+            state.poll_source_index(&ctx, root, crate::analysis::TrustChoice::Syntax);
             if state.review_document().is_some() {
                 break;
             }

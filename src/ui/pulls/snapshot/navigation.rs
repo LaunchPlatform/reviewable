@@ -53,7 +53,7 @@ fn rust_review_navigation() {
             approved_once: true,
             commit: Some((
                 CommitSelection::One {
-                    oid: rev.head.clone(),
+                    oid: rev.after_oid.clone(),
                 },
                 changes.clone(),
             )),
@@ -88,8 +88,14 @@ fn rust_review_navigation() {
                             ..Default::default()
                         },
                         |ui| {
-                            viewer
-                                .show(ui, center, Some(0), None, (&rev.base, &rev.head), &|_| None);
+                            viewer.show(
+                                ui,
+                                center,
+                                Some(0),
+                                None,
+                                (&rev.before_oid, &rev.after_oid),
+                                &|_| None,
+                            );
                         },
                     );
                     output.textures_delta.clear();

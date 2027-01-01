@@ -374,7 +374,7 @@ mod tests {
         let colors = once.colors("new.rs").unwrap();
         assert!(Arc::ptr_eq(&colors, &once.ready().unwrap()));
         let tree = once.tree.get().unwrap().root_node().id();
-        let index = crate::symbols::SymbolIndex::reviewed_file(
+        let index = crate::symbols::SymbolIndex::from_source_file(
             "new.rs",
             &once,
             "abc",

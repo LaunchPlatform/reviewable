@@ -166,7 +166,7 @@ pub(super) struct PaintEnv<'a> {
     pulse: f32,
     /// Optional `(side, line, intensity)` border that flashes and fades out after switching layouts.
     nav_line_pulse: Option<(Option<u8>, u32, f32)>,
-    /// Optional active split-diff pane (`Some(0)` left/base, `Some(1)` right/review) whose border
+    /// Optional active split-diff pane (`Some(0)` left/Before, `Some(1)` right/After) whose border
     /// is highlighted during Zen split navigation.
     nav_split_focus: Option<u8>,
     zen_cursor: Option<super::nav::Cursor>,
@@ -251,11 +251,7 @@ pub(super) struct Span<'a> {
     tokens: &'a [TokenSpan],
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum HighlightSide {
-    Old,
-    New,
-}
+use crate::diff::SourceSide;
 
 impl DiffMode {
     pub(super) fn button_label(self, ui: &egui::Ui) -> egui::Atoms<'static> {
@@ -387,7 +383,7 @@ fn paint_center_body(
             path,
             lines,
             cache,
-            side(highlights, path, HighlightSide::New),
+            side(highlights, path, SourceSide::After),
             scopes,
             cmds,
             env,
@@ -527,7 +523,7 @@ fn paint_document(
     history: &mut super::tab_bar::HistoryControls<'_>,
     center: &Center,
     highlights: Option<&FileHighlights>,
-    reviewed: Option<&patch::Reviewed>,
+    indexes: Option<&patch::ComparisonIndexes>,
     change: Option<&crate::git::ChangedFile>,
     view: CenterPaint<'_>,
 ) -> Option<IdentHit> {
@@ -545,10 +541,10 @@ fn paint_document(
         ..
     } = view;
     let prior_viewport = code.viewport;
-    let original = session
+    let before_path = session
         .and_then(before_path)
-        .or_else(|| reviewed.map(|r| r.old_path.as_str()));
-    super::context::source_path(ui.ctx(), original, center);
+        .or_else(|| indexes.map(|r| r.before_path.as_str()));
+    super::context::source_path(ui.ctx(), before_path, center);
     if deletion_popup.is_none() || open_deletion.is_none() {
         code.deletion_selection = None;
         code.deletion_position = DeletionPosition::default();
@@ -597,11 +593,11 @@ fn paint_document(
         line_side: session.map_or(view.nav_split_focus, |s| s.highlight_side),
         index: session
             .and_then(|s| s.index_for(super::context::panel::ContextPane::Current))
-            .or_else(|| reviewed.map(|r| r.current.as_ref())),
+            .or_else(|| indexes.map(|r| r.after.as_ref())),
         before_index: session
             .and_then(|s| s.index_for(super::context::panel::ContextPane::Before))
-            .or_else(|| reviewed.map(|r| &r.before)),
-        before_path: original,
+            .or_else(|| indexes.map(|r| &r.before)),
+        before_path,
         pulse: view.pulse,
         // A Zen cursor or hunk owns ordinary navigation feedback. Explicit
         // jumps still need to identify a destination within that selection.
@@ -649,7 +645,7 @@ fn paint_document(
         (Some(s), Center::Diff { path, .. } | Center::File { path, .. }) => {
             open_scopes(s, path, &empty)
         }
-        _ => reviewed.map_or(&empty, |r| &r.scopes),
+        _ => indexes.map_or(&empty, |r| &r.scopes),
     };
     let hit = paint_center_body(ui, (center, scopes, highlights), paint_mode, cmds, &mut env);
     if let Center::Diff { cache, .. } = center {
@@ -1329,7 +1325,7 @@ fn paint_diff_strip(
                 hit
             } else if diff_layout == crate::diff::DiffLayout::Split {
                 let row = &parsed.rows[index];
-                if matches!(row.left_kind, Some(LineKind::Hunk)) {
+                if matches!(row.left_kind, Some(LineKind::HunkHeader)) {
                     paint_row(ui, path, index, &hunk_span(row), placed.height, env)
                 } else {
                     paint_row(
@@ -1624,7 +1620,7 @@ pub(super) fn unified_spans<'a>(
 ) -> [Span<'a>; 1] {
     let (no, tokens) = match line.kind {
         LineKind::Added | LineKind::Context => (line.new_no, line_tokens(new_side, line.new_no)),
-        LineKind::Hunk | LineKind::Removed => (None, &[][..]),
+        LineKind::HunkHeader | LineKind::Removed => (None, &[][..]),
     };
     [Span {
         kind: Some(line.kind),
@@ -1653,7 +1649,7 @@ pub(super) fn split_spans<'a>(
             no: row.right_no,
             text: row.right_text.as_deref().unwrap_or(""),
             nav_line: match row.right_kind {
-                Some(LineKind::Removed | LineKind::Hunk) | None => None,
+                Some(LineKind::Removed | LineKind::HunkHeader) | None => None,
                 Some(LineKind::Added | LineKind::Context) => row.right_no,
             },
             tokens: right_split_tokens(row, new_side),
@@ -1703,21 +1699,21 @@ pub(super) fn line_tokens(hl: Option<&Highlighted>, line_no: Option<u32>) -> &[T
 pub(super) fn side<'a>(
     highlights: Option<&'a FileHighlights>,
     path: &str,
-    which: HighlightSide,
+    which: SourceSide,
 ) -> Option<&'a Highlighted> {
     let highlights = highlights?;
     if highlights.path != path {
         return None;
     }
     match which {
-        HighlightSide::New => highlights.new_side.as_deref(),
-        HighlightSide::Old => highlights.old_side.as_deref(),
+        SourceSide::After => highlights.new_side.as_deref(),
+        SourceSide::Before => highlights.old_side.as_deref(),
     }
 }
 
 pub(super) fn hunk_span(row: &SplitRow) -> [Span<'_>; 1] {
     [Span {
-        kind: Some(LineKind::Hunk),
+        kind: Some(LineKind::HunkHeader),
         no: None,
         text: row.left_text.as_deref().unwrap_or(""),
         nav_line: None,
@@ -1990,7 +1986,7 @@ fn diff_highlights<'a>(
     };
     let base = parsed.sources.as_ref().is_some_and(|s| s.old.is_some());
     DiffHighlights {
-        new_side: side(highlights, path, HighlightSide::New),
-        old_side: side(highlights, path, HighlightSide::Old).or(base.then_some(&PLAIN)),
+        new_side: side(highlights, path, SourceSide::After),
+        old_side: side(highlights, path, SourceSide::Before).or(base.then_some(&PLAIN)),
     }
 }

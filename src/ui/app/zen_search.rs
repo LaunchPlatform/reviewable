@@ -52,7 +52,7 @@ impl Source {
                         .enumerate()
                         .take_while(|_| running())
                     {
-                        let title = format!("Hunk {} · L{}", index + 1, mark.line);
+                        let title = format!("Hunk {} · L{}", index + 1, mark.anchor_line);
                         let header = !query.is_empty() && matches(&mark.label);
                         let by_position = matches(&title);
                         let snippet = parsed

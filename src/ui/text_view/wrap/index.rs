@@ -136,7 +136,7 @@ impl<'a> WrapLines<'a> {
                 Self::Split(rows) => {
                     let row = &rows[i];
                     let left = row.left_text.as_deref().unwrap_or("");
-                    if row.left_kind == Some(LineKind::Hunk) {
+                    if row.left_kind == Some(LineKind::HunkHeader) {
                         let full = builder.id(left, WrapSpan::Full);
                         builder.index.ids.push(full);
                         full
@@ -233,7 +233,7 @@ mod tests {
         let parsed = crate::diff::parse_unified(
             "@@ -1,4 +1,3 @@ long hunk title\n same\n-\tbefore字字\n+longer line of text\n same\n-removed\n",
         );
-        assert_eq!(parsed.rows[0].left_kind, Some(LineKind::Hunk));
+        assert_eq!(parsed.rows[0].left_kind, Some(LineKind::HunkHeader));
         let unified = crate::diff::unified_model(&parsed.lines);
         for (lines, len) in [
             (WrapLines::Split(&parsed.rows), parsed.rows.len()),

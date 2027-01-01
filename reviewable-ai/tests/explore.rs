@@ -7,7 +7,7 @@ fn scope() -> Scope {
     Scope {
         root: std::env::temp_dir().join("review-fixture"),
         revision: Revision::Frozen(7),
-        side: Side::Review,
+        side: Side::After,
         choice: CliModelChoice {
             provider: CliProvider::Codex,
             account: "local-test".into(),

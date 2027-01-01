@@ -47,7 +47,7 @@ saved policy use **Ask each time**.
   providers and material. Web URLs can contain sensitive text.
 
 **Review files and diff** lets a model read the displayed file side or its
-patch and search for literal text. For the reviewed side of PRs with a loaded tree and
+patch and search for literal text. For the After side of PRs with a loaded tree and
 local commit diffs, it can also read eligible source files in that snapshot.
 Worktree views use the displayed file. Searches return up to 20 matches,
 reads up to 120 lines and each result at most 8 KiB. With **Allow**, API and CLI
@@ -91,8 +91,8 @@ provider billing. Copied diagnostic logs disclose only tool names and statuses.
 
 Whole-diff questions share the file path, added and removed lines and up to
 two nearby context lines on each side. Use a selection to limit the shared
-material. The reviewed file stays available locally for line retrieval,
-search and exact quote matching. Deletions of entire files use the original.
+material. The After file stays available locally for line retrieval,
+search and exact quote matching. For a deleted file, Reviewable uses Before.
 When a shortened view has both source versions, Reviewable can reconstruct
 the changes. A sparse patch without complete source can be explained using
 the displayed hunks alone. It cannot support reliable file-wide note anchors.
@@ -244,8 +244,8 @@ models and quotas separately. No ListFoundationModels permission required.
    question. Give chat, inline and review composers one request builder. Pin
    the displayed immutable buffer and document identity at composition, including
    repository, revision/blob, side, path and range. Use before_path and the
-   original buffer for deleted/renamed lines. For whole diffs use the reviewed
-   file or the original for a deleted file. Extract only the inclusive selected source lines or requested
+   Before buffer for deleted lines and pre-rename paths. For whole diffs use After
+   or Before for a deleted file. Extract only the inclusive selected source lines or requested
    file on a worker. Reject missing, stale, binary, invalid or oversized
    snapshots. Never reopen the current worktree by path. Plain chat adds no implicit file attachment.
 5. **Send directly.** Send and Retry dispatch to the selected and original

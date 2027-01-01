@@ -24,17 +24,7 @@ pub(crate) enum DraftSource {
     Zen,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LineOrigin {
-    Review,
-    Base,
-}
-
-impl LineOrigin {
-    pub(crate) const fn is_base(self) -> bool {
-        matches!(self, Self::Base)
-    }
-}
+use crate::diff::SourceSide;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReviewTime {
@@ -70,8 +60,7 @@ pub(crate) struct ReviewComment {
     pub(crate) reply_to: Option<usize>,
     pub(crate) submitted: bool,
     pub(crate) address: String,
-    pub(crate) side: u8,
-    pub(crate) lines: LineOrigin,
+    pub(crate) source_side: SourceSide,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,20 +93,13 @@ pub(crate) struct ReviewDraft {
     pub(crate) mode: ComposerMode,
     pub(crate) source: DraftSource,
     pub(crate) address: String,
-    pub(crate) side: u8,
-    pub(crate) lines: LineOrigin,
+    pub(crate) source_side: SourceSide,
     pub(crate) reply_to: Option<usize>,
     pub(crate) confirming: bool,
 }
 
 impl ReviewDraft {
-    pub(crate) fn from_lines(
-        path: &str,
-        anchor: u32,
-        head: u32,
-        side: u8,
-        lines: LineOrigin,
-    ) -> Self {
+    pub(crate) fn from_lines(path: &str, anchor: u32, head: u32, source_side: SourceSide) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT_EDITOR: AtomicU64 = AtomicU64::new(1);
         let (start_line, end_line) = ordered_lines(anchor, head);
@@ -132,8 +114,7 @@ impl ReviewDraft {
             mode: ComposerMode::Review,
             source: DraftSource::Pointer,
             address: crate::symbols::line_note_address(None, path, start_line, end_line),
-            side,
-            lines,
+            source_side,
             reply_to: None,
             confirming: false,
         }
@@ -144,8 +125,7 @@ impl ReviewDraft {
             &comment.path,
             comment.start_line,
             comment.end_line,
-            comment.side,
-            comment.lines,
+            comment.source_side,
         );
         draft.address.clone_from(&comment.address);
         draft.reply_to = Some(comment.reply_to.unwrap_or(index));
@@ -181,8 +161,7 @@ impl ReviewDraft {
             submitted: false,
             reply_to: self.reply_to,
             address: self.address.clone(),
-            side: self.side,
-            lines: self.lines,
+            source_side: self.source_side,
         }
     }
 }

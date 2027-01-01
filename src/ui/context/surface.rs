@@ -1,7 +1,8 @@
 use super::{
     ComposerDraft, Context, Location, Message, Note, Range, State, Status, Tab, widgets, with,
 };
-use crate::shell::{LineOrigin, ReviewDraft};
+use crate::diff::SourceSide;
+use crate::shell::ReviewDraft;
 use crate::ui::{
     kit::{self, AnnotationKind},
     review::{self, thread},
@@ -10,29 +11,27 @@ use crate::ui::{
 use egui::{Align, Frame, Key, Layout, Modifiers, Ui};
 
 impl Message {
-    fn name_and_scope(&self) -> (&str, &str) {
-        [
-            " · Original side",
-            " · Reviewed side",
-            " · Question only",
-            " · Original file",
-            " · Reviewed file",
-        ]
-        .into_iter()
-        .find_map(|suffix| self.label.strip_suffix(suffix).map(|name| (name, suffix)))
-        .unwrap_or((&self.label, ""))
+    fn scope_label(&self) -> &'static str {
+        match self.source_scope {
+            Some(super::SourceScope::Side(SourceSide::Before)) => "Before",
+            Some(super::SourceScope::Side(SourceSide::After)) => "After",
+            Some(super::SourceScope::QuestionOnly) => "Question only",
+            Some(super::SourceScope::VisiblePatchOnly) => "Visible patch only",
+            None => "",
+        }
     }
 
     fn attribution(&self, previous: Option<&Self>) -> &str {
-        let (name, scope) = self.name_and_scope();
-        if previous.is_some_and(|m| m.model == self.model && m.name_and_scope().0 == name) {
-            return scope.trim_start_matches(" · ");
+        if previous.is_some_and(|m| {
+            m.model == self.model && m.model_display_name == self.model_display_name
+        }) {
+            return self.scope_label();
         }
-        name
+        &self.model_display_name
     }
 
     fn chat_scope(&self, ui: &mut Ui) {
-        let scope = self.name_and_scope().1.trim_start_matches(" · ");
+        let scope = self.scope_label();
         if !scope.is_empty() {
             ui.weak(scope);
         }
@@ -500,7 +499,13 @@ impl State {
             return None;
         }
         let range = Range {
-            base: link.side == reviewable_ai::explore::Side::Before,
+            source_side: doc.view.comparison_side(
+                if link.side == reviewable_ai::explore::Side::Before {
+                    SourceSide::Before
+                } else {
+                    SourceSide::After
+                },
+            ),
             start: link.line,
             end: link.line,
         };
@@ -682,15 +687,11 @@ impl State {
             })
             .map(|n| {
                 let lines = n.location.lines.as_ref();
-                let base = lines.is_some_and(|r| r.base);
                 LineAttachment {
-                    side: u8::from(!base),
                     end_line: lines.map_or(0, |r| r.end),
-                    lines: if base {
-                        LineOrigin::Base
-                    } else {
-                        LineOrigin::Review
-                    },
+                    source_side: lines
+                        .and_then(|r| r.source_side)
+                        .unwrap_or(SourceSide::After),
                     order: u32::MAX - 1,
                     key: n.key,
                     collapsed: n.collapsed,
@@ -768,7 +769,7 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
             && let Some(document) = s.document.clone().filter(|d| d.view.path == draft.path)
         {
             let lines = (draft.end_line != 0).then_some(Range {
-                base: draft.lines.is_base(),
+                source_side: document.view.comparison_side(draft.source_side),
                 start: draft.start_line,
                 end: draft.end_line,
             });
@@ -865,13 +866,10 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                     |ui| !n.collapsed && note_reply(ui, actions, n, &turns),
                     |ui| {
                         if let Some(r) = &n.location.lines {
-                            let origin = if r.base {
-                                LineOrigin::Base
-                            } else {
-                                LineOrigin::Review
-                            };
-                            if review::saved::anchor(state, origin, r.end).link(ui, r.start, r.end)
-                            {
+                            let anchor = r.source_side.map_or(thread::Anchor::File, |side| {
+                                review::saved::anchor(state, side, r.end)
+                            });
+                            if anchor.link(ui, r.start, r.end) {
                                 s.jump = Some(n.location.clone());
                             }
                         } else {
@@ -970,7 +968,7 @@ fn note_header(
         } else if let Some((i, m)) = turns.first() {
             thread::provider(ui, AnnotationKind::Ai, "Annotation by");
             if ui
-                .link(thread::model_label(ui, m.name_and_scope().0))
+                .link(thread::model_label(ui, &m.model_display_name))
                 .clicked()
             {
                 *open = Some((*i, m.id));
@@ -1014,6 +1012,19 @@ fn toggle_reply(n: &mut Note, focus: &mut Option<u64>) {
 mod tests {
     use super::*;
     #[test]
+    fn source_scope_cannot_consume_a_model_name_suffix() {
+        let mut state = State::default();
+        let id = state.book.submit(None, ComposerDraft::default());
+        let message = state.book.message(id).unwrap();
+        message.model_display_name = "Local · Reviewed side".into();
+        message.source_scope = Some(super::super::SourceScope::Side(SourceSide::Before));
+        let bytes = serde_json::to_vec(message).unwrap();
+        let restored: Message = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(restored.attribution(None), "Local · Reviewed side");
+        assert_eq!(restored.attribution(Some(message)), "Before");
+    }
+
+    #[test]
     fn inline_draft_waits_for_reconnect_then_keeps_its_own_model() {
         let ctx = Context::default();
         kit::install_fonts(&ctx);
@@ -1039,14 +1050,14 @@ mod tests {
                 });
             });
         };
-        let mut draft = ReviewDraft::from_lines("f", 1, 1, 0, LineOrigin::Review);
+        let mut draft = ReviewDraft::from_lines("f", 1, 1, SourceSide::After);
         show(&mut draft, "Select model");
         update("large");
         show(&mut draft, "Large");
         draft.body = "Explain this".into();
         update("fast");
         show(&mut draft, "Large");
-        let mut fresh = ReviewDraft::from_lines("f", 2, 2, 0, LineOrigin::Review);
+        let mut fresh = ReviewDraft::from_lines("f", 2, 2, SourceSide::After);
         show(&mut fresh, "Fast");
     }
 

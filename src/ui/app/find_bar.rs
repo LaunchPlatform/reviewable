@@ -326,7 +326,7 @@ impl DocumentFind {
         if code.frame.pressed_inside
             && let Some(selection) = code.selection
         {
-            self.find.focus_side(selection.side);
+            self.find.focus_side(selection.display_pane.index());
         }
     }
 
@@ -523,7 +523,13 @@ mod tests {
             "λ東é!",
         ));
         app.diff_mode = DiffMode::Unified;
-        app.code.selection = Some(crate::ui::text_view::span_selection("λ東é!", 1, 3, 0, 0));
+        app.code.selection = Some(crate::ui::text_view::span_selection(
+            "λ東é!",
+            1,
+            3,
+            0,
+            crate::ui::CodePane::Single,
+        ));
         for _ in 0..2 {
             app.open_find_here();
             assert_eq!(app.search.find.query_on(FindPlace::Single), "東é");
@@ -538,7 +544,13 @@ mod tests {
         let mut code = crate::ui::CodeState::default();
         code.split_reveal.advance(0.0, 1.0);
         code.split_reveal.advance(0.1, 0.0);
-        code.selection = Some(crate::ui::text_view::span_selection("left", 0, 4, 0, 0));
+        code.selection = Some(crate::ui::text_view::span_selection(
+            "left",
+            0,
+            4,
+            0,
+            crate::ui::CodePane::Single,
+        ));
         let center = diff("@@ -1 +1 @@\n-left\n+right\n");
         let mut search = super::DocumentFind::default();
         search.open(DiffMode::Unified, Some(&center), &mut code);

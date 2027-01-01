@@ -21,15 +21,15 @@ const MORE_COMMITS_PAGE: usize = 250;
 fn branch_diff_endpoints(
     root: &Path,
     base_oid: &str,
-    review_oid: &str,
+    head_oid: &str,
     base: &str,
     review: &str,
 ) -> (Option<String>, Option<String>) {
-    if base == review || review_oid.is_empty() {
+    if base == review || head_oid.is_empty() {
         return (None, None);
     }
-    let merge_base = crate::git::merge_base_commit(root, base_oid, review_oid);
-    (Some(review_oid.to_owned()), merge_base)
+    let merge_base = crate::git::merge_base_commit(root, base_oid, head_oid);
+    (Some(head_oid.to_owned()), merge_base)
 }
 
 fn resolve_revision(root: &Path, rev: &str) -> Result<String, String> {
@@ -60,8 +60,8 @@ pub(super) enum CenterState {
 pub(in crate::ui) struct CompareJobRequest {
     pub(super) root: std::path::PathBuf,
     pub(super) compare_kind: crate::git::CompareKind,
-    pub(super) diff_base: String,
-    pub(super) diff_review: String,
+    pub(super) requested_base: String,
+    pub(super) requested_head: String,
     pub(super) review_branch: String,
     pub(super) base_branch: String,
     pub(super) selection: CommitSelection,
@@ -73,8 +73,8 @@ pub(in crate::ui) struct CompareJobRequest {
 
 pub(in crate::ui) struct DiffJobRequest {
     pub(super) root: std::path::PathBuf,
-    pub(super) base: String,
-    pub(super) review: String,
+    pub(super) before_oid: String,
+    pub(super) after_oid: String,
     pub(super) changes: std::sync::Arc<[crate::git::ChangedFile]>,
     pub(super) path: String,
     pub(super) context: u32,
@@ -95,8 +95,8 @@ pub(in crate::ui) struct FileJobRequest {
 
 pub(in crate::ui) struct RestoreCompareRequest {
     pub(in crate::ui) compare_kind: crate::git::CompareKind,
-    pub(in crate::ui) diff_base: String,
-    pub(in crate::ui) diff_review: String,
+    pub(in crate::ui) requested_base: String,
+    pub(in crate::ui) requested_head: String,
     pub(in crate::ui) review_branch: String,
     pub(in crate::ui) base_branch: String,
     pub(in crate::ui) selection: CommitSelection,
@@ -126,8 +126,8 @@ pub(in crate::ui) struct RestoreJobRequest {
     pub(in crate::ui) saved_endpoints: Option<crate::shell::DiffEndpoints>,
     pub(in crate::ui) root: std::path::PathBuf,
     pub(in crate::ui) compare: Option<RestoreCompareRequest>,
-    pub(in crate::ui) current_base: String,
-    pub(in crate::ui) current_review: String,
+    pub(in crate::ui) current_before_oid: String,
+    pub(in crate::ui) current_after_oid: String,
     pub(in crate::ui) current_changes: std::sync::Arc<[crate::git::ChangedFile]>,
     pub(in crate::ui) target: RestoreTarget,
     pub(in crate::ui) layout: crate::ui::RestoreLayout,
@@ -184,24 +184,19 @@ where
         return Ok(None);
     }
     report("Resolving commit ids…", 0.15);
-    let review_oid = resolve_revision(root, &request.diff_review)?;
-    let base_oid = if request.diff_base == request.diff_review {
-        review_oid.clone()
+    let head_oid = resolve_revision(root, &request.requested_head)?;
+    let base_oid = if request.requested_base == request.requested_head {
+        head_oid.clone()
     } else {
-        resolve_revision(root, &request.diff_base)?
+        resolve_revision(root, &request.requested_base)?
     };
     let commit_stream = match request.reload_commits {
         ReloadCommits::Yes => {
             let notify = repaint_ctx;
             Some(
-                crate::git::CommitStream::open(
-                    root,
-                    &review_oid,
-                    INITIAL_COMMITS_LIMIT,
-                    move || {
-                        super::jobs::wake_ui(&notify);
-                    },
-                )
+                crate::git::CommitStream::open(root, &head_oid, INITIAL_COMMITS_LIMIT, move || {
+                    super::jobs::wake_ui(&notify);
+                })
                 .map_err(|err| err.to_string()),
             )
         }
@@ -219,13 +214,11 @@ where
         crate::git::CompareKind::Branches => crate::git::compare_branches(
             root,
             &base_oid,
-            &review_oid,
-            &request.diff_base,
-            &request.diff_review,
+            &head_oid,
+            &request.requested_base,
+            &request.requested_head,
         ),
-        crate::git::CompareKind::Commits => {
-            crate::git::compare_commits(root, &base_oid, &review_oid)
-        }
+        crate::git::CompareKind::Commits => crate::git::compare_commits(root, &base_oid, &head_oid),
     }
     .map_err(|err| err.to_string())?;
     if is_cancelled(cancel) {
@@ -235,7 +228,7 @@ where
         branch_diff_endpoints(
             root,
             &base_oid,
-            &review_oid,
+            &head_oid,
             &request.base_branch,
             &request.review_branch,
         )
@@ -243,13 +236,13 @@ where
     if is_cancelled(cancel) {
         return Ok(None);
     }
-    let (swift_package, swift_build_description) = swift_open_flags(root, &review_oid, cancel);
+    let (swift_package, swift_build_description) = swift_open_flags(root, &head_oid, cancel);
     if is_cancelled(cancel) {
         return Ok(None);
     }
     Ok(Some(crate::ui::PreparedCompareData {
-        diff_base: request.diff_base,
-        diff_review: request.diff_review,
+        requested_base: request.requested_base,
+        requested_head: request.requested_head,
         compare_kind: request.compare_kind,
         review_branch: request.review_branch,
         base_branch: request.base_branch,
@@ -257,7 +250,7 @@ where
         changes: compared.files.into(),
         three_dot: compared.three_dot,
         compare_note: compared.note,
-        review_oid,
+        head_oid,
         base_oid,
         branch_endpoints,
         commit_stream,
@@ -302,8 +295,8 @@ impl DiffJobRequest {
             return false;
         };
         match side {
-            Some(0) => *oid == self.base && target.source_path == self.paths().before,
-            Some(1) => *oid == self.review && target.source_path == self.path,
+            Some(0) => *oid == self.before_oid && target.source_path == self.paths().before,
+            Some(1) => *oid == self.after_oid && target.source_path == self.path,
             _ => false,
         }
     }
@@ -324,8 +317,8 @@ where
     let local = if req.context == crate::git::FULL_FILE_CONTEXT {
         crate::git::document::load(
             &req.root,
-            &req.base,
-            &req.review,
+            &req.before_oid,
+            &req.after_oid,
             req.paths(),
             req.changes.iter().find(|file| file.path == req.path),
             crate::git::review::Retention::Persistent,
@@ -344,8 +337,8 @@ where
     } else {
         let loaded = crate::git::file_diff_with_context(
             &req.root,
-            &req.base,
-            &req.review,
+            &req.before_oid,
+            &req.after_oid,
             req.paths(),
             crate::git::DiffRange::TwoDot,
             req.context,
@@ -477,8 +470,8 @@ where
 {
     let compare_req = RestoreCompareRequest {
         compare_kind: req.compare_kind,
-        diff_base: req.diff_base,
-        diff_review: req.diff_review,
+        requested_base: req.requested_base,
+        requested_head: req.requested_head,
         review_branch: req.review_branch,
         base_branch: req.base_branch,
         selection: req.selection,
@@ -505,8 +498,8 @@ where
         if let Some(path) = keep.or(first) {
             let diff_req = DiffJobRequest {
                 root: req.root.clone(),
-                base: compare.before_oid().to_owned(),
-                review: compare.review_oid.clone(),
+                before_oid: compare.before_oid().to_owned(),
+                after_oid: compare.head_oid.clone(),
                 changes: std::sync::Arc::clone(&compare.changes),
                 path,
                 context: crate::git::FULL_FILE_CONTEXT,
@@ -604,12 +597,12 @@ where
     } else {
         None
     };
-    let (diff_base, diff_review) = match &compare {
-        Some(data) => (data.before_oid().to_owned(), data.review_oid.clone()),
-        None => (req.current_base, req.current_review),
+    let (before_oid, after_oid) = match &compare {
+        Some(data) => (data.before_oid().to_owned(), data.head_oid.clone()),
+        None => (req.current_before_oid, req.current_after_oid),
     };
     if let Some(saved) = req.saved_endpoints
-        && (saved.before != diff_base || saved.review != diff_review)
+        && (saved.before_oid != before_oid || saved.after_oid != after_oid)
     {
         return ViewLoadOutcome::Error(
             "The saved comparison changed. Reopen the diff to view the new revisions.".to_owned(),
@@ -627,8 +620,8 @@ where
         } => {
             let diff_req = DiffJobRequest {
                 root: req.root.clone(),
-                base: diff_base,
-                review: diff_review,
+                before_oid,
+                after_oid,
                 changes: compare.as_ref().map_or(req.current_changes, |data| {
                     std::sync::Arc::clone(&data.changes)
                 }),
@@ -834,15 +827,15 @@ where
     let root = repo.root.clone();
     let base = repo.default_branch.clone();
     let review = repo.review_branch.clone();
-    let review_oid = crate::git::commit_id(&root, &review).unwrap_or_default();
+    let head_oid = crate::git::commit_id(&root, &review).unwrap_or_default();
     let base_oid = if base == review {
-        review_oid.clone()
+        head_oid.clone()
     } else {
         crate::git::commit_id(&root, &base).unwrap_or_default()
     };
     report("Comparing branches…", 0.45);
     let (changes, three_dot, compare_note, compare_error) =
-        match crate::git::compare_branches(&root, &base_oid, &review_oid, &base, &review) {
+        match crate::git::compare_branches(&root, &base_oid, &head_oid, &base, &review) {
             Ok(compared) => (compared.files, compared.three_dot, compared.note, None),
             Err(err) => (Vec::new(), false, String::new(), Some(err.to_string())),
         };
@@ -852,7 +845,7 @@ where
     report("Loading commit history…", 0.70);
     let history = match crate::git::CommitStream::open_blocking(
         &root,
-        &review_oid,
+        &head_oid,
         INITIAL_COMMITS_LIMIT,
         cancel,
         move || {
@@ -866,10 +859,10 @@ where
     if is_cancelled() {
         return LoadRepoOutcome::Cancelled;
     }
-    let (branch_review_oid, branch_merge_base_oid) =
-        branch_diff_endpoints(&root, &base_oid, &review_oid, &base, &review);
+    let (branch_head_oid, branch_merge_base_oid) =
+        branch_diff_endpoints(&root, &base_oid, &head_oid, &base, &review);
     let trust = crate::analysis::load_trust(&root);
-    let (swift_package, swift_build_description) = swift_open_flags(&root, &review_oid, cancel);
+    let (swift_package, swift_build_description) = swift_open_flags(&root, &head_oid, cancel);
     if is_cancelled() {
         return LoadRepoOutcome::Cancelled;
     }
@@ -882,7 +875,7 @@ where
         } else {
             &base_oid
         };
-        load_initial_diff(&root, before, &review_oid, first, cancel)
+        load_initial_diff(&root, before, &head_oid, first, cancel)
     });
     if is_cancelled() {
         return LoadRepoOutcome::Cancelled;
@@ -896,9 +889,9 @@ where
         compare_note,
         compare_error,
         history,
-        review_oid,
+        head_oid,
         base_oid,
-        branch_review_oid,
+        branch_head_oid,
         branch_merge_base_oid,
         trust,
         swift_package,
@@ -930,9 +923,9 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         compare_note,
         compare_error,
         history,
-        review_oid,
+        head_oid,
         base_oid,
-        branch_review_oid,
+        branch_head_oid,
         branch_merge_base_oid,
         trust,
         swift_package,
@@ -975,11 +968,11 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         default_branch: repo.default_branch,
         review_branch: review.clone(),
         base_branch: base.clone(),
-        diff_review: review,
-        diff_base: base,
-        review_oid,
+        requested_head: review,
+        requested_base: base,
+        head_oid,
         base_oid,
-        branch_review_oid,
+        branch_head_oid,
         branch_merge_base_oid,
         three_dot,
         compare_note,
@@ -1215,8 +1208,8 @@ impl crate::ui::ReviewApp {
         let job = ViewJob::Compare(Box::new(CompareJobRequest {
             root,
             compare_kind: crate::git::CompareKind::Branches,
-            diff_base: default_branch.clone(),
-            diff_review: branch.clone(),
+            requested_base: default_branch.clone(),
+            requested_head: branch.clone(),
             review_branch: branch,
             base_branch: default_branch,
             selection: CommitSelection::None,
@@ -1291,8 +1284,8 @@ impl crate::ui::ReviewApp {
             review_branch,
             base_branch,
             compare_kind,
-            diff_base,
-            diff_review,
+            requested_base,
+            requested_head,
             previous,
             center_state,
         )) = self.session.as_ref().map(|session| {
@@ -1305,14 +1298,14 @@ impl crate::ui::ReviewApp {
                 Center::File { .. } => CenterState::File,
                 Center::None => CenterState::Empty,
             };
-            let (compare_kind, diff_base, diff_review) = match next.diff_pair(
+            let (compare_kind, requested_base, requested_head) = match next.diff_pair(
                 &session.history.commits,
                 Some(&session.history.index_by_oid),
             ) {
-                Some((base_oid, review_oid)) => (
+                Some((base_oid, head_oid)) => (
                     crate::git::CompareKind::Commits,
                     base_oid.to_owned(),
-                    review_oid.to_owned(),
+                    head_oid.to_owned(),
                 ),
                 None => (
                     crate::git::CompareKind::Branches,
@@ -1325,8 +1318,8 @@ impl crate::ui::ReviewApp {
                 session.review_branch.clone(),
                 session.base_branch.clone(),
                 compare_kind,
-                diff_base,
-                diff_review,
+                requested_base,
+                requested_head,
                 previous,
                 center_state,
             )
@@ -1340,20 +1333,18 @@ impl crate::ui::ReviewApp {
                 format!("Comparing commit {}", crate::git::short_oid(oid))
             }
             CommitSelection::Pair {
-                base_oid,
-                review_oid,
-                ..
+                base_oid, head_oid, ..
             } => format!(
                 "Comparing {}..{}",
                 crate::git::short_oid(base_oid),
-                crate::git::short_oid(review_oid)
+                crate::git::short_oid(head_oid)
             ),
         };
         let job = ViewJob::Compare(Box::new(CompareJobRequest {
             root,
             compare_kind,
-            diff_base,
-            diff_review,
+            requested_base,
+            requested_head,
             review_branch,
             base_branch,
             selection: next.clone(),
@@ -1440,8 +1431,8 @@ impl crate::ui::ReviewApp {
         let title = format!("Loading {}", path_title(path));
         let job = ViewJob::Diff(DiffJobRequest {
             root: session.root.clone(),
-            base: session.before_oid().unwrap_or_default().to_owned(),
-            review: session.review_oid.clone(),
+            before_oid: session.before_oid().unwrap_or_default().to_owned(),
+            after_oid: session.head_oid.clone(),
             changes: std::sync::Arc::clone(&session.changes),
             path: path.to_owned(),
             context,
@@ -1604,7 +1595,7 @@ impl crate::ui::ReviewApp {
         self.refresh_sources(previous.as_ref());
     }
 
-    fn refresh_sources(&mut self, previous: Option<&super::revision::Sources>) {
+    fn refresh_sources(&mut self, previous: Option<&super::revision::IndexRevisions>) {
         if previous != self.session.as_ref().map(Session::sources).as_ref()
             || self.session.as_ref().is_some_and(|s| {
                 if s.index_ready {
@@ -1655,8 +1646,8 @@ impl crate::ui::ReviewApp {
                 .and_then(|session| match &session.history.selection {
                     crate::ui::commits::CommitSelection::None => None,
                     crate::ui::commits::CommitSelection::One { oid } => Some(oid.clone()),
-                    crate::ui::commits::CommitSelection::Pair { review_oid, .. } => {
-                        Some(review_oid.clone())
+                    crate::ui::commits::CommitSelection::Pair { head_oid, .. } => {
+                        Some(head_oid.clone())
                     }
                 });
         self.nav.settle_commit_preview(loaded_commit.as_deref());
@@ -1670,12 +1661,12 @@ impl crate::ui::ReviewApp {
         session: &mut crate::ui::Session,
         data: crate::ui::PreparedCompareData,
     ) -> Option<String> {
-        session.diff_base = data.diff_base;
-        session.diff_review = data.diff_review;
+        session.requested_base = data.requested_base;
+        session.requested_head = data.requested_head;
         session.changes = data.changes;
         session.three_dot = data.three_dot;
         session.compare_note = data.compare_note;
-        session.review_oid = data.review_oid;
+        session.head_oid = data.head_oid;
         session.base_oid = data.base_oid;
         session.swift_package = data.swift_package;
         session.swift_build_description = data.swift_build_description;
@@ -1683,12 +1674,12 @@ impl crate::ui::ReviewApp {
             session.review_branch = data.review_branch;
             session.base_branch = data.base_branch;
             if let Some((br, mb)) = data.branch_endpoints {
-                session.branch_review_oid = br;
+                session.branch_head_oid = br;
                 session.branch_merge_base_oid = mb;
             }
-            if session.diff_base == session.base_branch {
+            if session.requested_base == session.base_branch {
                 session.branch_stats.insert(
-                    session.diff_review.clone(),
+                    session.requested_head.clone(),
                     crate::git::sum_file_stats(&session.changes),
                 );
             }
@@ -2142,7 +2133,7 @@ mod tests {
         let c3 = session.history.commits[0].oid.clone();
         let c2 = session.history.commits[1].oid.clone();
         let c1 = session.history.commits[2].oid.clone();
-        assert_eq!(session.branch_review_oid.as_deref(), Some(c3.as_str()));
+        assert_eq!(session.branch_head_oid.as_deref(), Some(c3.as_str()));
         assert_eq!(session.branch_merge_base_oid.as_deref(), Some(c2.as_str()));
 
         // Switch current branch to main: runs asynchronously and reloads commits via stream.
@@ -2157,7 +2148,7 @@ mod tests {
         assert_eq!(session.base_branch, "main");
         assert_eq!(session.history.commits.len(), 2);
         assert!(session.changes.is_empty());
-        assert_eq!(session.branch_review_oid, None);
+        assert_eq!(session.branch_head_oid, None);
         assert_eq!(session.branch_merge_base_oid, None);
 
         // Switch back to feature: defaults to feature HEAD vs default branch (main -> feat.rs).
@@ -2167,7 +2158,7 @@ mod tests {
         assert_eq!(session.review_branch, "feature");
         assert_eq!(session.base_branch, "main");
         assert_eq!(session.history.selection, CommitSelection::None);
-        assert_eq!(session.branch_review_oid.as_deref(), Some(c3.as_str()));
+        assert_eq!(session.branch_head_oid.as_deref(), Some(c3.as_str()));
         assert_eq!(session.branch_merge_base_oid.as_deref(), Some(c2.as_str()));
         assert_eq!(session.changes.len(), 1);
         assert_eq!(session.changes[0].path, "feat.rs");
@@ -2212,7 +2203,7 @@ mod tests {
             CommitSelection::Pair {
                 anchor_oid: c3.clone(),
                 base_oid: c1,
-                review_oid: c3,
+                head_oid: c3,
             }
         );
         assert!(!session.three_dot);
@@ -2363,8 +2354,8 @@ mod tests {
     fn restored_reference_rejects_a_different_rename_at_the_same_base() {
         let request = |old_path: &str| super::DiffJobRequest {
             root: std::path::PathBuf::new(),
-            base: "base".to_owned(),
-            review: "review".to_owned(),
+            before_oid: "base".to_owned(),
+            after_oid: "review".to_owned(),
             changes: Arc::from([crate::git::ChangedFile {
                 hunk_count: 0,
                 path: "moved.rs".to_owned(),
@@ -2544,7 +2535,7 @@ mod tests {
     fn markdown_layout_is_restored_before_landing_from_code() {
         use crate::ui::{
             DiffMode,
-            nav::{FileView, NavKey},
+            nav::{NavKey, ZenDiffView},
         };
         let (_dir, ctx, mut app) = markdown_and_code_review();
         app.apply_nav_key(NavKey::Tab, 1.);
@@ -2569,7 +2560,7 @@ mod tests {
         let session = app.session.as_ref().unwrap();
         assert!(matches!(&session.center, Center::Diff { path, .. } if path == "a.md"));
         assert_eq!(app.diff_mode, DiffMode::Split);
-        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(app.nav.file_view(), ZenDiffView::SplitAfter);
         assert_eq!(session.scroll_row, Some((1, 1)));
     }
 

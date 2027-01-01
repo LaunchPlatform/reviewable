@@ -338,7 +338,7 @@ fn reconstructed_sides(parsed: &crate::diff::ParsedDiff) -> (String, String) {
                 new.push_str(&line.text);
                 new.push('\n');
             }
-            crate::diff::LineKind::Hunk => {}
+            crate::diff::LineKind::HunkHeader => {}
         }
     }
     (old, new)

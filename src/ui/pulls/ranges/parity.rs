@@ -11,8 +11,8 @@ fn parse(patch: &str) -> Ranges {
 fn matching_hunk_bounds_can_map_context_differently() {
     let a = parse("@@ -1,3 +1,2 @@\n top\n-same\n same");
     let b = parse("@@ -1,3 +1,2 @@\n top\n same\n-same");
-    assert_eq!(a.original, b.original);
-    assert_eq!(a.current, b.current);
+    assert_eq!(a.before_hunks, b.before_hunks);
+    assert_eq!(a.after_hunks, b.after_hunks);
     assert_ne!(a.context, b.context);
 }
 
@@ -79,7 +79,8 @@ fn compare(fixture: &Path) {
         .unwrap();
         let local = parse(&diff.text);
         let github = parse(patch);
-        let same_bounds = local.original == github.original && local.current == github.current;
+        let same_bounds =
+            local.before_hunks == github.before_hunks && local.after_hunks == github.after_hunks;
         let same_context = local.context == github.context;
         if same_bounds && same_context {
             matched += 1;

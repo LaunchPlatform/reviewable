@@ -1,7 +1,7 @@
 //! Adapt a reviewed comparison to the same keyboard state machine used by local diffs.
 use super::{Center, Event, NavKey, State};
 use crate::ui::{
-    app::nav::{center_metrics, composer_target, diff_side_for_view},
+    app::nav::{center_metrics, composer_target, source_side_for_view},
     nav::{FileItem, HunkItem, NavContext, NavEffect, NavLevel, NavMapModel, NavState},
     text_view::PatchState,
 };
@@ -126,7 +126,7 @@ impl State {
             Center::Diff { parsed, .. } if line_count > 0 => crate::diff::diff_side_line_window(
                 parsed,
                 if cursor == 0 { active_line } else { cursor }.clamp(1, line_count),
-                diff_side_for_view(view),
+                source_side_for_view(view),
             ),
             _ => None,
         };
@@ -166,8 +166,8 @@ impl State {
             },
             line_window,
             page_lines: viewer.page_lines(),
-            split_left_oid: &changes.revisions.base,
-            split_right_oid: &changes.revisions.head,
+            split_left_oid: &changes.revisions.before_oid,
+            split_right_oid: &changes.revisions.after_oid,
         };
         Some(run(&mut viewer.nav, &ctx))
     }
@@ -215,7 +215,7 @@ impl State {
                     to: start + local,
                 })
             }
-            NavEffect::SetFileView { view, .. } => {
+            NavEffect::SetZenDiffView { view, .. } => {
                 viewer.preview().source(center);
                 viewer.split = view.is_split();
                 viewer.reveal = true;
@@ -233,7 +233,7 @@ impl State {
                     crate::diff::diff_side_snap_line(
                         parsed,
                         line,
-                        diff_side_for_view(viewer.nav.file_view()),
+                        source_side_for_view(viewer.nav.file_view()),
                         dir,
                     )
                 } else {

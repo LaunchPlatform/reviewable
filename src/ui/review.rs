@@ -228,9 +228,8 @@ pub(super) fn inline_attachments(
         .filter(|(_, c)| c.path == path && c.reply_to.is_none())
     {
         blocks.push(LineAttachment {
-            side: u8::from(!comment.lines.is_base()),
             end_line: comment.end_line,
-            lines: comment.lines,
+            source_side: comment.source_side,
             order: u32::try_from(index).unwrap_or(u32::MAX),
             key: u64::try_from(index).unwrap_or(0),
             collapsed: threads.collapsed.contains(&index),
@@ -248,9 +247,8 @@ pub(super) fn inline_attachments(
                 .is_none_or(|c| c.path != path)
     }) {
         blocks.push(LineAttachment {
-            side: u8::from(!d.lines.is_base()),
             end_line: d.end_line,
-            lines: d.lines,
+            source_side: d.source_side,
             order: d
                 .reply_to
                 .and_then(|i| u32::try_from(i).ok())
@@ -328,10 +326,10 @@ fn mode_header(ui: &mut Ui, draft: &mut ReviewDraft) -> bool {
         if draft.delivery == Delivery::Unavailable {
             ui.weak(lines);
         } else {
-            let side = if draft.lines.is_base() {
-                "Original"
+            let side = if draft.source_side.is_before() {
+                "Before"
             } else {
-                "Current"
+                "After"
             };
             ui.weak(format!("{side} {lines}"));
         }
@@ -691,7 +689,7 @@ fn text_field(ui: &mut Ui, draft: &mut ReviewDraft, id: egui::Id, hint: &str) {
 #[cfg(test)]
 mod tests {
     use super::{ReviewDraft, ReviewUi, inline_attachments, paint_inline_block};
-    use crate::shell::LineOrigin;
+    use crate::diff::SourceSide;
     use egui::{Event, Key, Modifiers, Pos2};
 
     fn enter(modifiers: Modifiers) -> Vec<Event> {
@@ -912,7 +910,7 @@ mod tests {
             mapped: None,
             avatar: &|_| None,
             comments: &[],
-            draft: &mut Some(ReviewDraft::from_lines("f", 73, 82, 1, LineOrigin::Review)),
+            draft: &mut Some(ReviewDraft::from_lines("f", 73, 82, SourceSide::After)),
             edit_id: &mut None,
             draft_scroll: &mut false,
             draft_focus: &mut false,
@@ -1092,7 +1090,7 @@ mod tests {
     fn assert_github_thread_header(ctx: &egui::Context, state: &mut ReviewUi<'_>) {
         let idle = frame(ctx, state, vec![]);
         for label in [
-            "Lines 120–129",
+            "After lines 120–129",
             &icon("check-circle"),
             &icon("arrow-bend-up-left"),
         ] {
@@ -1146,14 +1144,14 @@ mod tests {
         assert!(
             resolve.right() < collapse.left() && resolve.y_range().contains(collapse.center().y)
         );
-        let lines = position("Lines 120–129");
+        let lines = position("After lines 120–129");
         assert!(reply.top() > position("test").bottom());
         assert!(reply.right() < lines.left() && reply.y_range().contains(lines.center().y));
         assert!(reply.bottom() < position("follow up").top());
         for label in [
             &icon("github-logo"),
             "Review by",
-            "Lines 120–129",
+            "After lines 120–129",
             "@fangpenlin",
             "test",
             "Pending",
@@ -1241,7 +1239,7 @@ mod tests {
         click(&ctx, &mut state, "Delete comment");
         assert_eq!(state.threads.delete.take(), Some(1));
         hover(&ctx, &mut state, "@fangpenlin");
-        click(&ctx, &mut state, "Lines 120–129");
+        click(&ctx, &mut state, "After lines 120–129");
         assert_eq!(state.threads.jump, Some(0));
         hover(&ctx, &mut state, "@fangpenlin");
         click(&ctx, &mut state, &icon("check-circle"));
@@ -1281,7 +1279,7 @@ mod tests {
     #[test]
     fn range_hint_requires_a_click_and_does_not_submit() {
         let ctx = egui::Context::default();
-        let mut draft = ReviewDraft::from_lines("f", 1943, 1955, 1, LineOrigin::Review);
+        let mut draft = ReviewDraft::from_lines("f", 1943, 1955, SourceSide::After);
         draft.body = "abc".into();
         draft.delivery = crate::shell::Delivery::Failed("could not be resolved".into());
         let mut threads = super::Threads {
@@ -1313,7 +1311,7 @@ mod tests {
     fn sending_review_keeps_annotation_header_and_body() {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
-        let mut draft = ReviewDraft::from_lines("f", 8, 5, 0, LineOrigin::Base);
+        let mut draft = ReviewDraft::from_lines("f", 8, 5, SourceSide::Before);
         draft.delivery = crate::shell::Delivery::Ready;
         draft.body = "Check the return value".into();
         let mut state = ReviewUi {
@@ -1354,7 +1352,7 @@ mod tests {
         for expected in [
             &icon("github-logo"),
             "Review by",
-            "Original lines 5–8",
+            "Before lines 5–8",
             "You",
             "Check the return value",
         ] {
@@ -1376,7 +1374,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         crate::ui::context::select_fixture_model(&ctx);
-        let mut draft = ReviewDraft::from_lines("f", 8, 5, 0, LineOrigin::Base);
+        let mut draft = ReviewDraft::from_lines("f", 8, 5, SourceSide::Before);
         draft.delivery = Delivery::Ready;
         draft.body = "A question".into();
         let mut state = ReviewUi {
@@ -1473,7 +1471,7 @@ mod tests {
             mapped: None,
             avatar: &|_| None,
             comments: &[],
-            draft: &mut Some(ReviewDraft::from_lines("f", 8, 5, 0, LineOrigin::Base)),
+            draft: &mut Some(ReviewDraft::from_lines("f", 8, 5, SourceSide::Before)),
             edit_id: &mut None,
             draft_scroll: &mut false,
             draft_focus: &mut true,
@@ -1531,7 +1529,7 @@ mod tests {
 #[test]
 fn undo_history_follows_the_draft_across_modes_but_not_reopening() {
     let ctx = egui::Context::default();
-    let mut draft = ReviewDraft::from_lines("f", 2, 2, 0, crate::shell::LineOrigin::Review);
+    let mut draft = ReviewDraft::from_lines("f", 2, 2, crate::diff::SourceSide::After);
     let field = |draft: &mut ReviewDraft| {
         let mut id = None;
         ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -1550,7 +1548,7 @@ fn undo_history_follows_the_draft_across_modes_but_not_reopening() {
     let review = field(&mut draft);
     draft.mode = ComposerMode::Ask;
     assert_eq!(review, field(&mut draft));
-    let mut reopened = ReviewDraft::from_lines("f", 2, 2, 0, crate::shell::LineOrigin::Review);
+    let mut reopened = ReviewDraft::from_lines("f", 2, 2, crate::diff::SourceSide::After);
     assert_ne!(review, field(&mut reopened));
 }
 
@@ -1560,7 +1558,7 @@ fn discard_stays_at_the_top_right_when_the_header_wraps() {
     super::kit::install_fonts(&ctx);
     let close = super::kit::phosphor_icon("x").unwrap().0.to_string();
     for width in [190., 640.] {
-        let mut draft = ReviewDraft::from_lines("f", 100, 120, 0, crate::shell::LineOrigin::Review);
+        let mut draft = ReviewDraft::from_lines("f", 100, 120, crate::diff::SourceSide::After);
         let mut corner = egui::Pos2::ZERO;
         let mut paint = |ui: &mut egui::Ui| {
             ui.set_width(width);
@@ -1761,7 +1759,7 @@ fn dated_thread_keeps_reply_and_metadata_below_short_text() {
             .unwrap_or_else(|| panic!("missing {label}"))
     };
     let timestamp = bounds(&format!("{glyph}Jan 2, 2020"));
-    let lines = bounds("Lines 1000–1200");
+    let lines = bounds("After lines 1000–1200");
     assert!(lines.right() < timestamp.left());
     assert!(lines.y_range().contains(timestamp.center().y));
     let caret = bounds(&collapse);
@@ -1806,7 +1804,7 @@ fn wrapped_markdown_keeps_metadata_below_the_last_row_without_hover_reflow() {
                         Some(jiff::Timestamp::now()),
                         |_| {},
                         |ui| {
-                            thread::Anchor::Review.link(ui, 100, 110);
+                            thread::Anchor::After.link(ui, 100, 110);
                         },
                     );
                     height = ui.min_rect().height();
@@ -1836,7 +1834,7 @@ fn wrapped_markdown_keeps_metadata_below_the_last_row_without_hover_reflow() {
             .unwrap()
             .rect()
             .translate(body.pos.to_vec2());
-        let lines = label("Lines 100–110").visual_bounding_rect();
+        let lines = label("After lines 100–110").visual_bounding_rect();
         assert!(lines.top() >= last.bottom(), "{last:?} {lines:?}");
     }
 }

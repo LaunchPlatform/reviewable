@@ -480,7 +480,7 @@ mod tests {
         assert_eq!(restored.book.sessions.chats.len(), 1);
         let m = &restored.book.sessions.chats[0].messages[0];
         assert_eq!(m.question, "Keep my question");
-        assert_eq!(m.label, "Fast");
+        assert_eq!(m.model_display_name, "Fast");
         let mut models = restored.book.models.clone();
         models.connect(reviewable_ai::CliProvider::Codex, "different");
         assert!(models.find(m.model).is_none());
@@ -553,13 +553,13 @@ mod tests {
         let message = book.message(id).unwrap();
         message.status = Status::Complete;
         message.answer = "<think>details</think>\nAnswer".into();
-        message.label = "Local · Work · Original file".into();
+        message.model_display_name = "Local · Work · Reviewed side".into();
         write(&path, &book).unwrap();
         let mut restored = load(&path).unwrap();
         let message = restored.message(id).unwrap();
         assert_eq!(message.thinking, "");
         assert_eq!(message.answer, "<think>details</think>\nAnswer");
-        assert_eq!(message.label, "Local · Work · Original file");
+        assert_eq!(message.model_display_name, "Local · Work · Reviewed side");
     }
 
     #[test]

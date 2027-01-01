@@ -20,20 +20,20 @@ pub(super) const DRAFT_KEY: u64 = u64::MAX;
 /// One source row the viewer can attach to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CodeRow {
-    /// Unified review line, file line, or the left pane of a split diff.
-    pub(super) side0: Option<u32>,
+    /// Unified After line, file line, or the left pane of a split diff.
+    pub(super) single_or_left_line: Option<u32>,
     /// Right pane of a split diff. Empty in a one-column view.
-    pub(super) side1: Option<u32>,
-    /// Base line number of a unified context row. Deletion anchors use
+    pub(super) right_line: Option<u32>,
+    /// Before line number of a unified context row. Deletion anchors use
     /// [`MappedRows::omitted`] instead.
-    pub(super) base_line: Option<u32>,
+    pub(super) unified_before_anchor: Option<u32>,
 }
 
-/// Rows actually drawn, plus base lines the unified column dropped.
+/// Rows actually drawn, plus Before lines omitted in Unified.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct MappedRows {
     pub(super) rows: Vec<CodeRow>,
-    /// Old line number, and the surviving row that carries that deletion.
+    /// Before line number and the surviving row that carries that deletion.
     pub(super) omitted: Vec<(u32, usize)>,
     /// 1 for unified and file view. 2 for a split diff.
     pub(super) columns: u8,
@@ -42,10 +42,8 @@ pub(super) struct MappedRows {
 /// A review note to place. The block sits under `end_line`, or before all rows for file focus (0).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct LineAttachment {
-    pub(super) side: u8,
     pub(super) end_line: u32,
-
-    pub(super) lines: crate::shell::LineOrigin,
+    pub(super) source_side: crate::diff::SourceSide,
     pub(super) order: u32,
     pub(super) key: u64,
     pub(super) collapsed: bool,
@@ -162,9 +160,9 @@ pub(super) fn map_unified_model(model: &UnifiedModel) -> MappedRows {
         .rows
         .iter()
         .map(|row| CodeRow {
-            side0: row.new_no,
-            side1: None,
-            base_line: row.old_no,
+            single_or_left_line: row.new_no,
+            right_line: None,
+            unified_before_anchor: row.old_no,
         })
         .collect();
     MappedRows {
@@ -183,9 +181,9 @@ pub(super) fn map_split(rows: &[SplitRow]) -> MappedRows {
     let rows = rows
         .iter()
         .map(|row| CodeRow {
-            side0: row.left_no,
-            side1: row.right_no,
-            base_line: None,
+            single_or_left_line: row.left_no,
+            right_line: row.right_no,
+            unified_before_anchor: None,
         })
         .collect();
     MappedRows {
@@ -198,9 +196,9 @@ pub(super) fn map_split(rows: &[SplitRow]) -> MappedRows {
 pub(super) fn map_file(line_count: usize) -> MappedRows {
     let rows = (0..line_count)
         .map(|index| CodeRow {
-            side0: u32::try_from(index).ok().map(|line| line.saturating_add(1)),
-            side1: None,
-            base_line: None,
+            single_or_left_line: u32::try_from(index).ok().map(|line| line.saturating_add(1)),
+            right_line: None,
+            unified_before_anchor: None,
         })
         .collect();
     MappedRows {
@@ -335,21 +333,24 @@ fn push_block(
 fn find_row(mapped: &MappedRows, note: &LineAttachment) -> Option<usize> {
     let line = note.end_line;
     if mapped.columns >= 2 {
-        return mapped
-            .rows
-            .iter()
-            .rposition(|row| pane_line(row, note.side) == Some(line));
+        return mapped.rows.iter().rposition(|row| {
+            pane_line(row, crate::ui::CodePane::split_index(note.source_side)) == Some(line)
+        });
     }
-    if note.lines.is_base() {
+    if note.source_side.is_before() {
         if let Some((_, row)) = mapped.omitted.iter().find(|(old, _)| *old == line) {
             return Some(*row);
         }
         return mapped
             .rows
             .iter()
-            .rposition(|row| row.base_line == Some(line));
+            .rposition(|row| row.unified_before_anchor == Some(line));
     }
-    if let Some(row) = mapped.rows.iter().rposition(|row| row.side0 == Some(line)) {
+    if let Some(row) = mapped
+        .rows
+        .iter()
+        .rposition(|row| row.single_or_left_line == Some(line))
+    {
         return Some(row);
     }
     mapped
@@ -360,14 +361,18 @@ fn find_row(mapped: &MappedRows, note: &LineAttachment) -> Option<usize> {
 }
 
 fn pane_line(row: &CodeRow, side: u8) -> Option<u32> {
-    if side == 1 { row.side1 } else { row.side0 }
+    if side == 1 {
+        row.right_line
+    } else {
+        row.single_or_left_line
+    }
 }
 
 fn span_for(mapped: &MappedRows, note: &LineAttachment) -> BlockSpan {
     if note.end_line == 0 || mapped.columns < 2 {
         BlockSpan::Full
     } else {
-        BlockSpan::Pane(note.side)
+        BlockSpan::Pane(crate::ui::CodePane::split_index(note.source_side))
     }
 }
 
@@ -387,16 +392,13 @@ mod tests {
 
     fn note(
         key: u64,
-        side: u8,
         end_line: u32,
         order: u32,
-        lines: crate::shell::LineOrigin,
+        source_side: crate::diff::SourceSide,
     ) -> LineAttachment {
         LineAttachment {
-            side,
             end_line,
-
-            lines,
+            source_side,
             order,
             key,
             collapsed: false,
@@ -419,16 +421,16 @@ mod tests {
 
     #[test]
     fn file_discussion_precedes_code_and_line_one_in_both_views() {
-        use crate::shell::LineOrigin::{Base, Review};
+        use crate::diff::SourceSide::{After, Before};
         for columns in [1, 2] {
             let mut mapped = map_file(2);
             mapped.columns = columns;
-            mapped.rows[0].side1 = Some(1);
-            mapped.rows[0].base_line = Some(1);
+            mapped.rows[0].right_line = Some(1);
+            mapped.rows[0].unified_before_anchor = Some(1);
             let notes = [
-                note(1, 1, 1, 1, Review),
-                note(2, 1, 0, 2, Review),
-                note(3, 0, 1, 3, Base),
+                note(1, 1, 1, After),
+                note(2, 0, 2, After),
+                note(3, 1, 3, Before),
             ];
             let layout = layout_document(&mapped, &notes, 18., |_| 900.);
             assert_eq!(block_keys(&layout), [2, 1, 3]);
@@ -445,7 +447,7 @@ mod tests {
     #[test]
     fn resize_allocates_attachment_slots_only_for_annotated_rows() {
         let mapped = map_file(10_000);
-        let notes = [note(7, 0, 9010, 0, crate::shell::LineOrigin::Review)];
+        let notes = [note(7, 9010, 0, crate::diff::SourceSide::After)];
         let layout = super::layout_rows(
             &mapped,
             &notes,
@@ -459,7 +461,7 @@ mod tests {
     #[test]
     fn a_range_note_is_a_block_after_that_range() {
         let mapped = map_file(110);
-        let notes = [note(7, 0, 101, 0, crate::shell::LineOrigin::Review)];
+        let notes = [note(7, 101, 0, crate::diff::SourceSide::After)];
         let layout = layout_document(&mapped, &notes, 18.0, |_| 64.0);
         let at = layout
             .strips
@@ -501,8 +503,8 @@ mod tests {
         let mapped = map_file(60);
         // Stored with the later range first.
         let notes = [
-            note(1, 0, 40, 0, crate::shell::LineOrigin::Review),
-            note(2, 0, 12, 1, crate::shell::LineOrigin::Review),
+            note(1, 40, 0, crate::diff::SourceSide::After),
+            note(2, 12, 1, crate::diff::SourceSide::After),
         ];
         let layout = layout_document(&mapped, &notes, 18.0, |_| 30.0);
         assert_eq!(block_keys(&layout), vec![2, 1]);
@@ -542,17 +544,17 @@ mod tests {
         let new_40 = mapped
             .rows
             .iter()
-            .position(|row| row.side0 == Some(40))
+            .position(|row| row.single_or_left_line == Some(40))
             .expect("before");
         let new_41 = mapped
             .rows
             .iter()
-            .position(|row| row.side0 == Some(41))
+            .position(|row| row.single_or_left_line == Some(41))
             .expect("mid");
         let new_42 = mapped
             .rows
             .iter()
-            .position(|row| row.side0 == Some(42))
+            .position(|row| row.single_or_left_line == Some(42))
             .expect("after");
         let diff_42 = parsed
             .lines
@@ -560,7 +562,12 @@ mod tests {
             .position(|line| line.new_no == Some(42))
             .expect("after in the diff");
         assert_ne!(diff_42, new_42);
-        assert!(mapped.rows.iter().all(|row| row.side0 != Some(21)));
+        assert!(
+            mapped
+                .rows
+                .iter()
+                .all(|row| row.single_or_left_line != Some(21))
+        );
         assert_eq!(
             mapped
                 .omitted
@@ -572,9 +579,9 @@ mod tests {
         assert!(new_41 + 1 < mapped.rows.len());
 
         let notes = [
-            note(3, 0, 42, 2, crate::shell::LineOrigin::Review),
-            note(2, 0, 21, 1, crate::shell::LineOrigin::Base),
-            note(1, 0, 40, 0, crate::shell::LineOrigin::Review),
+            note(3, 42, 2, crate::diff::SourceSide::After),
+            note(2, 21, 1, crate::diff::SourceSide::Before),
+            note(1, 40, 0, crate::diff::SourceSide::After),
         ];
         let layout = layout_document(&mapped, &notes, 18.0, |_| 40.0);
         assert_eq!(block_keys(&layout), vec![1, 2, 3]);
@@ -624,8 +631,8 @@ mod tests {
     #[test]
     fn draft_and_unmapped_notes_have_no_review_marker() {
         let notes = [
-            note(super::DRAFT_KEY, 0, 1, 0, crate::shell::LineOrigin::Review),
-            note(1, 0, 2, 1, crate::shell::LineOrigin::Review),
+            note(super::DRAFT_KEY, 1, 0, crate::diff::SourceSide::After),
+            note(1, 2, 1, crate::diff::SourceSide::After),
         ];
         let layout = layout_document(&map_file(1), &notes, 18., |_| 40.);
         assert_eq!(block_keys(&layout), [super::DRAFT_KEY]);
@@ -637,23 +644,23 @@ mod tests {
         let mapped = super::MappedRows {
             rows: vec![
                 super::CodeRow {
-                    side0: Some(4),
-                    side1: Some(10),
-                    base_line: None,
+                    single_or_left_line: Some(4),
+                    right_line: Some(10),
+                    unified_before_anchor: None,
                 },
                 super::CodeRow {
-                    side0: None,
-                    side1: Some(11),
-                    base_line: None,
+                    single_or_left_line: None,
+                    right_line: Some(11),
+                    unified_before_anchor: None,
                 },
             ],
             omitted: Vec::new(),
             columns: 2,
         };
         let notes = [
-            note(1, 0, 4, 1, crate::shell::LineOrigin::Base),
-            note(2, 1, 11, 2, crate::shell::LineOrigin::Review),
-            note(3, 1, 4, 3, crate::shell::LineOrigin::Review),
+            note(1, 4, 1, crate::diff::SourceSide::Before),
+            note(2, 11, 2, crate::diff::SourceSide::After),
+            note(3, 4, 3, crate::diff::SourceSide::After),
         ];
         let layout = layout_document(&mapped, &notes, 18.0, |_| 24.0);
         assert_eq!(block_keys(&layout), vec![1, 2]);
@@ -673,8 +680,8 @@ mod tests {
     #[test]
     fn two_notes_on_one_line_do_not_leave_a_hole_between_them() {
         let mapped = map_file(20);
-        let first = note(1, 0, 10, 0, crate::shell::LineOrigin::Review);
-        let mut second = note(2, 0, 10, 1, crate::shell::LineOrigin::Review);
+        let first = note(1, 10, 0, crate::diff::SourceSide::After);
+        let mut second = note(2, 10, 1, crate::diff::SourceSide::After);
         second.body_lines = 0;
         let layout = layout_document(&mapped, &[first, second], 18.0, review_block_height);
         let earlier = layout.strip_for_key(1).expect("first note");

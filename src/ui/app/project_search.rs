@@ -250,7 +250,7 @@ impl crate::ui::ReviewApp {
             return;
         };
         let tree = if self.in_review() {
-            let Some(tree) = self.pulls.reviewed_tree() else {
+            let Some(tree) = self.pulls.snapshot_tree() else {
                 self.global_search.clear_results();
                 return;
             };
@@ -319,8 +319,8 @@ impl crate::ui::ReviewApp {
         let scope = self.in_review().then(|| {
             (
                 self.pulls.number(),
-                self.pulls.reviewed_oid().unwrap_or_default().to_owned(),
-                self.pulls.reviewed_tree().is_some(),
+                self.pulls.snapshot_oid().unwrap_or_default().to_owned(),
+                self.pulls.snapshot_tree().is_some(),
             )
         });
         if self.global_search.scope != scope {

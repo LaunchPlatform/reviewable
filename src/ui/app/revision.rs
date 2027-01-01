@@ -5,7 +5,7 @@ use crate::ui::Session;
 use crate::ui::context::panel::ContextPane;
 
 #[derive(PartialEq, Eq, Hash)]
-pub(super) struct Sources {
+pub(super) struct IndexRevisions {
     pub(super) current: Option<String>,
     pub(super) before: Option<String>,
 }
@@ -13,7 +13,7 @@ pub(super) struct Sources {
 impl Session {
     pub(in crate::ui) fn index_oid(&self) -> Option<&str> {
         match self.center {
-            Center::Diff { .. } => Some(&self.review_oid),
+            Center::Diff { .. } => Some(&self.head_oid),
             Center::None => self.suspended_revision.as_deref(),
             Center::File { .. } => None,
         }
@@ -27,8 +27,8 @@ impl Session {
         }
     }
 
-    pub(super) fn sources(&self) -> Sources {
-        Sources {
+    pub(super) fn sources(&self) -> IndexRevisions {
+        IndexRevisions {
             current: self.index_oid().map(String::from),
             before: self
                 .index_oid()
@@ -102,7 +102,7 @@ impl crate::ui::ReviewApp {
             .changes
             .iter()
             .any(|change| change.path == draft.path && change.status == "D");
-        let (oid, path) = if draft.lines.is_base() || deleted {
+        let (oid, path) = if draft.source_side.is_before() || deleted {
             let Some(before) = session.before_oid() else {
                 return;
             };
@@ -111,7 +111,7 @@ impl crate::ui::ReviewApp {
                 session.source_path(ContextPane::Before, &draft.path),
             )
         } else {
-            (session.review_oid.as_str(), draft.path.as_str())
+            (session.head_oid.as_str(), draft.path.as_str())
         };
         if !oid.is_empty() && !crate::git::is_empty_tree(oid) {
             draft.address = crate::symbols::line_note_address(

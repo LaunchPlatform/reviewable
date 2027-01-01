@@ -170,12 +170,10 @@ fn commit_rows(ui: &mut Ui, s: &State, p: &Pull, index: usize) -> Option<Event> 
     let selection = s.commit.as_ref().filter(|_| active).map(|(pick, _)| pick);
     let range = match selection {
         Some(CommitSelection::Pair {
-            base_oid,
-            review_oid,
-            ..
+            base_oid, head_oid, ..
         }) => {
             let locate = |id: &str| p.commits.iter().position(|(oid, _)| oid == id);
-            locate(base_oid).zip(locate(review_oid))
+            locate(base_oid).zip(locate(head_oid))
         }
         _ if active => s.anchor.map(|a| (a.min(s.cursor), a.max(s.cursor))),
         _ => None,
@@ -341,15 +339,9 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
                 ui.weak(format!("Commit {}", short_oid(oid)));
             }
             CommitSelection::Pair {
-                base_oid,
-                review_oid,
-                ..
+                base_oid, head_oid, ..
             } => {
-                ui.weak(format!(
-                    "{} → {}",
-                    short_oid(base_oid),
-                    short_oid(review_oid)
-                ));
+                ui.weak(format!("{} → {}", short_oid(base_oid), short_oid(head_oid)));
             }
             CommitSelection::None => {}
         }
@@ -426,7 +418,7 @@ pub(in crate::ui) fn status(ui: &mut Ui, s: &State, n: u64) -> Option<Event> {
     {
         event = Some(Event::LeaveReview);
     }
-    if active && let Some(oid) = s.reviewed_oid().filter(|id| !id.is_empty()) {
+    if active && let Some(oid) = s.snapshot_oid().filter(|id| !id.is_empty()) {
         let (mode, detail) = s.analysis_status();
         ui.add(egui::Label::new(format!("{} · {mode}", crate::git::short_oid(oid))).truncate())
             .on_hover_text(format!("{oid}\n{detail}"));
@@ -439,7 +431,7 @@ pub(in crate::ui) fn context_header(ui: &mut Ui, s: &State) -> Option<SidebarEve
     ui.horizontal_wrapped(|ui| {
         ui.strong(format!("PR #{}", p.number))
             .on_hover_text(&p.title);
-        if let Some(id) = s.reviewed_oid() {
+        if let Some(id) = s.snapshot_oid() {
             ui.monospace(crate::git::short_oid(id)).on_hover_text(id);
         }
         ui.add(kit::small_button("Working tree"))
@@ -459,7 +451,7 @@ pub(in crate::ui) fn review_git(ui: &mut Ui, s: &State, ratio: f32) -> Option<Si
         if kit::choice::toggle(
             ui,
             s.commit.is_none().into(),
-            format!("{} → {}", p.branch, p.base),
+            format!("{} → {}", p.head_branch, p.base_branch),
         )
         .on_hover_text("Show all PR changes")
         .clicked()
@@ -493,15 +485,15 @@ pub(in crate::ui) fn review_files(ui: &mut Ui, s: &State) -> Option<SidebarEvent
         ui.weak("Approve this review to browse the repository.");
         return None;
     }
-    if let Some(error) = s.context.error {
+    if let Some(error) = s.source_index.error {
         ui.weak(error);
         return ui
             .add(kit::button("Retry"))
             .clicked()
             .then_some(SidebarEvent::PullRequest(Event::RetryTree));
     }
-    if s.reviewed_tree().is_none()
-        && s.context
+    if s.snapshot_tree().is_none()
+        && s.source_index
             .started
             .is_some_and(|t| t.elapsed() >= crate::ui::app::PROGRESS_SHOW_DELAY)
     {
@@ -1028,9 +1020,9 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
                 },
             );
             ui.label(if d.conflict {
-                format!("Conflicts with {}", p.base)
+                format!("Conflicts with {}", p.base_branch)
             } else if d.mergeable {
-                format!("No conflicts with {}", p.base)
+                format!("No conflicts with {}", p.base_branch)
             } else {
                 "Conflict status unknown".into()
             });
@@ -1120,14 +1112,14 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
         } else {
             ui.label(format!(
                 "{} {}#{} into {} on GitHub?",
-                action, s.repo, p.number, p.base
+                action, s.repo, p.number, p.base_branch
             ));
             ui.label(&p.title);
         }
         if delete {
             ui.label(format!(
                 "Delete {} on GitHub after merging if safe.",
-                p.branch
+                p.head_branch
             ));
             local_notice(ui, s);
         }
@@ -1378,8 +1370,8 @@ fn comment_link(
         }
         if location.line > 0 {
             view.line = location.line;
-            view.highlight_side = Some(location.side);
-            view.split |= location.side == 0;
+            view.highlight_source = Some(location.source_side);
+            view.split |= location.source_side.is_before();
         }
         *event = Some(Event::ReviewComment(
             Box::new(view),
@@ -1741,9 +1733,9 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
         } else {
             format!("wants to merge {count} {commits} into")
         });
-        copy.branch(ui, &p.base);
+        copy.branch(ui, &p.base_branch);
         ui.label("from");
-        copy.branch(ui, &p.branch);
+        copy.branch(ui, &p.head_branch);
     });
     ui.add_space(7.);
     copy.feedback(ui);
@@ -1942,7 +1934,7 @@ fn project_viewer(s: &State) -> std::cell::RefMut<'_, crate::ui::text_view::Patc
     viewer.interactive = viewer
         .project
         .as_ref()
-        .and(s.context.analysis.interactive.as_ref())
+        .and(s.source_index.analysis.interactive.as_ref())
         .map(std::sync::Arc::downgrade)
         .unwrap_or_default();
     viewer
@@ -2006,7 +1998,7 @@ fn file_page(ui: &mut Ui, s: &State, i: usize, history: &mut HistoryControls<'_>
             history,
             (center, Some(&changes.files[i])),
             local,
-            (&changes.revisions.base, &changes.revisions.head),
+            (&changes.revisions.before_oid, &changes.revisions.after_oid),
             &|login| {
                 let url = s.details.as_ref()?.avatars.get(login)?;
                 Some(s.pictures.textures.get(url)?.id())
@@ -2122,7 +2114,7 @@ pub(in crate::ui) fn page_with_history(
     }
     if let Some(target) = &s.browser.target {
         if let Some(center) = &s.browser.center
-            && let Some(oid) = s.reviewed_oid()
+            && let Some(oid) = s.snapshot_oid()
         {
             let mut viewer = project_viewer(s);
             viewer.pull = p.number;
@@ -2145,7 +2137,7 @@ pub(in crate::ui) fn page_with_history(
                     .clicked()
                     .then_some(Event::RetryReview);
             }
-            if let Some(error) = s.browser.error.or(s.context.error) {
+            if let Some(error) = s.browser.error.or(s.source_index.error) {
                 ui.weak(error);
             }
         }
@@ -3073,7 +3065,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let state = State::long_branch_sample();
-        let long = &state.list[0].branch;
+        let long = &state.list[0].head_branch;
         let frame = |events| {
             let mut out = ctx.run_ui(
                 RawInput {
@@ -4220,7 +4212,7 @@ mod tests {
             &mut crate::shell::markdown::DiagramBudget::default(),
         );
         state.install_threads();
-        let jump = click_text(|ui| page(ui, &state), "src/nav.rs · L2");
+        let jump = click_text(|ui| page(ui, &state), "src/nav.rs · After L2");
         state.handle(jump, &egui::Context::default(), std::path::Path::new("."));
         let reply_visible = |state: &State| {
             let ctx = egui::Context::default();
@@ -4262,7 +4254,10 @@ mod tests {
 
     #[test]
     fn review_link_expands_the_selected_resolved_thread() {
-        for (subject, label) in [("LINE", "src/nav.rs · L2"), ("FILE", "src/nav.rs · File")] {
+        for (subject, label) in [
+            ("LINE", "src/nav.rs · After L2"),
+            ("FILE", "src/nav.rs · File"),
+        ] {
             let mut state = State::sample();
             state.tab = super::Tab::Review;
             let pr = serde_json::json!({"reviewThreads":{"nodes":[{
@@ -4290,7 +4285,7 @@ mod tests {
     }
 
     #[test]
-    fn submitted_comment_targets_the_original_side() {
+    fn submitted_comment_targets_the_before_side() {
         let mut state = State::sample();
         state.tab = super::Tab::Review;
         let pr = serde_json::json!({"reviewThreads":{"nodes":[{
@@ -4305,13 +4300,16 @@ mod tests {
         );
         state.install_threads();
         let super::Event::ReviewComment(view, false) =
-            click_text(|ui| page(ui, &state), "src/nav.rs · Original L1")
+            click_text(|ui| page(ui, &state), "src/nav.rs · Before L1")
         else {
             panic!("expected a comment jump");
         };
         assert!(view.split);
         assert_eq!(view.path, "src/nav.rs");
-        assert_eq!((view.highlight_side, view.line), (Some(0), 1));
+        assert_eq!(
+            (view.highlight_source, view.line),
+            (Some(crate::diff::SourceSide::Before), 1)
+        );
     }
 
     #[test]

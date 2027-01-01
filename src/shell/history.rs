@@ -100,12 +100,12 @@ pub(crate) struct ReferenceTarget {
     pub(crate) token: String,
 }
 
-/// The two trees whose rows a saved diff selection refers to. The original
+/// The two trees whose rows a saved diff selection refers to. The Before
 /// side is the merge base for three-dot comparisons.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DiffEndpoints {
-    pub(crate) before: String,
-    pub(crate) review: String,
+    pub(crate) before_oid: String,
+    pub(crate) after_oid: String,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
@@ -119,12 +119,12 @@ pub(crate) struct ViewSnapshot {
     pub(crate) kind: ViewKind,
     pub(crate) line: u32,
     pub(crate) name: String,
-    pub(crate) review: String,
-    pub(crate) base: String,
+    pub(crate) requested_head: String,
+    pub(crate) requested_base: String,
     pub(crate) compare: crate::git::CompareKind,
     pub(crate) split: bool,
     pub(crate) split_ratio: f32,
-    pub(crate) highlight_side: Option<u8>,
+    pub(crate) highlight_source: Option<crate::diff::SourceSide>,
     pub(crate) hunk_at: u32,
     pub(crate) hunk_index: Option<usize>,
     /// `reviewable://` address of this view. Empty when the view has no place yet.
@@ -132,6 +132,16 @@ pub(crate) struct ViewSnapshot {
 }
 
 impl ViewSnapshot {
+    /// A file in a PR snapshot has no comparison until opened as a diff.
+    pub(crate) fn comparison_side(
+        &self,
+        side: crate::diff::SourceSide,
+    ) -> Option<crate::diff::SourceSide> {
+        (matches!(self.kind, ViewKind::Diff | ViewKind::PullDiff(_))
+            && self.pull.as_ref().is_none_or(|p| p.file.is_none()))
+        .then_some(side)
+    }
+
     pub(crate) fn dependency(target: &crate::analysis::hover::Target) -> Option<Self> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -153,12 +163,12 @@ impl ViewSnapshot {
             kind: ViewKind::None,
             line: 0,
             name: String::new(),
-            review: String::new(),
-            base: String::new(),
+            requested_head: String::new(),
+            requested_base: String::new(),
             compare: crate::git::CompareKind::Branches,
             split: false,
             split_ratio: 0.5,
-            highlight_side: None,
+            highlight_source: None,
             hunk_at: 0,
             hunk_index: None,
             address: String::new(),
@@ -177,15 +187,15 @@ impl ViewSnapshot {
     pub(crate) fn same_place(&self, other: &Self) -> bool {
         self.path == other.path
             && self.kind == other.kind
-            && self.highlight_side == other.highlight_side
+            && self.highlight_source == other.highlight_source
             && self.endpoints == other.endpoints
             && self.reference == other.reference
             && self.pull_span() == other.pull_span()
             && self.line == other.line
             && self.name == other.name
             && self.address == other.address
-            && self.review == other.review
-            && self.base == other.base
+            && self.requested_head == other.requested_head
+            && self.requested_base == other.requested_base
             && self.compare == other.compare
     }
 }
@@ -233,13 +243,13 @@ pub(crate) fn history_label(view: &ViewSnapshot) -> String {
     }
     if let ViewKind::PullDiff(n) = view.kind {
         let scope = if view.compare == crate::git::CompareKind::Commits {
-            if view.base.is_empty() {
-                format!(" · {}", crate::git::short_oid(&view.review))
+            if view.requested_base.is_empty() {
+                format!(" · {}", crate::git::short_oid(&view.requested_head))
             } else {
                 format!(
                     " · {}…{}",
-                    crate::git::short_oid(&view.base),
-                    crate::git::short_oid(&view.review)
+                    crate::git::short_oid(&view.requested_base),
+                    crate::git::short_oid(&view.requested_head)
                 )
             }
         } else {
@@ -487,7 +497,10 @@ pub(crate) fn tab_label(view: &ViewSnapshot) -> String {
         ViewKind::PullReview(n) => format!("PR #{n} review"),
         ViewKind::PullCommits(n) => format!("PR #{n} commits"),
         ViewKind::PullDiff(n) if view.path.is_empty() => {
-            format!("#{n} · Commit {}", crate::git::short_oid(&view.review))
+            format!(
+                "#{n} · Commit {}",
+                crate::git::short_oid(&view.requested_head)
+            )
         }
         ViewKind::PullDiff(n) if view.pull.as_ref().is_some_and(|p| p.file.is_some()) => {
             format!("#{n} · {name}")

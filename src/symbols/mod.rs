@@ -403,7 +403,7 @@ impl SymbolIndex {
         }
     }
 
-    pub(crate) fn reviewed_tree(
+    pub(crate) fn from_source_tree(
         sources: &std::collections::BTreeMap<String, String>,
         oid: &str,
         retention: crate::git::review::Retention,
@@ -432,7 +432,7 @@ impl SymbolIndex {
         index
     }
 
-    pub(crate) fn reviewed_file(
+    pub(crate) fn from_source_file(
         path: &str,
         source: &crate::highlight::Blob,
         oid: &str,

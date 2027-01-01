@@ -398,7 +398,7 @@ impl Preview {
             (
                 Project::Local(Arc::from(s.root.as_path())),
                 s.before_oid().unwrap_or_default().into(),
-                s.review_oid.clone(),
+                s.head_oid.clone(),
                 match &s.center {
                     Center::Diff { path, .. } => Some(
                         s.source_path(crate::ui::context::panel::ContextPane::Before, path)
@@ -482,14 +482,14 @@ impl State {
         preview.poll(ctx, center, rules, || {
             let repo = Project::GitHub(self.repo.clone());
             if self.browser.target.is_some() {
-                let oid = self.reviewed_oid().unwrap_or_default().to_owned();
+                let oid = self.snapshot_oid().unwrap_or_default().to_owned();
                 (repo, oid.clone(), oid, None)
             } else {
                 let revisions = &self.changes().expect("active patch").revisions;
                 (
                     repo,
-                    revisions.base.clone(),
-                    revisions.head.clone(),
+                    revisions.before_oid.clone(),
+                    revisions.after_oid.clone(),
                     self.file
                         .and_then(|i| self.changes()?.files.get(i)?.old_path.clone()),
                 )
@@ -1208,7 +1208,7 @@ mod tests {
     fn wide_previews_keep_readme_paragraphs_readable() {
         let ctx = egui::Context::default();
         let source =
-            "Opening a changed file loads the full source at the reviewed revisions. ".repeat(5);
+            "Opening a changed file loads the full source at both comparison endpoints. ".repeat(5);
         let mut preview = Preview {
             ready: Some(Markdown::parse(&source).into()),
             ..Preview::default()

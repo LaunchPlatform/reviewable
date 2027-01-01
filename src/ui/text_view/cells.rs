@@ -86,7 +86,7 @@ pub(in crate::ui) fn painted_cells(
     });
     let split_cells = split.into_iter().flat_map(|(parsed, _)| {
         parsed.rows.iter().enumerate().flat_map(|(row, split)| {
-            let hunk = matches!(split.left_kind, Some(LineKind::Hunk));
+            let hunk = matches!(split.left_kind, Some(LineKind::HunkHeader));
             let left = split.left_text.as_deref().map(|text| (row, 0, text));
             let right = split
                 .right_text

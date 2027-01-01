@@ -47,11 +47,11 @@ pub(in crate::ui) enum CommitSelection {
     None,
     /// One commit selected; shows the diff of that commit alone (`parent..oid` or root vs empty tree).
     One { oid: String },
-    /// Two commits selected; the diff compares `base_oid..review_oid`.
+    /// Two commits selected; the diff compares `base_oid..head_oid`.
     Pair {
         anchor_oid: String,
         base_oid: String,
-        review_oid: String,
+        head_oid: String,
     },
 }
 
@@ -76,23 +76,23 @@ impl CommitSelection {
                     if first == oid {
                         Self::None
                     } else {
-                        let (base_oid, review_oid) =
+                        let (base_oid, head_oid) =
                             order_older_to_newer(&first, oid, commits, index_by_oid);
                         Self::Pair {
                             anchor_oid: first,
                             base_oid,
-                            review_oid,
+                            head_oid,
                         }
                     }
                 }
                 Self::Pair {
                     anchor_oid,
                     base_oid,
-                    review_oid,
+                    head_oid,
                 } => {
                     if base_oid == oid {
-                        Self::One { oid: review_oid }
-                    } else if review_oid == oid {
+                        Self::One { oid: head_oid }
+                    } else if head_oid == oid {
                         Self::One { oid: base_oid }
                     } else {
                         let (next_base, next_review) =
@@ -100,7 +100,7 @@ impl CommitSelection {
                         Self::Pair {
                             anchor_oid,
                             base_oid: next_base,
-                            review_oid: next_review,
+                            head_oid: next_review,
                         }
                     }
                 }
@@ -113,12 +113,12 @@ impl CommitSelection {
                     if first == oid {
                         Self::One { oid: first }
                     } else {
-                        let (base_oid, review_oid) =
+                        let (base_oid, head_oid) =
                             order_older_to_newer(&first, oid, commits, index_by_oid);
                         Self::Pair {
                             anchor_oid: first,
                             base_oid,
-                            review_oid,
+                            head_oid,
                         }
                     }
                 }
@@ -131,7 +131,7 @@ impl CommitSelection {
                         Self::Pair {
                             anchor_oid,
                             base_oid: next_base,
-                            review_oid: next_review,
+                            head_oid: next_review,
                         }
                     }
                 }
@@ -139,17 +139,17 @@ impl CommitSelection {
         }
     }
 
-    /// Swap the base and review sides of a selected commit pair.
+    /// Swap the Before and After sides of a selected commit pair.
     pub(in crate::ui) fn swap(self) -> Self {
         match self {
             Self::Pair {
                 anchor_oid,
                 base_oid,
-                review_oid,
+                head_oid,
             } => Self::Pair {
                 anchor_oid,
-                base_oid: review_oid,
-                review_oid: base_oid,
+                base_oid: head_oid,
+                head_oid: base_oid,
             },
             other => other,
         }
@@ -159,7 +159,7 @@ impl CommitSelection {
         !matches!(self, Self::None)
     }
 
-    /// Commit endpoints `(base_oid, review_oid)` to diff, if a commit selection is active.
+    /// Commit endpoints `(base_oid, head_oid)` to diff, if a commit selection is active.
     ///
     /// A single commit with no parents diffs against Git's empty tree so root
     /// commits still show every added file.
@@ -179,10 +179,8 @@ impl CommitSelection {
                 Some((base, oid.as_str()))
             }
             Self::Pair {
-                base_oid,
-                review_oid,
-                ..
-            } => Some((base_oid.as_str(), review_oid.as_str())),
+                base_oid, head_oid, ..
+            } => Some((base_oid.as_str(), head_oid.as_str())),
         }
     }
 }
@@ -223,7 +221,7 @@ pub(in crate::ui) struct CommitsProps<'a> {
     pub commits: &'a [CommitSummary],
     /// Optional O(1) oid-to-index map so large histories never scan linearly per frame.
     pub commit_index: Option<&'a HashMap<String, usize>>,
-    /// `(merge_base_oid, review_oid)` highlighted in the commit log when viewing Branch diff.
+    /// `(merge_base_oid, head_oid)` highlighted in the commit log when viewing Branch diff.
     pub branch_diff_range: Option<(&'a str, &'a str)>,
     pub tail: HistoryTail,
     pub selection: &'a CommitSelection,
@@ -440,7 +438,7 @@ fn show_branch_diff_row(
         };
         let color = RowState::from(selected).paint_over(ui, &response, idle);
         let dot_color = if selected {
-            review_badge_color(ui)
+            after_badge_color(ui)
         } else {
             ui.visuals().weak_text_color()
         };
@@ -642,10 +640,8 @@ fn show_changes_pane(
         CommitSelection::None => format!("{} vs {}", props.current_branch, props.base_branch),
         CommitSelection::One { oid } => format!("Commit {}", short_oid(oid)),
         CommitSelection::Pair {
-            base_oid,
-            review_oid,
-            ..
-        } => format!("{}..{}", short_oid(base_oid), short_oid(review_oid)),
+            base_oid, head_oid, ..
+        } => format!("{}..{}", short_oid(base_oid), short_oid(head_oid)),
     };
 
     // Allocate the actions first. Their padding and spacing are part of
@@ -671,7 +667,7 @@ fn show_changes_pane(
                     ui,
                     "arrows-left-right",
                     "⇄",
-                    "Swap base and review commits",
+                    "Swap Before and After commits",
                 )
                 .clicked()
             {
@@ -844,16 +840,16 @@ enum CommitRowRole {
     Idle,
     InRange,
     Single,
-    Base,
-    Review,
+    Before,
+    After,
     BranchHead,
 }
 
 impl CommitRowRole {
     fn badge(self) -> Option<&'static str> {
         match self {
-            Self::Base => Some("Base"),
-            Self::Review => Some("Review"),
+            Self::Before => Some("Before"),
+            Self::After => Some("After"),
             Self::BranchHead => Some("Head"),
             Self::Single => Some("Commit"),
             Self::Idle | Self::InRange => None,
@@ -863,7 +859,7 @@ impl CommitRowRole {
     fn is_endpoint(self) -> bool {
         matches!(
             self,
-            Self::Base | Self::Review | Self::BranchHead | Self::Single
+            Self::Before | Self::After | Self::BranchHead | Self::Single
         )
     }
 }
@@ -878,7 +874,7 @@ enum RangeKind {
 struct ActiveRange<'a> {
     kind: RangeKind,
     base_oid: &'a str,
-    review_oid: &'a str,
+    head_oid: &'a str,
     /// Smallest loaded index in the highlighted range.
     top: usize,
     /// Largest loaded index in the highlighted range, or `None` when the base
@@ -894,39 +890,33 @@ impl<'a> ActiveRange<'a> {
         index_by_oid: Option<&HashMap<String, usize>>,
         tail: HistoryTail,
     ) -> Option<Self> {
-        let (kind, base_oid, review_oid) = match selection {
+        let (kind, base_oid, head_oid) = match selection {
             CommitSelection::Pair {
-                base_oid,
-                review_oid,
-                ..
-            } => (
-                RangeKind::CommitPair,
-                base_oid.as_str(),
-                review_oid.as_str(),
-            ),
+                base_oid, head_oid, ..
+            } => (RangeKind::CommitPair, base_oid.as_str(), head_oid.as_str()),
             CommitSelection::None => {
-                let (base_oid, review_oid) = branch_diff_range?;
-                if base_oid.is_empty() || review_oid.is_empty() || base_oid == review_oid {
+                let (base_oid, head_oid) = branch_diff_range?;
+                if base_oid.is_empty() || head_oid.is_empty() || base_oid == head_oid {
                     return None;
                 }
-                (RangeKind::BranchDiff, base_oid, review_oid)
+                (RangeKind::BranchDiff, base_oid, head_oid)
             }
             CommitSelection::One { .. } => return None,
         };
         let base_idx = lookup_commit_index(base_oid, commits, index_by_oid);
-        let review_idx = lookup_commit_index(review_oid, commits, index_by_oid);
-        match (review_idx, base_idx) {
+        let head_idx = lookup_commit_index(head_oid, commits, index_by_oid);
+        match (head_idx, base_idx) {
             (Some(r), Some(b)) => Some(Self {
                 kind,
                 base_oid,
-                review_oid,
+                head_oid,
                 top: r.min(b),
                 bottom: Some(r.max(b)),
             }),
             (Some(r), None) if tail != HistoryTail::Complete => Some(Self {
                 kind,
                 base_oid,
-                review_oid,
+                head_oid,
                 top: r,
                 bottom: None,
             }),
@@ -1034,11 +1024,11 @@ fn row_role(
         return CommitRowRole::Idle;
     };
     if oid == range.base_oid {
-        CommitRowRole::Base
-    } else if oid == range.review_oid {
+        CommitRowRole::Before
+    } else if oid == range.head_oid {
         match range.kind {
             RangeKind::BranchDiff => CommitRowRole::BranchHead,
-            RangeKind::CommitPair => CommitRowRole::Review,
+            RangeKind::CommitPair => CommitRowRole::After,
         }
     } else {
         let in_between = match range.bottom {
@@ -1214,7 +1204,7 @@ fn commit_tooltip(
             CommitRowRole::BranchHead => format!(
                 "Branch diff head · click to inspect this commit alone · {mod_key}/Shift+click to compare"
             ),
-            CommitRowRole::Base => format!(
+            CommitRowRole::Before => format!(
                 "Branch diff merge base · click to inspect this commit alone · {mod_key}/Shift+click to compare"
             ),
             CommitRowRole::InRange => format!(
@@ -1234,10 +1224,8 @@ fn commit_tooltip(
             )
         }
         CommitSelection::Pair {
-            base_oid,
-            review_oid,
-            ..
-        } if base_oid == &commit.oid || review_oid == &commit.oid => {
+            base_oid, head_oid, ..
+        } if base_oid == &commit.oid || head_oid == &commit.oid => {
             format!("Click to show this commit only · {mod_key}+click to unselect")
         }
         CommitSelection::Pair { .. } => {
@@ -1354,11 +1342,11 @@ fn paint_graph(
     }
     let center = egui::pos2(x_of(row.lane), dot_y);
     match role {
-        CommitRowRole::Base => {
-            painter.circle_filled(center, 4.0, base_badge_color(ui));
+        CommitRowRole::Before => {
+            painter.circle_filled(center, 4.0, before_badge_color(ui));
         }
-        CommitRowRole::Review | CommitRowRole::BranchHead | CommitRowRole::Single => {
-            painter.circle_filled(center, 4.0, review_badge_color(ui));
+        CommitRowRole::After | CommitRowRole::BranchHead | CommitRowRole::Single => {
+            painter.circle_filled(center, 4.0, after_badge_color(ui));
         }
         CommitRowRole::InRange => {
             painter.circle_filled(center, 3.0, active);
@@ -1446,9 +1434,9 @@ fn paint_title_line(
     let mut remaining = budget;
     if let Some(badge) = role.badge() {
         let bg = match role {
-            CommitRowRole::Base => base_badge_color(ui),
-            CommitRowRole::Review | CommitRowRole::BranchHead | CommitRowRole::Single => {
-                review_badge_color(ui)
+            CommitRowRole::Before => before_badge_color(ui),
+            CommitRowRole::After | CommitRowRole::BranchHead | CommitRowRole::Single => {
+                after_badge_color(ui)
             }
             CommitRowRole::Idle | CommitRowRole::InRange => ui.visuals().weak_text_color(),
         };
@@ -1644,7 +1632,7 @@ pub(in crate::ui) fn truncate_single_line(
     })
 }
 
-fn base_badge_color(ui: &egui::Ui) -> egui::Color32 {
+fn before_badge_color(ui: &egui::Ui) -> egui::Color32 {
     if ui.visuals().dark_mode {
         egui::Color32::from_rgb(214, 154, 42)
     } else {
@@ -1652,7 +1640,7 @@ fn base_badge_color(ui: &egui::Ui) -> egui::Color32 {
     }
 }
 
-fn review_badge_color(ui: &egui::Ui) -> egui::Color32 {
+fn after_badge_color(ui: &egui::Ui) -> egui::Color32 {
     if ui.visuals().dark_mode {
         egui::Color32::from_rgb(63, 185, 80)
     } else {
@@ -1786,7 +1774,7 @@ mod tests {
         let b = commits[2].oid.as_str();
         let a = commits[3].oid.as_str();
 
-        // Merge base (`b`) is loaded -> `d` is Head, `c` is InRange, `b` is Base, `a` is Idle.
+        // Merge base (`b`) is loaded -> `d` is Head, `c` is InRange, `b` is Before, `a` is Idle.
         let range = ActiveRange::resolve(
             &CommitSelection::None,
             Some((b, d)),
@@ -1804,7 +1792,7 @@ mod tests {
         );
         assert_eq!(
             row_role(2, b, &CommitSelection::None, range),
-            CommitRowRole::Base
+            CommitRowRole::Before
         );
         assert_eq!(
             row_role(3, a, &CommitSelection::None, range),
@@ -1869,7 +1857,7 @@ mod tests {
             CommitSelection::Pair {
                 anchor_oid: d.clone(),
                 base_oid: b.clone(),
-                review_oid: d.clone(),
+                head_oid: d.clone(),
             }
         );
 
@@ -1882,18 +1870,18 @@ mod tests {
             CommitSelection::Pair {
                 anchor_oid: d.clone(),
                 base_oid: a.clone(),
-                review_oid: d.clone(),
+                head_oid: d.clone(),
             }
         );
 
-        // Swap reverses base and review while keeping anchor.
+        // Swap reverses Before and After while keeping anchor.
         let swapped = pair.clone().swap();
         assert_eq!(
             swapped,
             CommitSelection::Pair {
                 anchor_oid: d.clone(),
                 base_oid: d.clone(),
-                review_oid: b.clone(),
+                head_oid: b.clone(),
             }
         );
 
@@ -2093,7 +2081,7 @@ mod tests {
         let selection = CommitSelection::Pair {
             anchor_oid: commits[0].oid.clone(),
             base_oid: commits[2].oid.clone(),
-            review_oid: commits[0].oid.clone(),
+            head_oid: commits[0].oid.clone(),
         };
         let props = CommitsProps {
             branches: &branches,

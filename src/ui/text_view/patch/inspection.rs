@@ -1,5 +1,5 @@
-//! Route shared editor interactions to the two reviewed blobs only.
-use super::{PatchNavigation, PatchState, Reviewed};
+//! Route shared editor interactions to the two comparison blobs only.
+use super::{ComparisonIndexes, PatchNavigation, PatchState};
 use crate::symbols::{ReferenceLookup, SymbolIndex, SymbolMark};
 use crate::ui::context::widgets::Tab;
 use crate::ui::{
@@ -19,29 +19,28 @@ pub(super) struct Interactions {
     reference_jump: Option<crate::shell::PullFile>,
 }
 
-impl Reviewed {
+impl ComparisonIndexes {
     pub(super) fn source<'a>(
         &'a self,
         pane: ContextPane,
         path: &'a str,
     ) -> (&'a SymbolIndex, &'a str) {
         match pane {
-            ContextPane::Current => (&self.current, path),
-            ContextPane::Before => (&self.before, &self.old_path),
+            ContextPane::Current => (&self.after, path),
+            ContextPane::Before => (&self.before, &self.before_path),
         }
     }
 }
 
 impl Interactions {
-    pub(super) fn marks(&self, reviewed: &Reviewed) -> Vec<SymbolMark> {
+    pub(super) fn marks(&self, indexes: &ComparisonIndexes) -> Vec<SymbolMark> {
         let Some(h) = &self.hover else {
             return Vec::new();
         };
         let (Some(line), Some(column)) = (h.line, h.column) else {
             return Vec::new();
         };
-        let (index, file) =
-            reviewed.source(h.context_pane.unwrap_or(ContextPane::Current), &h.file);
+        let (index, file) = indexes.source(h.context_pane.unwrap_or(ContextPane::Current), &h.file);
         index.occurrence_marks(file, line, column, &h.name)
     }
 }
@@ -78,7 +77,7 @@ impl PatchState {
         target: crate::ui::tabs::TabTarget,
         from: Option<u32>,
     ) {
-        let (index, _) = self.reviewed.source(pane, current);
+        let (index, _) = self.indexes.source(pane, current);
         let line = index
             .definition_mark(&symbol.address)
             .map_or(symbol.start_line, |mark| mark.line);
@@ -146,20 +145,20 @@ impl PatchState {
         };
         let hover_hit = hit.as_ref().map(|h| {
             let (index, file) = self
-                .reviewed
+                .indexes
                 .source(h.context_pane.unwrap_or(ContextPane::Current), path);
             app::hover_hit(h, app::toolbar_offers(index, file, h))
         });
         actions.editor_symbol = hit.as_ref().and_then(|h| {
             let (index, file) = self
-                .reviewed
+                .indexes
                 .source(h.context_pane.unwrap_or(ContextPane::Current), path);
             index.symbol_address(file, h.line?, h.column?, &h.name)
         });
         let interactive = self.interactive.upgrade();
         let client = hit.as_ref().and_then(|h| {
             crate::ui::type_hover::client_for(
-                Some(&self.reviewed.current),
+                Some(&self.indexes.after),
                 interactive.as_ref(),
                 &h.file,
             )
@@ -169,7 +168,7 @@ impl PatchState {
             &mut self.code,
             &mut actions.hover,
             crate::ui::type_hover::Source {
-                index: Some(&self.reviewed.current),
+                index: Some(&self.indexes.after),
                 phase: self.phase,
                 interactive: interactive.as_ref(),
             },
@@ -213,7 +212,7 @@ impl PatchState {
             | Cmd::Goto { context_pane, .. } => context_pane.unwrap_or(ContextPane::Current),
             _ => return false,
         };
-        let (index, file) = self.reviewed.source(pane, path);
+        let (index, file) = self.indexes.source(pane, path);
         match cmd {
             Cmd::CallPath {
                 name,
@@ -230,7 +229,7 @@ impl PatchState {
                 let view =
                     call_path::CallPathView::new(index.call_path_for(&symbol.address), index);
                 let target = (symbol.path.clone(), symbol.start_line);
-                panel::place_indexed_path(&mut self.panes, pane, view, &self.reviewed.current);
+                panel::place_indexed_path(&mut self.panes, pane, view, &self.indexes.after);
                 self.go_to(path, pane, &target.0, target.1, None, *line);
             }
             Cmd::References {
@@ -272,7 +271,7 @@ impl PatchState {
         self.panes.current_refs.is_some() || self.panes.current_path.is_some()
     }
 
-    // The reviewed-side path belongs to the comparison. Keep the exact
+    // The After path belongs to the comparison. Keep the exact
     // graph, its in-flight refresh and the next call site together.
     fn take_path_context(&mut self) -> (panel::ContextPanes, Option<EdgeCursor>) {
         let mut panes = panel::ContextPanes::default();
@@ -303,7 +302,7 @@ impl PatchState {
             && match &visit.file {
                 Some(file) => *file == target,
                 None => {
-                    view.highlight_side == Some(1)
+                    view.highlight_source == Some(crate::diff::SourceSide::After)
                         && view.path == target.path
                         && view.line == target.line
                         && visit.diff_span == target.span
@@ -361,10 +360,8 @@ impl PatchState {
             }
             ContextEvent::CycleEdge { pane, .. } | ContextEvent::Retarget { pane, .. } => {
                 let index = match pane {
-                    ContextPane::Current => {
-                        self.project.as_deref().unwrap_or(&self.reviewed.current)
-                    }
-                    ContextPane::Before => &self.reviewed.before,
+                    ContextPane::Current => self.project.as_deref().unwrap_or(&self.indexes.after),
+                    ContextPane::Before => &self.indexes.before,
                 };
                 let ContextEvent::CycleEdge { from, to, .. } = event else {
                     if let ContextEvent::Retarget { address, .. } = event
@@ -374,7 +371,7 @@ impl PatchState {
                             &mut self.panes,
                             *pane,
                             view,
-                            self.project.as_ref().unwrap_or(&self.reviewed.current),
+                            self.project.as_ref().unwrap_or(&self.indexes.after),
                         );
                     }
                     return true;
@@ -414,7 +411,7 @@ fn pr_definition_flashes_the_identifier_in_a_multiline_declaration() {
     let parsed = crate::diff::parse_unified(
         "@@ -0,0 +1,3 @@\n+pub struct\n+    MarkdownViews;\n+fn open(views: MarkdownViews) {}",
     );
-    let (_, reviewed) = super::review_document(
+    let (_, indexes) = super::review_document(
         path.into(),
         path.into(),
         "base",
@@ -423,7 +420,7 @@ fn pr_definition_flashes_the_identifier_in_a_multiline_declaration() {
         &std::sync::atomic::AtomicBool::new(false),
     );
     let mut viewer = PatchState {
-        reviewed,
+        indexes,
         ..Default::default()
     };
     let cmd = Cmd::Goto {

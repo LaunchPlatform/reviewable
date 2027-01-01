@@ -63,7 +63,7 @@ impl StoryState for Colors {
             group(ui, "Minimap", &minimap::SWATCHES);
             let (add, added) = text_view::line_colors(Some(LineKind::Added), shade);
             let (del, deleted) = text_view::line_colors(Some(LineKind::Removed), shade);
-            let (hunk, header) = text_view::line_colors(Some(LineKind::Hunk), shade);
+            let (hunk, header) = text_view::line_colors(Some(LineKind::HunkHeader), shade);
             group(
                 ui,
                 "Diff",

@@ -1187,8 +1187,17 @@ impl super::ReviewApp {
             .or_else(|| self.nav_visual_span())
             .or_else(|| {
                 self.draft.as_ref().and_then(|draft| {
+                    let mode = if self
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| matches!(s.center, Center::Diff { .. }))
+                    {
+                        self.painted_diff_mode()
+                    } else {
+                        DiffMode::Unified
+                    };
                     (open_path == Some(draft.path.as_str())).then_some((
-                        draft.side,
+                        crate::ui::CodePane::for_source(mode, draft.source_side).index(),
                         draft.start_line,
                         draft.end_line,
                     ))
@@ -1768,7 +1777,8 @@ impl super::ReviewApp {
                 self.pulls
                     .poll_images(ctx, n, &self.preferences.settings().image_repos);
                 // Context polling can install a file from the review tree.
-                self.pulls.poll_context(ctx, &session.root, session.trust);
+                self.pulls
+                    .poll_source_index(ctx, &session.root, session.trust);
                 action = self.pulls.poll_file_preview(ctx, tab.id, n, settings);
             } else if self.pulls.visible() {
                 // Preserve tab positions, but never route Zen keys to a hidden patch.
@@ -5359,7 +5369,8 @@ mod worker_progress_and_repaint_tests {
 
     #[test]
     fn zen_menu_composes_on_the_original_line() {
-        use crate::shell::{ComposerMode, LineOrigin};
+        use crate::diff::SourceSide;
+        use crate::shell::ComposerMode;
         use crate::ui::nav::NavKey;
         for (title, mode) in [
             ("Comment…", ComposerMode::Review),
@@ -5388,7 +5399,7 @@ mod worker_progress_and_repaint_tests {
             }
             let draft = app.draft.expect("opened a draft");
             assert_eq!(draft.mode, mode);
-            assert_eq!(draft.lines, LineOrigin::Base);
+            assert_eq!(draft.source_side, SourceSide::Before);
             assert_eq!((draft.start_line, draft.end_line), (11, 11));
         }
     }

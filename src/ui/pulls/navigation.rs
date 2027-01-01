@@ -2,15 +2,15 @@
 use super::{CommitClick, Event, Failure, NavKey, State, Tab};
 use crate::ui::command_panel::{ZenList, ZenRow, ZenTarget};
 use crate::ui::nav::{
-    FileView, NavLevel, NavMapModel, NavMotion, NavNodeLabel, StackedViewTab, TransitionKind,
-    TransitionView, ViewStack, ViewStep,
+    NavLevel, NavMapModel, NavMotion, NavNodeLabel, StackedViewTab, TransitionKind, TransitionView,
+    ViewStack, ViewStep, ZenDiffView,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum List {
     Pulls,
     Commits(u64),
-    Hunks(u64, FileView),
+    Hunks(u64, ZenDiffView),
     Lines,
 }
 
@@ -141,8 +141,8 @@ impl State {
                         .map_or_else(String::new, |entry| format!(" {}  ", entry.label())),
                     pull.title,
                     pull.author,
-                    pull.branch,
-                    pull.base
+                    pull.head_branch,
+                    pull.base_branch
                 ),
                 target: ZenTarget::Pull(pull.number),
             })
@@ -369,8 +369,8 @@ impl State {
                 let revisions = &self.changes()?.revisions;
                 Some(self.viewer.borrow().nav.layout_stack(
                     Some(self.repo.clone()),
-                    &revisions.base,
-                    &revisions.head,
+                    &revisions.before_oid,
+                    &revisions.after_oid,
                 ))
             } else {
                 Some(ViewStack {

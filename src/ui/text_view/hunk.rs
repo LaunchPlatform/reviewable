@@ -25,7 +25,7 @@ impl Preview {
         viewport: Rect,
     ) -> Option<Self> {
         let mark = &marks[super::scroll::hunk_near_row(marks, mode, row.row)?];
-        let (first, last) = if mode == DiffMode::Split && row.side == 0 {
+        let (first, last) = if mode == DiffMode::Split && row.display_pane.index() == 0 {
             mark.removed?
         } else {
             mark.added?
@@ -39,7 +39,8 @@ impl Preview {
         // right pane, or icon buttons when neither side fits both labels.
         let right_space = row.rect.right().min(viewport.right()) - row.text_left;
         let left_space = gutter.left() - viewport.left() - gutter.width();
-        let place_left = row.side == 1 && right_space < BAR_WIDTH && left_space > right_space;
+        let place_left =
+            row.display_pane.index() == 1 && right_space < BAR_WIDTH && left_space > right_space;
         let space = if place_left { left_space } else { right_space };
         let size = if space >= BAR_WIDTH {
             vec2(BAR_WIDTH, 32.)
@@ -66,14 +67,14 @@ impl Preview {
         let first_row = code
             .geoms
             .iter()
-            .find(|r| r.side == row.side && r.line_no == Some(first));
+            .find(|r| r.display_pane == row.display_pane && r.line_no == Some(first));
         let above = first_row.map_or(visible_top, |r| r.rect.top() - size.y - 2.);
         let top = if space < size.x && above <= visible_top {
             // With no room above or beside the hunk, keep the drag target clear.
             // Prefer a stable position below the hunk if its end is visible.
             code.geoms
                 .iter()
-                .find(|r| r.side == row.side && r.line_no == Some(last))
+                .find(|r| r.display_pane == row.display_pane && r.line_no == Some(last))
                 .filter(|r| r.rect.bottom() + size.y <= viewport.bottom())
                 .map_or_else(
                     || {
@@ -90,7 +91,7 @@ impl Preview {
         };
         let top = top.min(viewport.bottom() - size.y).max(visible_top);
         Some(Self {
-            side: row.side,
+            side: row.display_pane.index(),
             first,
             last,
             gutter,
@@ -102,7 +103,7 @@ impl Preview {
         let color = kit::accent(ui).gamma_multiply(opacity);
         // Use the hovered side's numbered rows, never a full-width diff header.
         let mut visible = rows.iter().filter(|row| {
-            row.side == self.side
+            row.display_pane.index() == self.side
                 && row
                     .line_no
                     .is_some_and(|n| (self.first..=self.last).contains(&n))
@@ -294,7 +295,7 @@ fn brackets_frame_both_edges_of_wrapped_rows_inside_a_narrow_split() {
             RowGeom {
                 id: egui::Id::NULL,
                 row: 0,
-                side: 0,
+                display_pane: crate::ui::CodePane::Single,
                 text_left: gutter.right(),
                 origin: pos2(gutter.right(), top),
                 rect,

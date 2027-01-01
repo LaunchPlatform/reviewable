@@ -39,13 +39,11 @@ pub(super) fn citation(location: &Location, columns: Option<crate::shell::Excerp
     } else {
         crate::shell::history_label(view)
     };
-    if let Some(lines) = &location.lines
-        && matches!(view.kind, ViewKind::Diff | ViewKind::PullDiff(_))
-    {
-        label.push_str(if lines.base {
-            " (original)"
+    if let Some(side) = location.lines.as_ref().and_then(|r| r.source_side) {
+        label.push_str(if side.is_before() {
+            " (before)"
         } else {
-            " (reviewed)"
+            " (after)"
         });
     }
     if let Some(pull) = &view.pull {
@@ -193,8 +191,16 @@ pub(in crate::ui) fn code(
     }
     with(ctx, |s| {
         let target = s.document.clone().map(|document| Location {
+            lines: lines.map(|(before, start, end)| Range {
+                source_side: document.view.comparison_side(if before {
+                    crate::diff::SourceSide::Before
+                } else {
+                    crate::diff::SourceSide::After
+                }),
+                start,
+                end,
+            }),
             document,
-            lines: lines.map(|(base, start, end)| Range { base, start, end }),
         });
         s.add_quote(ctx, Quote::new(text, target, None), action);
     });
@@ -391,7 +397,7 @@ pub(in crate::ui) fn sample_selection() -> Quote {
         view,
         blob: None,
         before_path: None,
-        original_oid: None,
+        before_oid: None,
     };
     Quote::new(
         "Choose Call path to here → File map.".into(),

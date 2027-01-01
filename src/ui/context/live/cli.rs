@@ -95,7 +95,7 @@ pub(super) fn exchange(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DiffSide, Source, explore::ReviewFiles};
+    use super::super::{Source, SourceSide, explore::ReviewFiles};
     use super::*;
     use reviewable_ai::provider::{Access, Permission};
     use std::sync::Arc;
@@ -108,14 +108,14 @@ mod tests {
                 web: Permission::Off,
             }),
             files: Some(ReviewFiles {
-                scope: "owner/repo · reviewed abc123".into(),
+                scope: "owner/repo · after abc123".into(),
                 source: Source::Diff(Arc::new(crate::diff::parse_unified(
                     "@@ -1,3 +1,3 @@\n fn poll_background() {\n-    old();\n+    poll();\n }\n",
                 ))),
                 tree: None,
                 commit: None,
                 local: std::sync::OnceLock::new(),
-                side: DiffSide::Right,
+                side: SourceSide::After,
                 path: "app.rs".into(),
                 line: 1,
             }),
@@ -124,10 +124,10 @@ mod tests {
     }
 
     #[test]
-    fn original_file_never_searches_the_reviewed_tree() {
+    fn original_file_never_searches_the_snapshot_tree() {
         let mut host = fixture(Permission::Allow);
         let files = host.files.as_mut().unwrap();
-        files.side = DiffSide::Left;
+        files.side = SourceSide::Before;
         files.tree = Some(Arc::new(crate::ui::pulls::tree::Tree {
             paths: Arc::default(),
             sources: [("caller.rs".into(), "head_only();".into())].into(),
@@ -199,7 +199,7 @@ mod tests {
                     approval.decision.set(false).unwrap();
                     assert!(
                         approval.detail.contains("app.rs")
-                            && approval.detail.contains("owner/repo · reviewed abc123")
+                            && approval.detail.contains("owner/repo · after abc123")
                             && approval.detail.contains("My CLI")
                     );
                     break;

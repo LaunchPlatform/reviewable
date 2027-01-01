@@ -1,7 +1,7 @@
 use super::{
     Action, Delivery, Repositories, ReviewDraft, State, Verdict, Write, load, pending_count,
 };
-use crate::shell::LineOrigin;
+use crate::diff::SourceSide;
 use crate::ui::pulls::Event;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
@@ -77,7 +77,7 @@ fn pending() -> Value {
 }
 
 fn write(delivery: Delivery) -> Write {
-    let mut draft = ReviewDraft::from_lines("lib.rs", 8, 3, 0, LineOrigin::Base);
+    let mut draft = ReviewDraft::from_lines("lib.rs", 8, 3, SourceSide::Before);
     draft.body = "Why?".into();
     draft.delivery = delivery;
     Write {
@@ -274,7 +274,7 @@ fn failed_verdict_preserves_content_for_retry_then_refreshes() {
     let mut state = State::sample();
     state.repo = "org/main".into();
     state.repositories = Some(Arc::new(api));
-    state.list[0].head = "head".into();
+    state.list[0].head_oid = "head".into();
     state.list[0].base_oid = "base".into();
     state.list[0].pending_count = 1;
     let review = &mut state.details.as_mut().unwrap().review;
@@ -349,7 +349,7 @@ fn saved_verdict_with_failed_refresh_disables_resubmission() {
     let mut state = State::sample();
     state.repo = "org/main".into();
     state.repositories = Some(Arc::new(api));
-    state.list[0].head = "head".into();
+    state.list[0].head_oid = "head".into();
     state.list[0].base_oid = "base".into();
     state.details.as_mut().unwrap().review.pull_id = "pr".into();
     let ctx = egui::Context::default();
@@ -557,7 +557,7 @@ fn deleting_then_editing_a_pending_comment_preserves_the_review() {
         snapshot(&[edited]),
     ]);
     let mut state = State::sample();
-    state.list[0].head = "head".into();
+    state.list[0].head_oid = "head".into();
     state.list[0].base_oid = "base".into();
     state.list[0].pending_count = 2;
     state.repo = "org/main".into();
@@ -627,11 +627,11 @@ fn github_patch_translates_only_contiguous_unchanged_lines() {
         .push(State::sample().details.as_ref().unwrap().changes.files[0].clone());
     changes.index_file(Some(patch));
     let select = |a, b, origin| {
-        let mut d = ReviewDraft::from_lines("src/ui/app/nav.rs", a, b, 0, origin);
+        let mut d = ReviewDraft::from_lines("src/ui/app/nav.rs", a, b, origin);
         changes.review_target(0, &mut d);
         d
     };
-    let removed = select(828, 823, LineOrigin::Base);
+    let removed = select(828, 823, SourceSide::Before);
     let direct = super::direct_input(&removed, "head", None).unwrap();
     assert_eq!(
         (direct["start_line"].as_u64(), direct["line"].as_u64()),
@@ -639,7 +639,7 @@ fn github_patch_translates_only_contiguous_unchanged_lines() {
     );
     assert_eq!(direct["side"], "LEFT");
     assert_eq!(direct["start_side"], "LEFT");
-    let context = select(829, 831, LineOrigin::Base);
+    let context = select(829, 831, SourceSide::Before);
     let pending = super::line_input(&context);
     assert_eq!(pending["startLine"], 824);
     assert_eq!(pending["line"], 826);
@@ -647,9 +647,9 @@ fn github_patch_translates_only_contiguous_unchanged_lines() {
     assert_eq!(pending["startSide"], "RIGHT");
     assert_eq!(
         pending,
-        super::line_input(&select(824, 826, LineOrigin::Review))
+        super::line_input(&select(824, 826, SourceSide::After))
     );
-    let added = select(823, 823, LineOrigin::Review);
+    let added = select(823, 823, SourceSide::After);
     assert!(super::line_input(&added).get("startLine").is_none());
 }
 
@@ -661,7 +661,7 @@ fn replies_use_thread_identity_even_outside_the_current_patch() {
     let changes = Arc::make_mut(&mut state.details.as_mut().unwrap().changes);
     changes.patches.clear();
     changes.index_file(Some("@@ -1 +1 @@\n-old\n+new"));
-    let mut draft = ReviewDraft::from_lines(&changes.files[0].path, 50, 50, 1, LineOrigin::Review);
+    let mut draft = ReviewDraft::from_lines(&changes.files[0].path, 50, 50, SourceSide::After);
     let mut root = draft.pending();
     draft.body = "Question".into();
     root.thread_id = "thread".into();
@@ -703,11 +703,10 @@ fn native_ranges_keep_mixed_lines_on_each_side() {
     changes.index_file(Some(patch));
     let filename = changes.files[0].path.clone();
     for (origin, side, start, end) in [
-        (LineOrigin::Base, "LEFT", 1894, 1905),
-        (LineOrigin::Review, "RIGHT", 1899, 1910),
+        (SourceSide::Before, "LEFT", 1894, 1905),
+        (SourceSide::After, "RIGHT", 1899, 1910),
     ] {
-        let mut draft =
-            ReviewDraft::from_lines(&filename, end, start, u8::from(!origin.is_base()), origin);
+        let mut draft = ReviewDraft::from_lines(&filename, end, start, origin);
         draft.body = "test".into();
         let Action::Line(target, None) = state.line_action(draft, None).unwrap() else {
             panic!("expected line comment")
@@ -736,7 +735,7 @@ fn unresolved_review_range_identifies_both_rejected_fields() {
         ]}),
     ]);
     let mut request = write(Delivery::Publish);
-    let mut draft = ReviewDraft::from_lines("src/ui/app/nav.rs", 1943, 1955, 1, LineOrigin::Review);
+    let mut draft = ReviewDraft::from_lines("src/ui/app/nav.rs", 1943, 1955, SourceSide::After);
     draft.body = "abc".into();
     draft.delivery = Delivery::Publish;
     request.action = Action::Line(draft, None);
@@ -773,7 +772,7 @@ fn github_rejected_endpoint_explains_how_to_correct_the_range() {
         }]}),
     ]);
     let mut request = write(Delivery::Publish);
-    let mut draft = ReviewDraft::from_lines("docs/github.md", 3, 7, 1, LineOrigin::Review);
+    let mut draft = ReviewDraft::from_lines("docs/github.md", 3, 7, SourceSide::After);
     draft.body = "test".into();
     draft.delivery = Delivery::Publish;
     request.action = Action::Line(draft, None);
@@ -858,8 +857,8 @@ fn expanded() -> State {
     changes.review_ranges = Arc::default();
     changes.files[0].path = "src/a #.rs".into();
     changes.files[0].old_path = Some("old a.rs".into());
-    changes.revisions.head = "head".into();
-    changes.revisions.base = "merge".into();
+    changes.revisions.after_oid = "head".into();
+    changes.revisions.before_oid = "merge".into();
     changes.index_file(Some("@@ -2,2 +2,2 @@\n-before\n+after\n same"));
     let mut parsed =
         crate::diff::parse_unified("@@ -1,4 +1,4 @@\n first\n-before\n+after\n same\n last");
@@ -883,12 +882,12 @@ fn expanded() -> State {
 fn unverified_ranges_never_convert_a_line_comment_to_a_file_comment() {
     let mut state = expanded();
     Arc::make_mut(&mut state.details.as_mut().unwrap().changes).review_ranges = Arc::default();
-    let draft = expanded_draft(LineOrigin::Review, Delivery::Publish);
+    let draft = expanded_draft(SourceSide::After, Delivery::Publish);
     assert!(state.line_action(draft, None).is_err());
 }
 
-fn expanded_draft(origin: LineOrigin, delivery: Delivery) -> ReviewDraft {
-    let mut d = ReviewDraft::from_lines("src/a #.rs", 4, 2, u8::from(!origin.is_base()), origin);
+fn expanded_draft(origin: SourceSide, delivery: Delivery) -> ReviewDraft {
+    let mut d = ReviewDraft::from_lines("src/a #.rs", 4, 2, origin);
     d.delivery = delivery;
     d.body = "Why?".into();
     d
@@ -898,8 +897,8 @@ fn expanded_draft(origin: LineOrigin, delivery: Delivery) -> ReviewDraft {
 fn off_patch_direct_quotes_the_selected_revision_and_reloads_as_a_thread() {
     let state = expanded();
     for (origin, url, code) in [
-        (LineOrigin::Review, "head/src/a%20%23.rs#L2-L4", "after"),
-        (LineOrigin::Base, "merge/old%20a.rs#L2-L4", "before"),
+        (SourceSide::After, "head/src/a%20%23.rs#L2-L4", "after"),
+        (SourceSide::Before, "merge/old%20a.rs#L2-L4", "before"),
     ] {
         let mut request = write(Delivery::Publish);
         request.action = state
@@ -934,7 +933,10 @@ fn off_patch_direct_quotes_the_selected_revision_and_reloads_as_a_thread() {
         };
         let threads = read(&pr);
         let root = &threads[0].1;
-        assert_eq!((root.start_line, root.end_line, root.lines), (2, 4, origin));
+        assert_eq!(
+            (root.start_line, root.end_line, root.source_side),
+            (2, 4, origin)
+        );
         assert_eq!(root.body, "Why?");
         assert_eq!(root.github_body.as_deref(), Some(body));
         assert_eq!(root.database_id, Some(99));
@@ -961,7 +963,7 @@ fn off_patch_pending_creates_or_extends_a_file_thread_without_publishing() {
     let state = expanded();
     let mut request = write(Delivery::Queue);
     request.action = state
-        .line_action(expanded_draft(LineOrigin::Review, Delivery::Queue), None)
+        .line_action(expanded_draft(SourceSide::After, Delivery::Queue), None)
         .unwrap();
     for (responses, id) in [
         (vec![snapshot(&[]), ok(), ok()], "created"),
@@ -999,7 +1001,7 @@ fn off_patch_pending_creates_or_extends_a_file_thread_without_publishing() {
                 review.comments[0].label.as_str(),
                 review.comments[0].body.as_str()
             ),
-            ("src/a #.rs · Current L2–4", "Why?")
+            ("src/a #.rs · After L2–4", "Why?")
         );
         assert_eq!(review.snapshot.comments[0].1, input["body"]);
         let mut state = State::sample();
@@ -1034,7 +1036,7 @@ fn disabling_file_comments_rejects_unmapped_and_partial_ranges() {
         allow_outside_diff_file_comments: false,
         ..Default::default()
     });
-    let mut draft = expanded_draft(LineOrigin::Review, Delivery::Queue);
+    let mut draft = expanded_draft(SourceSide::After, Delivery::Queue);
     assert!(state.line_action(draft.clone(), None).is_err());
     draft.start_line = 4;
     assert!(state.line_action(draft.clone(), None).is_err());
@@ -1050,7 +1052,7 @@ fn disabling_file_comments_rejects_unmapped_and_partial_ranges() {
 fn failed_file_thread_reuses_the_pending_review_on_retry() {
     let state = expanded();
     let mut request = write(Delivery::Queue);
-    let mut draft = expanded_draft(LineOrigin::Review, Delivery::Queue);
+    let mut draft = expanded_draft(SourceSide::After, Delivery::Queue);
     draft.start_line = 4;
     request.action = state.line_action(draft, None).unwrap();
     let (api, calls) = fixture(vec![
@@ -1145,7 +1147,7 @@ fn review_link_includes_file_comments_and_counts_pending_replies_once() {
     let (api, _) = fixture(vec![data]);
     let mut state = State::sample();
     state.repo = "org/main".into();
-    state.list[0].head = "head".into();
+    state.list[0].head_oid = "head".into();
     state.list[0].base_oid = "base".into();
     state.repositories = Some(Arc::new(api));
     let ctx = egui::Context::default();
@@ -1179,7 +1181,7 @@ fn independent_pending_edits_start_before_polling_and_duplicates_are_ignored() {
     let (api, calls) = fixture(vec![snapshot(&[]), snapshot(&[]), snapshot(&[])]);
     let mut state = State::sample();
     state.repo = "org/main".into();
-    state.list[0].head = "old".into();
+    state.list[0].head_oid = "old".into();
     state.details.as_mut().unwrap().review = load(
         &api,
         &state.repo,
@@ -1223,7 +1225,7 @@ fn refresh_after_a_success_keeps_the_other_comments_error() {
     ]);
     let mut state = State::sample();
     state.repo = "org/main".into();
-    state.list[0].head = "head".into();
+    state.list[0].head_oid = "head".into();
     state.list[0].base_oid = "base".into();
     state.details.as_mut().unwrap().review = load(
         &api,
@@ -1353,7 +1355,7 @@ fn discussion_after_closure_allows_pending_cleanup_but_rechecks_permissions() {
         ]);
         let mut state = State::merged_sample();
         state.repo = "org/main".into();
-        state.list[0].head = "head".into();
+        state.list[0].head_oid = "head".into();
         state.list[0].base_oid = "base".into();
         state.details.as_mut().unwrap().review = load(
             &api,

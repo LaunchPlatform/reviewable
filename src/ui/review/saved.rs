@@ -63,10 +63,10 @@ fn byline(ui: &mut Ui, comment: &ReviewComment, state: &ReviewUi<'_>) {
 
 pub(in crate::ui) fn anchor(
     state: &ReviewUi<'_>,
-    lines: crate::shell::LineOrigin,
+    lines: crate::diff::SourceSide,
     end: u32,
 ) -> Anchor {
-    if lines.is_base() {
+    if lines.is_before() {
         if state.mapped.is_some_and(|m| {
             m.omitted
                 .binary_search_by_key(&end, |&(old, _)| old)
@@ -74,16 +74,16 @@ pub(in crate::ui) fn anchor(
         }) {
             Anchor::Deleted
         } else {
-            Anchor::Original
+            Anchor::Before
         }
     } else if state
         .mapped
         .and_then(|m| m.rows.get(crate::idx(end.saturating_sub(1))))
-        .is_some_and(|r| r.side0 == Some(end) && r.base_line.is_none())
+        .is_some_and(|r| r.single_or_left_line == Some(end) && r.unified_before_anchor.is_none())
     {
         Anchor::Added
     } else {
-        Anchor::Review
+        Anchor::After
     }
 }
 
@@ -109,7 +109,7 @@ pub(super) fn sending(ui: &mut Ui, draft: &ReviewDraft, state: &ReviewUi<'_>) {
             None,
             |_| {},
             |ui| {
-                let range = anchor(state, draft.lines, draft.end_line);
+                let range = anchor(state, draft.source_side, draft.end_line);
                 ui.label(range.label(ui, draft.start_line, draft.end_line).0);
             },
         );
@@ -125,7 +125,7 @@ fn location(ui: &mut Ui, c: &ReviewComment, state: &ReviewUi<'_>) -> bool {
             ui.weak("File · Outdated");
         }
         ReviewSubject::Lines => {
-            return anchor(state, c.lines, c.end_line).link(ui, c.start_line, c.end_line);
+            return anchor(state, c.source_side, c.end_line).link(ui, c.start_line, c.end_line);
         }
     }
     false
