@@ -187,6 +187,7 @@ class PreviewTests(unittest.TestCase):
     def test_preview_repository_uses_the_fetched_remote(self):
         for url in ("https://github.com/LaunchPlatform/reviewable.git",
                     "git@github.com:LaunchPlatform/reviewable",
+                    "ssh://git@github.com:22/LaunchPlatform/reviewable.git",
                     "ssh://git@github.com/LaunchPlatform/reviewable.git"):
             with patch.object(preview, "git", return_value=url) as git_command:
                 self.assertEqual(preview.github_repository("upstream"), "LaunchPlatform/reviewable")

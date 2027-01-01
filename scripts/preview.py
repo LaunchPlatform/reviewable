@@ -68,7 +68,8 @@ def dirty():
 def github_repository(remote):
     url = git("remote", "get-url", remote)
     match = re.fullmatch(
-        r"(?:https://github[.]com/|(?:ssh://)?git@github[.]com[:/])([\w.-]+/[\w.-]+)/?",
+        r"(?:(?:https://|ssh://git@)github[.]com(?::[0-9]+)?/|git@github[.]com:)"
+        r"([\w.-]+/[\w.-]+)/?",
         url, re.IGNORECASE,
     )
     return match[1].removesuffix(".git") if match else ""
