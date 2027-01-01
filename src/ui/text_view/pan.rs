@@ -21,6 +21,10 @@ impl PanDelta {
 
 impl PanKeys {
     pub(in crate::ui) fn press(&mut self, key: Key, modifiers: Modifiers, now: f64) -> bool {
+        // egui reports the physical Shift press between z and H/L.
+        if matches!(key, Key::ShiftLeft | Key::ShiftRight) {
+            return false;
+        }
         let prefixed = self.prefix.take().is_some_and(|t| now - t <= 0.55);
         match key {
             Key::Z if modifiers.is_none() => self.prefix = Some(now),
@@ -81,18 +85,48 @@ impl super::CodeState {
         let step = |width: f32| delta.columns * glyph + delta.half_pages * width * 0.5;
         let viewport = self.viewport?;
         let Some(side) = side else {
-            return Some((self.scroll_offset?.x + step(viewport.width())).max(0.));
+            // egui clamps the stored offset after painting. Limit the request
+            // first so even the key frame stays inside the previous row bounds.
+            let width = self
+                .geoms
+                .iter()
+                .map(|row| row.rect.width())
+                .fold(viewport.width(), f32::max);
+            let next = self.scroll_offset?.x + step(viewport.width());
+            return Some(next.clamp(0., width - viewport.width()));
         };
-        let (row, overflow) = self
-            .geoms
-            .iter()
-            .filter(|g| g.side == side && g.line_no.is_some() && g.rect.intersects(viewport))
-            .map(|g| (g, g.galley.rect.width() - (g.rect.right() - g.text_left)))
-            .max_by(|a, b| a.1.total_cmp(&b.1))?;
+        let (row, overflow) = self.widest_split_row(side, viewport)?;
         let current = row.text_left - row.origin.x;
         let next = (current + step(row.rect.width())).clamp(0., overflow.max(0.));
         self.pan.split = Some((side, cursor, next));
         None
+    }
+
+    fn widest_split_row(
+        &self,
+        side: u8,
+        viewport: egui::Rect,
+    ) -> Option<(&crate::ui::RowGeom, f32)> {
+        self.geoms
+            .iter()
+            .filter(|g| g.side == side && g.line_no.is_some() && g.rect.intersects(viewport))
+            .map(|g| (g, g.galley.rect.width() - (g.rect.right() - g.text_left)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// A vertical jump or wider pane can leave no text at the old offset.
+    pub(super) fn constrain_split_pan(&mut self, ctx: &egui::Context) {
+        let Some((side, cursor, offset)) = self.pan.split else {
+            return;
+        };
+        let limit = self
+            .viewport
+            .and_then(|rect| self.widest_split_row(side, rect))
+            .map_or(0., |(_, overflow)| overflow.max(0.));
+        if offset > limit {
+            self.pan.split = Some((side, cursor, limit));
+            ctx.request_discard("split text now fits closer to the left edge");
+        }
     }
 }
 

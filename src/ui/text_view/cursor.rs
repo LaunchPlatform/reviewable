@@ -31,9 +31,6 @@ pub(super) fn split_offset(
     width: f32,
     side: u8,
 ) -> f32 {
-    if let Some(offset) = env.code.pan.offset(side) {
-        return offset;
-    }
     let target = env
         .code
         .source_flash
@@ -45,6 +42,8 @@ pub(super) fn split_offset(
             flash.columns(line, side, galley.end().index.0),
             ui.make_persistent_id(("source-pan", env.tab_id, side, line, col)),
         )
+    } else if let Some(offset) = env.code.pan.offset(side) {
+        return offset;
     } else if let Some(cursor) = env
         .zen_cursor
         .filter(|c| c.mode != LineMode::Lines && env.nav_split_focus == Some(side))

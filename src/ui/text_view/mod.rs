@@ -1205,6 +1205,7 @@ pub(super) fn show_diff(
         },
     );
     remember_scroll(env.code, viewport, offset);
+    env.code.constrain_split_pan(ui.ctx());
     paint_hunk_frame(ui, &layout, viewport, origin, diff_layout, env);
     env.code.sticky_rects = pinned_diff_rect(
         ui,

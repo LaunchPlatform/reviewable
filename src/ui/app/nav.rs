@@ -4850,13 +4850,21 @@ mod tests {
         assert_eq!(frame(&mut app, vec![plain(Key::Z), plain(Key::H)]), start);
         let half = frame(
             &mut app,
-            vec![plain(Key::Z), key_event(Key::L, Modifiers::SHIFT)],
+            vec![
+                plain(Key::Z),
+                plain(Key::ShiftLeft),
+                key_event(Key::L, Modifiers::SHIFT),
+            ],
         );
         assert!(half.x > right.x);
         assert_eq!(
             frame(
                 &mut app,
-                vec![plain(Key::Z), key_event(Key::H, Modifiers::SHIFT)]
+                vec![
+                    plain(Key::Z),
+                    plain(Key::ShiftRight),
+                    key_event(Key::H, Modifiers::SHIFT)
+                ]
             ),
             start
         );
@@ -4901,6 +4909,61 @@ mod tests {
         assert_eq!(after[1 - side], 0.);
         run_sized_frame(&ctx, &mut app, 600., vec![], 2.2);
         assert_eq!(offsets(&app), after);
+    }
+
+    #[test]
+    fn zen_right_keeps_short_rows_in_place_in_the_key_frame() {
+        let ctx = egui::Context::default();
+        let mut app = line_nav_app();
+        run_sized_frame(&ctx, &mut app, 600., vec![], 2.);
+        run_sized_frame(
+            &ctx,
+            &mut app,
+            600.,
+            vec![key_event(egui::Key::ArrowRight, egui::Modifiers::NONE)],
+            2.1,
+        );
+        let row = app.code.geoms.first().expect("visible line");
+        assert!((row.origin.x - row.text_left).abs() < 1.);
+    }
+
+    #[test]
+    fn zen_split_pan_releases_when_short_hunk_enters_view() {
+        let ctx = egui::Context::default();
+        let mut app = split_test_app();
+        let long = "abcdefghij".repeat(60);
+        let context = " context\n".repeat(60);
+        let patch = format!("@@ -1,62 +1,62 @@\n-old{long}\n+new{long}\n{context}-old\n+new\n");
+        app.session.as_mut().expect("session").center = Center::diff(
+            "src/lib.rs".into(),
+            crate::diff::parse_unified(&patch),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
+        app.apply_nav_key(NavKey::L, 1.);
+        run_sized_frame(&ctx, &mut app, 600., vec![], 2.);
+        run_sized_frame(
+            &ctx,
+            &mut app,
+            600.,
+            vec![key_event(egui::Key::ArrowRight, egui::Modifiers::NONE)],
+            2.1,
+        );
+        let side = app.nav_split_focus().expect("active pane");
+        let shift = |app: &ReviewApp, line| {
+            let row = app
+                .code
+                .geoms
+                .iter()
+                .find(|g| g.side == side && g.line_no == Some(line))
+                .expect("visible change");
+            row.text_left - row.origin.x
+        };
+        assert!(shift(&app, 1) > 1.);
+        app.apply_nav_key(NavKey::J, 2.2);
+        for step in 0..=12 {
+            run_sized_frame(&ctx, &mut app, 600., vec![], 2.2 + f64::from(step) * 0.05);
+        }
+        assert!(shift(&app, 62).abs() < 1.);
     }
 
     #[test]
