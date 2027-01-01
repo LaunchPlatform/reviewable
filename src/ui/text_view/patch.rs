@@ -2969,3 +2969,105 @@ fn intraline_washes_cover_only_replaced_columns_in_both_layouts() {
         output.drop_without_applying_deltas();
     }
 }
+#[test]
+fn unnumbered_hunk_context_is_not_a_function_definition() {
+    let index = crate::symbols::SymbolIndex::default();
+    let source = crate::analysis::interaction::SourceLine {
+        file: "lib.rs",
+        number: None,
+        diff_kind: Some(crate::diff::LineKind::Hunk),
+        text: "@@ -1 +1 @@ fn gone()",
+        tokens: &[],
+        index: Some(&index),
+    };
+    let hit = source.target(16);
+    assert!(
+        hit.is_none_or(|t| !t.actions.has_actions()),
+        "hunk label offered symbol actions"
+    );
+}
+
+#[test]
+fn documentation_binding_can_be_pinned_without_code_actions() {
+    let (labels, _) = binding_menu(1, 10);
+    assert!(labels.contains_key("Keep highlight"), "{labels:?}");
+    for name in [
+        "Open definition",
+        "References",
+        "Call path to here",
+        "Type unavailable",
+    ] {
+        assert!(!labels.keys().any(|s| s.ends_with(name)), "{labels:?}");
+    }
+}
+
+#[test]
+fn open_menu_rechecks_actions_when_the_index_changes() {
+    let (before, after) = binding_menu(2, 4);
+    // Menu labels include a leading icon. The hover toolbar may also be visible.
+    for name in ["Open definition", "Call path to here", "References"] {
+        let is_item = |label: &String| label != name && label.ends_with(name);
+        assert!(before.keys().any(is_item), "{before:?}");
+        assert!(!after.keys().any(is_item), "{after:?}");
+    }
+}
+
+#[cfg(test)]
+type MenuLabels = std::collections::HashMap<String, egui::Pos2>;
+
+#[cfg(test)]
+fn binding_menu(line: u32, column: usize) -> (MenuLabels, MenuLabels) {
+    let ctx = immediate_hover_context();
+    let path = "src/lib.rs";
+    let parsed = crate::diff::parse_unified(
+        "@@ -0,0 +1,2 @@\n+/// The `split` parameter.\n+fn show(split: bool) { drop(split); }",
+    );
+    let (colors, reviewed) = review_document(
+        path.into(),
+        path.into(),
+        "abc",
+        "def",
+        &parsed,
+        &AtomicBool::new(false),
+    );
+    let center = Center::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let mut viewer = PatchState {
+        document: Some(center.id()),
+        reviewed,
+        colors: Some(colors),
+        ..Default::default()
+    };
+    let frame = |v: &mut PatchState, events| hover_frame(&ctx, &center, v, events);
+    frame(&mut viewer, vec![]);
+    let row = viewer
+        .code
+        .geoms
+        .iter()
+        .find(|g| g.line_no == Some(line))
+        .unwrap();
+    let pos = row.origin
+        + row
+            .galley
+            .pos_from_cursor(egui::text::CCursor::new(column))
+            .center()
+            .to_vec2();
+    for pressed in [true, false] {
+        frame(
+            &mut viewer,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Secondary,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    frame(&mut viewer, vec![]);
+    let labels = frame(&mut viewer, vec![]);
+    viewer.reviewed.current = Arc::default();
+    let updated = frame(&mut viewer, vec![]);
+    (labels, updated)
+}

@@ -5357,6 +5357,7 @@ fn underline_names(
         text,
         tokens,
         file,
+        diff_kind: None,
         number: Some(line),
         index: Some(index),
     };

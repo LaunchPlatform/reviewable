@@ -1406,13 +1406,12 @@ struct GutterDrag {
 #[derive(Clone)]
 struct MenuIdent {
     view_key: String,
-    name: String,
     file: String,
     line: Option<u32>,
-    column: Option<u32>,
-    role: NameRole,
+    diff_kind: Option<crate::diff::LineKind>,
+    text: std::sync::Arc<str>,
+    start: usize,
     inspection_source: Option<inspection::InspectionSource>,
-    actions: crate::analysis::interaction::Actions,
 }
 
 enum MenuPick {

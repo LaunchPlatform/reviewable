@@ -90,6 +90,7 @@ pub(crate) struct Target<'a> {
 pub(crate) struct SourceLine<'a> {
     pub file: &'a str,
     pub number: Option<u32>,
+    pub diff_kind: Option<crate::diff::LineKind>,
     pub text: &'a str,
     pub tokens: &'a [TokenSpan],
     pub index: Option<&'a SymbolIndex>,
@@ -133,7 +134,22 @@ impl<'a> SourceLine<'a> {
         ) != Kind::Text
     }
 
+    /// A resolved documentation mention can be pinned even when the menu
+    /// has no navigation actions. Only look up the address for an open menu.
+    pub(crate) fn menu_target(self, cursor: usize) -> Option<(Target<'a>, Option<String>)> {
+        let target = self.target(cursor)?;
+        let pin = self.indexed().and_then(|(index, line)| {
+            index.symbol_address(self.file, line, target.column, target.name)
+        });
+        Some((target, pin))
+    }
+
     pub(crate) fn target(self, cursor: usize) -> Option<Target<'a>> {
+        if self.diff_kind == Some(crate::diff::LineKind::Hunk)
+            || (self.number.is_none() && self.diff_kind != Some(crate::diff::LineKind::Removed))
+        {
+            return None;
+        }
         let (name, start, end) = word_at(self.text, cursor)?;
         let column = column_byte(self.text, start);
         let indexed = self.indexed();
@@ -279,6 +295,7 @@ mod tests {
         let index = index_repo(&dir);
         let source = SourceLine {
             file: path,
+            diff_kind: None,
             number: Some(1),
             text,
             tokens: &[],
@@ -324,6 +341,7 @@ mod tests {
             let line = SourceLine {
                 file,
                 text,
+                diff_kind: None,
                 number: Some(457),
                 tokens: &colors.lines[0],
                 index: None,
@@ -347,6 +365,7 @@ mod tests {
         let line = SourceLine {
             file,
             text,
+            diff_kind: None,
             number: Some(1),
             tokens: &colors.lines[0],
             index: Some(&index),

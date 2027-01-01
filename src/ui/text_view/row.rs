@@ -560,6 +560,7 @@ fn source_line<'a>(
     SourceLine {
         text: span.text,
         number: span.nav_line,
+        diff_kind: span.kind,
         file,
         tokens: span.tokens,
         index,
@@ -603,16 +604,15 @@ fn inspect_span_ident(
     let column = span.nav_line.map(|_| target.column);
     let name = target.name.to_owned();
     let role = target.role;
-    if response.secondary_clicked() && actions.has_navigation() {
+    if response.secondary_clicked() {
         env.code.menu_ident = Some(MenuIdent {
             view_key: env.code.view_key.clone(),
-            name: name.clone(),
             file: ctx.file.to_owned(),
             line: span.nav_line,
-            column,
-            role,
+            diff_kind: span.kind,
+            text: Arc::from(span.text),
+            start,
             inspection_source,
-            actions,
         });
         *saw_secondary_ident = true;
     }
@@ -668,62 +668,62 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
         let mut showed_colors = false;
         if let Some(ident) = env.code.menu_ident.clone()
             && ident.view_key == env.code.view_key
+            && let Some((target, pin)) = menu_target(env, &ident)
         {
-            // Queries use the pane path. Queued commands retain the displayed
-            // diff path and translate it once when applied.
-            let (index, file) = env.source(ident.inspection_source, &ident.file);
-            if ident.actions.calls && kit::menu_button(ui, "path", "Call path to here").clicked() {
+            let column = ident.line.map(|_| target.column);
+            if target.actions.calls && kit::menu_button(ui, "path", "Call path to here").clicked() {
                 env.code.menu_pick = Some(MenuPick::CallPath {
-                    name: ident.name.clone(),
+                    name: target.name.to_owned(),
                     file: ident.file.clone(),
                     line: ident.line,
-                    column: ident.column,
-                    role: ident.role,
+                    column,
+                    role: target.role,
                     inspection_source: ident.inspection_source,
                 });
                 ui.close();
             }
-            if ident.actions.references
+            if target.actions.references
                 && kit::menu_button(ui, "list-magnifying-glass", "References").clicked()
             {
                 env.code.menu_pick = Some(MenuPick::References {
-                    name: ident.name.clone(),
+                    name: target.name.to_owned(),
                     file: ident.file.clone(),
                     line: ident.line,
-                    column: ident.column,
-                    role: ident.role,
+                    column,
+                    role: target.role,
                     inspection_source: ident.inspection_source,
                 });
                 ui.close();
             }
-            if ident.actions.definition
+            if target.actions.definition
                 && kit::menu_button(ui, "arrow-square-out", "Open definition").clicked()
             {
                 env.code.menu_pick = Some(MenuPick::Open {
-                    name: ident.name.clone(),
+                    name: target.name.to_owned(),
                     file: ident.file.clone(),
                     line: ident.line,
-                    column: ident.column,
+                    column,
                     new_tab: false,
-                    role: ident.role,
+                    role: target.role,
                     inspection_source: ident.inspection_source,
                 });
                 ui.close();
             }
-            if ident.actions.definition && kit::menu_button(ui, "tabs", "Open in new tab").clicked()
+            if target.actions.definition
+                && kit::menu_button(ui, "tabs", "Open in new tab").clicked()
             {
                 env.code.menu_pick = Some(MenuPick::Open {
-                    name: ident.name.clone(),
+                    name: target.name.to_owned(),
                     file: ident.file.clone(),
                     line: ident.line,
-                    column: ident.column,
+                    column,
                     new_tab: true,
-                    role: ident.role,
+                    role: target.role,
                     inspection_source: ident.inspection_source,
                 });
                 ui.close();
             }
-            if let Some(address) = menu_pin_address(index, file, &ident) {
+            if let Some(address) = pin {
                 showed_colors = true;
                 ui.separator();
                 let current = pinned_color(env.pins, &ident.file, &address);
@@ -953,12 +953,22 @@ pub(super) fn paint_row(
     hit
 }
 
-/// The symbol under the pointer, when that name resolves to one address.
-fn menu_pin_address(index: Option<&SymbolIndex>, file: &str, ident: &MenuIdent) -> Option<String> {
-    let index = index?;
-    let line = ident.line?;
-    let column = ident.column?;
-    index.symbol_address(file, line, column, &ident.name)
+/// A background analysis update can replace the index while this menu is
+/// open. Keep the clicked text and location, then refresh the available actions.
+fn menu_target<'a, 'b: 'a>(
+    env: &PaintEnv<'b>,
+    ident: &'a MenuIdent,
+) -> Option<(crate::analysis::interaction::Target<'a>, Option<String>)> {
+    let (index, file) = env.source(ident.context_pane, &ident.file);
+    let source = SourceLine {
+        index,
+        file,
+        number: ident.line,
+        diff_kind: ident.diff_kind,
+        text: &ident.text,
+        tokens: &[],
+    };
+    source.menu_target(ident.start)
 }
 
 fn pinned_color(pins: &[SymbolPin], file: &str, address: &str) -> Option<PinColor> {
