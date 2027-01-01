@@ -79,7 +79,7 @@ pub(in crate::ui) fn anchor(
     } else if state
         .mapped
         .and_then(|m| m.rows.get(crate::idx(end.saturating_sub(1))))
-        .is_some_and(|r| r.single_or_left_line == Some(end) && r.unified_before_line.is_none())
+        .is_some_and(|r| r.single_or_left_line == Some(end) && r.unified_before_anchor.is_none())
     {
         Anchor::Added
     } else {

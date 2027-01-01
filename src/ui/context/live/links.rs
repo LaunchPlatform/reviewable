@@ -26,7 +26,7 @@ impl Github {
         let doc = reference.map(|r| &r.document).or(active).or(page);
         let original = reference.and_then(|r| r.lines.as_ref()).map_or_else(
             || source.is_some_and(|s| s.whole_side() == SourceSide::Before),
-            |r| r.is_before(),
+            super::super::Range::is_before,
         );
         // A bare path:line has no unique destination across revisions.
         doc.and_then(|doc| {
@@ -43,7 +43,7 @@ impl Github {
             quotes.iter().filter_map(|q| q.target.as_deref()).all(|q| {
                 Self::capture(
                     &q.document,
-                    if q.lines.as_ref().is_some_and(|r| r.is_before()) {
+                    if q.lines.as_ref().is_some_and(super::super::Range::is_before) {
                         SourceSide::Before
                     } else {
                         SourceSide::After

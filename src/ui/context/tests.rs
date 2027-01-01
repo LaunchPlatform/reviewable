@@ -645,9 +645,12 @@ fn annotation_collapse_tracks_the_card_edge_across_reply_states() {
         draft_focus: &mut false,
     };
     let (thread, whole_file) = super::with(&ctx, |s| {
-        s.document = Some(document());
+        let mut doc = document();
+        doc.view.kind = ViewKind::File;
+        doc.view.endpoints = None;
+        s.document = Some(doc);
         s.compose(Some(Range {
-            source_side: Some(crate::diff::SourceSide::After),
+            source_side: None,
             start: 103,
             end: 114,
         }));

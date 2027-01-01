@@ -217,7 +217,7 @@ impl State {
             ) {
                 Ok(w) => self.source_index.loader = Some(w),
                 Err(_) => {
-                    self.source_index.error = Some("Could not start the PR source tree worker.")
+                    self.source_index.error = Some("Could not start the PR source tree worker.");
                 }
             }
         }

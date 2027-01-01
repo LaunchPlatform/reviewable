@@ -26,7 +26,7 @@ pub(super) struct CodeRow {
     pub(super) right_line: Option<u32>,
     /// Before line number of a unified context row. Deletion anchors use
     /// [`MappedRows::omitted`] instead.
-    pub(super) unified_before_line: Option<u32>,
+    pub(super) unified_before_anchor: Option<u32>,
 }
 
 /// Rows actually drawn, plus Before lines omitted in Unified.
@@ -162,7 +162,7 @@ pub(super) fn map_unified_model(model: &UnifiedModel) -> MappedRows {
         .map(|row| CodeRow {
             single_or_left_line: row.new_no,
             right_line: None,
-            unified_before_line: row.old_no,
+            unified_before_anchor: row.old_no,
         })
         .collect();
     MappedRows {
@@ -183,7 +183,7 @@ pub(super) fn map_split(rows: &[SplitRow]) -> MappedRows {
         .map(|row| CodeRow {
             single_or_left_line: row.left_no,
             right_line: row.right_no,
-            unified_before_line: None,
+            unified_before_anchor: None,
         })
         .collect();
     MappedRows {
@@ -198,7 +198,7 @@ pub(super) fn map_file(line_count: usize) -> MappedRows {
         .map(|index| CodeRow {
             single_or_left_line: u32::try_from(index).ok().map(|line| line.saturating_add(1)),
             right_line: None,
-            unified_before_line: None,
+            unified_before_anchor: None,
         })
         .collect();
     MappedRows {
@@ -344,7 +344,7 @@ fn find_row(mapped: &MappedRows, note: &LineAttachment) -> Option<usize> {
         return mapped
             .rows
             .iter()
-            .rposition(|row| row.unified_before_line == Some(line));
+            .rposition(|row| row.unified_before_anchor == Some(line));
     }
     if let Some(row) = mapped
         .rows
@@ -426,7 +426,7 @@ mod tests {
             let mut mapped = map_file(2);
             mapped.columns = columns;
             mapped.rows[0].right_line = Some(1);
-            mapped.rows[0].unified_before_line = Some(1);
+            mapped.rows[0].unified_before_anchor = Some(1);
             let notes = [
                 note(1, 1, 1, After),
                 note(2, 0, 2, After),
@@ -646,12 +646,12 @@ mod tests {
                 super::CodeRow {
                     single_or_left_line: Some(4),
                     right_line: Some(10),
-                    unified_before_line: None,
+                    unified_before_anchor: None,
                 },
                 super::CodeRow {
                     single_or_left_line: None,
                     right_line: Some(11),
-                    unified_before_line: None,
+                    unified_before_anchor: None,
                 },
             ],
             omitted: Vec::new(),

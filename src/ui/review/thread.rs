@@ -556,6 +556,7 @@ pub(in crate::ui) fn red(ui: &Ui) -> Color32 {
 }
 
 pub(in crate::ui) enum Anchor {
+    File,
     Deleted,
     Added,
     Before,
@@ -565,6 +566,7 @@ pub(in crate::ui) enum Anchor {
 impl Anchor {
     pub(super) fn label(self, ui: &Ui, start: u32, end: u32) -> (RichText, &'static str) {
         let (prefix, color, hint) = match self {
+            Self::File => ("Line", accent(ui), "Highlight line"),
             Self::Added => ("Added line", green(ui), "Highlight added lines"),
             Self::Deleted => (
                 "Deleted line",

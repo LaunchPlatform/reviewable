@@ -1280,6 +1280,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut doc = crate::ui::context::tests::document();
         doc.view = crate::ui::pulls::State::sample().snapshot().unwrap();
+        doc.view.kind = crate::shell::ViewKind::PullDiff(248);
         doc.view.requested_head = "c".repeat(40);
         doc.view.requested_base = "b".repeat(40);
         doc.before_oid = Some("a".repeat(40));

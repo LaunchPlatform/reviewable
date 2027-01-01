@@ -1802,7 +1802,7 @@ fn third() -> bool {
 }
 
 #[test]
-fn split_occurrence_ignores_a_unified_before_line_that_reuses_the_number() {
+fn split_occurrence_ignores_a_unified_before_anchor_that_reuses_the_number() {
     let source = "\
 pub enum DeferredNavLoad {
     Branch(String),

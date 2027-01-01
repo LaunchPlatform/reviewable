@@ -866,13 +866,10 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                     |ui| !n.collapsed && note_reply(ui, actions, n, &turns),
                     |ui| {
                         if let Some(r) = &n.location.lines {
-                            let origin = if r.is_before() {
-                                SourceSide::Before
-                            } else {
-                                SourceSide::After
-                            };
-                            if review::saved::anchor(state, origin, r.end).link(ui, r.start, r.end)
-                            {
+                            let anchor = r.source_side.map_or(thread::Anchor::File, |side| {
+                                review::saved::anchor(state, side, r.end)
+                            });
+                            if anchor.link(ui, r.start, r.end) {
                                 s.jump = Some(n.location.clone());
                             }
                         } else {
