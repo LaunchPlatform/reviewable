@@ -111,6 +111,27 @@ Ask AI. For a missing model, check `codex` records with `event` set to
 model names. For Codex, `active` counts registered models. With a remembered
 sign-in, it can be positive while `signed_in` is false. **Send**, **Retry**
 and **Refresh models** can open and verify the CLI connection.
+While signed in, `login_saved` reports whether the live connection has saved
+its current credentials. Before connecting, use the startup records below.
+
+To investigate a missing selection, capture startup and open **AI models**
+before signing in again. Note which provider is affected and its status.
+If offered, try **Refresh models** once. This checks the connection without
+sending review code. For Windows previews, see the [preview launcher](../README.md#preview-a-trusted-github-branch-or-pull-request-on-windows).
+
+Check the `codex` protocol records for these markers.
+
+- `login approval_unavailable` means the local approval was missing or could
+  not be read safely. `login no_reference` means it had no saved sign-in.
+- `login reference_found` means a saved reference was found. It does not
+  establish that the credential is still available. Compare `saved` (selected
+  model count) with `active` before and after refreshing.
+- After `login resume_started`, a failure marker can identify an executable
+  check, a changed reference, a keyring read or a launch failure.
+  `login resume_failed` follows a failed connection check after launch.
+- `login keyring_write_failed` or `login keyring_update_failed` indicates
+  that the keyring could not save a new or refreshed credential.
+
 For a failed turn, find the last `reject` or `transport` line
 before `session closing`. For example, `invalid stream_thread_mismatch`
 means a notification carried a different thread ID. An `account/read`

@@ -5,6 +5,7 @@ use super::{
     AtomicBool, Checkout, CliProvider, Installation, Ordering, Path, PathBuf, Record, Result,
     directory, load, location, lock, select, write,
 };
+use crate::codex::trace::event;
 use crate::connection::Connection;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -71,9 +72,15 @@ impl SavedLogin {
     /// Look up only the approval reference. Call on a worker at window startup.
     #[must_use]
     pub fn find(root: &Checkout) -> Option<Self> {
-        load(&directory().ok()?, root, CliProvider::Codex)?
-            .login
-            .map(Self)
+        let record = directory()
+            .ok()
+            .and_then(|dir| load(&dir, root, CliProvider::Codex));
+        event(match &record {
+            None => "login approval_unavailable",
+            Some(record) if record.login.is_some() => "login reference_found",
+            Some(_) => "login no_reference",
+        });
+        record?.login.map(Self)
     }
 
     /// Remove this login, retaining executable approval and model choices.
@@ -89,6 +96,7 @@ impl SavedLogin {
     /// # Errors
     /// Rejects changed installations, inaccessible credentials and failed account checks.
     pub fn resume(&self, root: &Checkout, cancel: &AtomicBool) -> Result<Connection> {
+        event("login resume_started");
         restore(directory()?, root, cancel, Box::new(Keyring), &self.0)
     }
 }
@@ -116,19 +124,35 @@ fn restore(
     vault: Box<dyn Vault>,
     id: &str,
 ) -> Result<Connection> {
-    let record = load(&dir, root, CliProvider::Codex).ok_or(CHANGED)?;
+    let record = load(&dir, root, CliProvider::Codex).ok_or_else(|| {
+        event("login approval_unavailable");
+        CHANGED
+    })?;
     if record.login.as_deref() != Some(id) {
+        event("login reference_changed");
         return Err(CHANGED);
     }
-    let cli = select(CliProvider::Codex, None, root, cancel, Some(&record)).candidate?;
+    let cli = select(CliProvider::Codex, None, root, cancel, Some(&record))
+        .candidate
+        .inspect_err(|_| event("login executable_unavailable"))?;
     if !cli.approved() {
+        event("login executable_unapproved");
         return Err(CHANGED);
     }
-    let secret: Secret = serde_json::from_str(&vault.read(id)?).map_err(|_| UNAVAILABLE)?;
+    let value = vault
+        .read(id)
+        .inspect_err(|_| event("login keyring_read_failed"))?;
+    let secret: Secret = serde_json::from_str(&value).map_err(|_| {
+        event("login invalid_record");
+        UNAVAILABLE
+    })?;
     if secret.installation != record || secret.auth.is_empty() {
+        event("login invalid_record");
         return Err(CHANGED);
     }
-    let process = cli.launch_with_auth(root, cancel, Some(&secret.auth))?;
+    let process = cli
+        .launch_with_auth(root, cancel, Some(&secret.auth))
+        .inspect_err(|_| event("login launch_failed"))?;
     let login = Login {
         dir,
         root: root.clone(),
@@ -137,6 +161,7 @@ fn restore(
         previous: Some(secret),
     };
     Connection::start(process, cancel, Some(login), |_| Err(UNAVAILABLE))
+        .inspect_err(|_| event("login resume_failed"))
 }
 
 pub(crate) struct Login {
@@ -193,10 +218,13 @@ impl Login {
             }
             location(&self.dir, &self.root, CliProvider::Codex)?;
             previous.auth = auth;
-            return self.vault.put(
-                id,
-                &serde_json::to_string(previous).map_err(|_| UNAVAILABLE)?,
-            );
+            return self
+                .vault
+                .put(
+                    id,
+                    &serde_json::to_string(previous).map_err(|_| UNAVAILABLE)?,
+                )
+                .inspect_err(|_| event("login keyring_update_failed"));
         }
         let id = uuid::Uuid::new_v4().to_string();
         let old = self.record.login.replace(id.clone());
@@ -205,10 +233,12 @@ impl Login {
             account: account.into(),
             auth,
         };
-        self.vault.put(
-            &id,
-            &serde_json::to_string(&secret).map_err(|_| UNAVAILABLE)?,
-        )?;
+        self.vault
+            .put(
+                &id,
+                &serde_json::to_string(&secret).map_err(|_| UNAVAILABLE)?,
+            )
+            .inspect_err(|_| event("login keyring_write_failed"))?;
         // Recheck after the potentially interactive vault operation. Never
         // publish a credential reference into a newly excluded directory.
         if cancel.load(Ordering::Relaxed)

@@ -270,6 +270,18 @@ python -I scripts/preview.py --install
 .\preview
 ```
 
+To [capture diagnostics](docs/diagnostics.md#capture-one-run-for-sharing)
+for one preview, use a new file outside the checkout. Reinstall the launcher
+after updating `scripts/preview.py` so the local copy accepts `--log-file`.
+
+```powershell
+$log = Join-Path $HOME "reviewable-$(Get-Date -Format yyyyMMdd-HHmmss).jsonl"
+.\preview 123 --log-file "$log"
+```
+
+The app writes the file locally. Close the preview and review it before sharing.
+Omit `--log-file` on the next run to stop capturing.
+
 Only preview code you trust. Cargo can execute code from the target during
 the build. Close the previous preview first. The command fetches the PR head
 or remote branch from `github.com` (or `origin` if absent), stashes staged,

@@ -60,6 +60,7 @@ pub(crate) struct Models {
     pub signed_in: bool,
     pub saved: usize,
     pub active: usize,
+    pub login_saved: bool,
 }
 
 impl Models {
@@ -271,8 +272,10 @@ mod tests {
         use std::sync::atomic::AtomicBool;
         const CHILD: &str = "REVIEWABLE_CODEX_LOG_TEST_CHILD";
         if std::env::var_os(CHILD).is_none() {
+            let data = tempfile::tempdir().unwrap();
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "diagnostics::capture::tests::file_contains_dispatch_decisions_without_wire_values"])
+                .env("XDG_DATA_HOME", data.path())
                 .env(CHILD, "1")
                 .env_remove("REVIEWABLE_CODEX_TRACE")
                 .status().unwrap();
@@ -295,19 +298,41 @@ echo '{"method":"PRIVATE-method","params":{"threadId":"PRIVATE-id","delta":"PRIV
         assert!(!enabled());
         let guard = start(&path).unwrap();
         let cancel = AtomicBool::new(false);
+        #[cfg(target_os = "linux")]
+        {
+            use reviewable_ai::installation::SavedLogin;
+            let root = repo.as_path().into();
+            assert!(SavedLogin::find(&root).is_none());
+            let approvals = Path::new(&std::env::var_os("XDG_DATA_HOME").unwrap())
+                .join("reviewable/cli-approvals");
+            std::fs::create_dir_all(&approvals).unwrap();
+            let mut file = tempfile::NamedTempFile::new_in(&approvals).unwrap();
+            file.write_all(br#"{"provider":"codex","entry":"/missing/PRIVATE-cli","target":"/missing/PRIVATE-cli","identity":[0,0,0,0],"login":"PRIVATE-reference"}"#).unwrap();
+            file.persist_noclobber(approvals.join("codex.json"))
+                .unwrap();
+            let login = SavedLogin::find(&root).unwrap();
+            assert!(login.resume(&root, &cancel).is_err());
+        }
         let process = Process::launch(CliProvider::Codex, &cli, &repo, &cancel).unwrap();
         assert!(Codex::probe(process, &cancel).is_err());
         Models {
             signed_in: false,
             saved: 2,
             active: 0,
+            login_saved: false,
         }
         .record();
         drop(guard);
         let log = std::fs::read_to_string(&path).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            assert!(log.contains("login approval_unavailable"));
+            assert!(log.contains("login reference_found"));
+            assert!(log.contains("login executable_unavailable"));
+        }
         assert!(log.contains("out request initialize"));
         assert!(log.contains("in notification unknown") && log.contains(" reject"));
-        assert!(log.contains(r#""signed_in":false,"saved":2,"active":0"#));
+        assert!(log.contains(r#""signed_in":false,"saved":2,"active":0,"login_saved":false"#));
         assert!(log.ends_with("{\"event\":\"capture_end\",\"dropped\":0}\n"));
         assert!(!log.contains("PRIVATE"));
         assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);

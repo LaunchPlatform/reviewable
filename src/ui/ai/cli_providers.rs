@@ -903,6 +903,11 @@ impl CliProviders {
                 signed_in: self.codex.account.is_some(),
                 saved: registry.cli_providers.codex.selected_model_ids.len(),
                 active: self.codex.registered.len(),
+                login_saved: self
+                    .codex
+                    .connection
+                    .as_ref()
+                    .is_some_and(Connection::saved_login),
             };
             if self.logged_models != Some(current) {
                 self.logged_models = Some(current);
