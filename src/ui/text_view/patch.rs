@@ -24,10 +24,11 @@ pub(super) struct Reviewed {
     pub(super) old_path: String,
 }
 
-struct Jump {
-    pane: ContextPane,
-    line: u32,
-    span: Option<(usize, usize)>,
+#[derive(Clone, Copy)]
+pub(in crate::ui) struct Jump {
+    pub(in crate::ui) pane: ContextPane,
+    pub(in crate::ui) line: u32,
+    pub(in crate::ui) span: Option<(usize, usize)>,
 }
 
 impl Jump {
@@ -97,7 +98,11 @@ pub(in crate::ui) struct PatchState {
     reviewed: Reviewed,
     panes: panel::ContextPanes,
     interactions: inspection::Interactions,
+    // Paint consumes the scroll independently of the shell consuming the visit.
+    // Replaying history schedules only the scroll.
     jump: Option<Jump>,
+    pub(in crate::ui) local_visit: Option<Jump>,
+    pub(in crate::ui) departure: Option<(ContextPane, u32)>,
     pulse: Option<crate::ui::NavLinePulse>,
     colors: Option<FileHighlights>,
     pub(in crate::ui) split: bool,
@@ -396,7 +401,7 @@ impl PatchState {
         }
         book.finish_selection(&mut self.nav);
         if let Some(jump) = book.annotation_jump() {
-            self.jump = Some(jump);
+            self.jump_locally(jump);
             ui.ctx().request_repaint();
         }
         self.record_frames(mode, layout);
@@ -578,6 +583,15 @@ impl PatchState {
                 | Cmd::ScrollToComment { row, .. }
                 | Cmd::RevealScope { row, .. } => {
                     if let Cmd::RevealScope { side, line, .. } = cmd {
+                        self.local_visit = Some(Jump {
+                            pane: if side == Some(0) {
+                                ContextPane::Before
+                            } else {
+                                ContextPane::Current
+                            },
+                            line,
+                            span: None,
+                        });
                         self.pulse = Some(crate::ui::NavLinePulse::jump(
                             side,
                             line,
@@ -648,7 +662,7 @@ impl PatchState {
             if (hit.jump || hit.new_tab)
                 && let Some(symbol) = &info.best
             {
-                self.definition(path, pane, symbol, hit.new_tab.into());
+                self.definition(path, pane, symbol, hit.new_tab.into(), hit.line);
                 ui.ctx().request_repaint();
             }
             if hit.jump || hit.new_tab || ui.input(|i| i.pointer.primary_clicked()) {
@@ -1328,6 +1342,84 @@ fn renamed(before: &str, after: &str) -> crate::git::ChangedFile {
     }
 }
 
+#[cfg(test)]
+impl PatchState {
+    pub(in crate::ui) fn open_before_reference(&mut self, path: &str, start: usize) {
+        let event = ContextEvent::OpenReference {
+            pane: ContextPane::Before,
+            path: path.into(),
+            line: 1,
+            name: "go".into(),
+            start,
+            end: start + 2,
+        };
+        assert!(self.follow_link(
+            &event,
+            crate::ui::context::widgets::Tab::References,
+            &mut panel::ContextUiState::default(),
+            path
+        ));
+    }
+
+    pub(in crate::ui) fn ctrl_click_in_diff(
+        &mut self,
+        center: &Center,
+        side: u8,
+        line: u32,
+        col: usize,
+    ) {
+        let Center::Diff { path, parsed, .. } = center else {
+            panic!("expected diff")
+        };
+        let (colors, reviewed) = review_document(
+            path.clone(),
+            path.clone(),
+            "abc",
+            "def",
+            parsed,
+            &AtomicBool::new(false),
+        );
+        self.document = Some(center.id());
+        self.reviewed = reviewed;
+        self.colors = Some(colors);
+        let ctx = egui::Context::default();
+        hover_frame(&ctx, center, self, vec![]);
+        let row = self
+            .code
+            .geoms
+            .iter()
+            .find(|g| g.side == side && g.line_no == Some(line))
+            .unwrap();
+        let pos = row.origin
+            + row
+                .galley
+                .pos_from_cursor(egui::text::CCursor::new(col))
+                .center()
+                .to_vec2();
+        for pressed in [true, false] {
+            hover_frame(
+                &ctx,
+                center,
+                self,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::ModifiersChanged(egui::Modifiers::CTRL),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::CTRL,
+                    },
+                ],
+            );
+        }
+        assert!(
+            self.jump.is_some(),
+            "Ctrl+click resolved a local definition"
+        );
+    }
+}
+
 #[test]
 fn pr_context_inspects_both_sides_of_a_renamed_file() {
     let ctx = egui::Context::default();
@@ -1905,20 +1997,7 @@ fn pr_reference_selects_the_exact_occurrence_in_the_before_pane() {
         document: Some(center.id()),
         ..Default::default()
     };
-    let event = ContextEvent::OpenReference {
-        pane: ContextPane::Before,
-        path: "lib.rs".into(),
-        line: 1,
-        name: "go".into(),
-        start: 15,
-        end: 17,
-    };
-    assert!(viewer.follow_link(
-        &event,
-        crate::ui::context::widgets::Tab::References,
-        &mut panel::ContextUiState::default(),
-        "lib.rs"
-    ));
+    viewer.open_before_reference("lib.rs", 15);
     egui::Context::default()
         .run_ui(egui::RawInput::default(), |ui| {
             viewer.show(ui, &center, None, None, ("abc", "def"), &|_| None);

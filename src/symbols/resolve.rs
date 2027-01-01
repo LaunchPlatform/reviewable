@@ -270,6 +270,21 @@ impl SymbolIndex {
                         && (symbol.role != reviewable_model::model::ROLE_TYPE_PARAM
                             || (symbol.name_byte..symbol.span_end).contains(&byte))
                 });
+                // An inherent impl is indexed as a container for its methods.
+                // Its header uses the type declared in the enclosing module.
+                if self.files[file_index].grammar == "rust"
+                    && let ResolvedId::Unique(id) = kept
+                    && let Some(container) = packed.symbols.get(crate::idx(id))
+                    && container.kind == reviewable_model::model::KIND_IMPL
+                    && container.name_byte == byte
+                {
+                    use reviewable_model::model::{KIND_ENUM, KIND_STRUCT, KIND_TYPE, KIND_UNION};
+                    let declaration = resolve_kept(packed, name_id, byte, |s| {
+                        s.parent == container.parent
+                            && matches!(s.kind, KIND_STRUCT | KIND_ENUM | KIND_UNION | KIND_TYPE)
+                    });
+                    return self.finish_same_file(name, role, file_index, declaration);
+                }
                 if let Some(resolved) = self.finish_same_file(name, role, file_index, kept) {
                     return Some(resolved);
                 }

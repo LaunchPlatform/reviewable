@@ -53,12 +53,24 @@ impl PatchState {
         pane: ContextPane,
         symbol: &crate::symbols::Symbol,
         target: crate::ui::tabs::TabTarget,
+        from: Option<u32>,
     ) {
         let (index, _) = self.reviewed.source(pane, current);
         let line = index
             .definition_mark(&symbol.address)
             .map_or(symbol.start_line, |mark| mark.line);
-        let path = symbol.path.as_str();
+        self.definition_at(current, pane, &symbol.path, line, target, from);
+    }
+
+    fn definition_at(
+        &mut self,
+        current: &str,
+        pane: ContextPane,
+        path: &str,
+        line: u32,
+        target: crate::ui::tabs::TabTarget,
+        from: Option<u32>,
+    ) {
         if matches!(target, crate::ui::tabs::TabTarget::NewTab) {
             self.definition_tab = Some((
                 pane,
@@ -69,6 +81,7 @@ impl PatchState {
                 },
             ));
         } else {
+            self.departure = from.map(|line| (pane, line));
             self.go_to(current, pane, path, line, None);
         }
     }
@@ -87,8 +100,13 @@ impl PatchState {
                 span,
             });
         } else {
-            self.jump = Some(super::Jump { pane, line, span });
+            self.jump_locally(super::Jump { pane, line, span });
         }
+    }
+
+    pub(super) fn jump_locally(&mut self, jump: super::Jump) {
+        self.local_visit = Some(jump);
+        self.jump = Some(jump);
     }
 
     pub(in crate::ui) fn take_context_request(&mut self) -> bool {
@@ -161,7 +179,15 @@ impl PatchState {
             if let Some(view) = crate::shell::ViewSnapshot::dependency(target) {
                 self.dependency_tab = Some(Box::new(view));
             } else {
-                self.go_to(path, ContextPane::Current, &target.path, target.line, None);
+                let from = self.code.type_hover.as_ref().map(|pending| pending.line);
+                self.definition_at(
+                    path,
+                    ContextPane::Current,
+                    &target.path,
+                    target.line,
+                    crate::ui::tabs::TabTarget::Current,
+                    from,
+                );
             }
             return true;
         }
@@ -187,7 +213,16 @@ impl PatchState {
                 };
                 let view =
                     call_path::CallPathView::new(index.call_path_for(&symbol.address), index);
+                let target = (symbol.path.clone(), symbol.start_line);
                 panel::place_indexed_path(&mut self.panes, pane, view, &self.reviewed.current);
+                self.definition_at(
+                    path,
+                    pane,
+                    &target.0,
+                    target.1,
+                    crate::ui::tabs::TabTarget::Current,
+                    *line,
+                );
             }
             Cmd::References {
                 name,
@@ -213,7 +248,7 @@ impl PatchState {
             } => {
                 let info = CursorInfo::resolve(index, name, file, *line, *column, *role);
                 if let Some(symbol) = &info.best {
-                    self.definition(path, pane, symbol, (*new_tab).into());
+                    self.definition(path, pane, symbol, (*new_tab).into(), *line);
                 }
                 panel::place_context_click(&mut self.panes, pane, info);
                 return true;

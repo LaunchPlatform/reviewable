@@ -20,7 +20,7 @@ enum Stage {
 pub(super) struct Pending {
     client: Weak<Client>,
     file: String,
-    line: u32,
+    pub(super) line: u32,
     column: u32,
     since: Instant,
     ticket: Option<Ticket>,
