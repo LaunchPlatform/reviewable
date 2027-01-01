@@ -149,6 +149,7 @@ impl Location {
 }
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
 pub(in crate::ui) enum Status {
+    Queued,
     Pending,
     Complete,
     Cancelled,
@@ -179,6 +180,15 @@ enum Intent {
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Message {
+    // Preserve the exact prefix in memory without persisting extra source.
+    #[serde(skip)]
+    prompt: Option<Arc<str>>,
+    #[serde(default)]
+    conversational: bool,
+    #[serde(skip)]
+    edit: Option<String>,
+    #[serde(skip)]
+    retry_of: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     quotes: Vec<quotes::Quote>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -300,6 +310,10 @@ impl Book {
         self.next += 1;
         let model = input.model;
         self.sessions.submit(Message {
+            prompt: None,
+            conversational: true,
+            edit: None,
+            retry_of: None,
             next: None,
             resume: None,
             hover: None,
@@ -449,8 +463,6 @@ impl State {
         intent: Intent,
         resume: Option<live::Cursor>,
     ) {
-        let model = input.model;
-        let q = input.draft.clone();
         let id = self.book.submit(thread, input);
         if let Some(message) = self.book.message(id) {
             message.resume = resume;
@@ -465,8 +477,7 @@ impl State {
         }
         self.open = true;
         self.dirty = true;
-        self.reveal_chat = Some(id);
-        self.prepare_live(ctx, id, model, thread, q);
+        self.enqueue(ctx, id);
     }
     fn complete(&mut self, id: u64, result: Reply) {
         if let Some(m) = self.book.message(id)
@@ -571,6 +582,7 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
             )
         });
         s.poll_live();
+        s.advance_queue(ctx);
         s.dirty |= s
             .settings
             .subscriptions

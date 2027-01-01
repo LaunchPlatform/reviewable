@@ -30,6 +30,7 @@ pub(in crate::ui::stories) fn stories() -> Vec<Story> {
         }),
         story("Caller navigation", || Box::new(Preview::new(Tab::Paths))),
         story("Thinking", || Box::new(Thinking(2))),
+        story("Queued questions", || Box::new(Queue::sample())),
         story("Linked chat", || Box::new(Preview::new(Tab::Chat(0)))),
         story("Pop-out windows", || {
             let mut preview = Preview::new(Tab::Chat(0));
@@ -122,7 +123,44 @@ struct Message {
     question: String,
     inline: bool,
 }
+struct Queue(Vec<(u64, String, Option<String>)>);
+impl Queue {
+    fn sample() -> Self {
+        Self(vec![
+            (1, "What invalidates the cache?".into(), None),
+            (2, "Can two lookups race?".into(), None),
+        ])
+    }
+}
+impl StoryState for Queue {
+    fn ui(&mut self, ui: &mut Ui) {
+        use crate::ui::context::widgets::{QueueAction, Row, queued};
+        let rows = self.0.iter_mut().map(|(id, question, edit)| Row {
+            id: *id,
+            question,
+            edit,
+        });
+        match queued(ui, rows) {
+            Some(QueueAction::Cancel(id)) => self.0.retain(|r| r.0 != id),
+            Some(event) => {
+                for (id, question, edit) in &mut self.0 {
+                    match event {
+                        QueueAction::Edit(key) if key == *id => *edit = Some(question.clone()),
+                        QueueAction::Save(key) if key == *id => {
+                            *question = edit.take().unwrap_or_default();
+                        }
+                        QueueAction::Discard(key) if key == *id => *edit = None,
+                        _ => {}
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+}
+
 struct Preview {
+    queue: Queue,
     transcript: Transcript,
     sessions: Sessions<Conversation, Message>,
     layout: ContextUiState,
@@ -136,12 +174,16 @@ struct Preview {
 impl Preview {
     fn new(selected: Tab) -> Self {
         Self {
+            queue: Queue::sample(),
             transcript: Transcript::default(),
             sessions: Sessions {
                 selected,
                 inspection: Tab::Paths,
                 active: Some(0),
-                chats: vec![Chat::new("Cache lookup".into()), Chat::new("Parser".into())],
+                chats: vec![
+                    Chat::new("Clone tree · Cache lookup".into()),
+                    Chat::new("Parser".into()),
+                ],
             },
             layout: ContextUiState::default(),
             inline: Conversation {
@@ -167,7 +209,9 @@ impl Preview {
     }
 
     fn pane(&mut self, ui: &mut Ui, tool: Tool) -> Option<ContextEvent> {
-        let event = self.sessions.header(ui, self.layout, tool);
+        let event = self.sessions.header(ui, self.layout, tool, |i| {
+            i == 0 && !self.queue.0.is_empty()
+        });
         let Some(tab) = self.sessions.tab(tool) else {
             return self.layout.top.map(|_| ContextEvent::Hide);
         };
@@ -202,6 +246,9 @@ impl Preview {
                 .frame(Frame::NONE.inner_margin(6))
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 20.;
+                    if i == 0 {
+                        self.queue.ui(ui);
+                    }
                     let input = &mut self.sessions.chats[i].input;
                     if input.agent_input(ui, "Ask a follow-up…").1 {
                         let message = Message {

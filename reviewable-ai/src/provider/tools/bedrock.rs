@@ -56,7 +56,7 @@ impl<'a> Session<'a> {
         client: Client,
         target: &'a Target,
         system: &'a str,
-        prompt: &str,
+        prompt: crate::provider::Prompt<'_>,
         body: &Value,
         budget: usize,
     ) -> Result<Self> {
@@ -66,9 +66,9 @@ impl<'a> Session<'a> {
             target,
             system,
             tools: configuration(config)?,
-            messages: vec![user(ContentBlock::Text(prompt.to_owned()))?],
+            messages: crate::bedrock::messages(prompt)?,
             ids: Vec::new(),
-            remaining: budget.saturating_sub(prompt.len() + config.to_string().len()),
+            remaining: budget.saturating_sub(prompt.text.len() + config.to_string().len()),
         })
     }
 
@@ -224,7 +224,7 @@ mod tests {
             crate::bedrock::configured(target, creds),
             target,
             "Guide",
-            "Question",
+            "Question".into(),
             body,
             8192,
         )
@@ -242,7 +242,7 @@ mod tests {
             ..Target::default()
         };
         let mut host = Fixture(Vec::new());
-        let body = initial(&target, "Guide", "Question", &host);
+        let body = initial(&target, "Guide", "Question".into(), &host);
         assert_eq!(
             body["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"]["required"],
             json!(["line"])
@@ -304,7 +304,7 @@ mod tests {
             region: "us-west-2".into(),
             ..Target::default()
         };
-        let body = initial(&target, "Guide", "Question", &Fixture(vec![]));
+        let body = initial(&target, "Guide", "Question".into(), &Fixture(vec![]));
         let mut session = session(&target, &body);
         let tool = ContentBlock::ToolUse(
             aws_sdk_bedrockruntime::types::ToolUseBlock::builder()

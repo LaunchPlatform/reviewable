@@ -22,6 +22,60 @@ const TRUNCATED: &str =
     "Provider stopped at the output limit. Increase the limit or ask a shorter question.";
 const REFUSED: &str = "The provider declined this request.";
 
+/// A completed exchange, without hidden reasoning or tool transcripts.
+#[derive(Clone, serde::Serialize)]
+pub struct Turn {
+    /// Original user input, including any attached source.
+    pub user: String,
+    /// Visible reply.
+    pub assistant: String,
+}
+impl std::fmt::Debug for Turn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Turn").finish_non_exhaustive()
+    }
+}
+
+impl Turn {
+    /// Conservative allowance for roles and message framing.
+    pub fn cost(&self) -> usize {
+        self.user.len() + self.assistant.len() + 128
+    }
+}
+
+/// A request-local view of the conversation.
+#[derive(Clone, Copy)]
+pub struct Prompt<'a> {
+    /// Completed turns in chronological order.
+    pub history: &'a [Turn],
+    /// New question.
+    pub text: &'a str,
+}
+impl std::fmt::Debug for Prompt<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prompt").finish_non_exhaustive()
+    }
+}
+
+impl<'a> From<&'a str> for Prompt<'a> {
+    fn from(text: &'a str) -> Self {
+        Self { history: &[], text }
+    }
+}
+impl<'a> Prompt<'a> {
+    pub(crate) fn messages(self) -> impl Iterator<Item = (&'static str, &'a str)> {
+        self.history
+            .iter()
+            .flat_map(|turn| {
+                [
+                    ("user", turn.user.as_str()),
+                    ("assistant", turn.assistant.as_str()),
+                ]
+            })
+            .chain([("user", self.text)])
+    }
+}
+
 /// Send the supplied system and user messages verbatim. An empty system
 /// message omits that role. Uses the same destination and credential checks.
 pub fn custom<'a>(
@@ -29,7 +83,18 @@ pub fn custom<'a>(
     session_key: Option<String>,
     system: &'a str,
 ) -> impl crate::Backend {
+    conversation(target, session_key, system, &[])
+}
+
+/// Send a direct request with the supplied conversation prefix.
+pub fn conversation<'a>(
+    target: &'a Target,
+    session_key: Option<String>,
+    system: &'a str,
+    history: &'a [Turn],
+) -> impl crate::Backend {
     Direct {
+        history,
         system,
         target,
         session_key,
@@ -37,6 +102,7 @@ pub fn custom<'a>(
 }
 
 struct Direct<'a> {
+    history: &'a [Turn],
     system: &'a str,
     target: &'a Target,
     session_key: Option<String>,
@@ -48,7 +114,16 @@ impl crate::Backend for Direct<'_> {
         let key = validated_key(target, self.session_key, cancel)?;
         run(
             cancel,
-            send(target, key.as_deref(), self.system, prompt, update),
+            send(
+                target,
+                key.as_deref(),
+                self.system,
+                Prompt {
+                    history: self.history,
+                    text: prompt,
+                },
+                update,
+            ),
         )
     }
 }
@@ -147,7 +222,19 @@ pub(super) async fn json_body(mut response: reqwest::Response) -> Result<Value> 
 
 /// Credential-free request body for diagnostics. For Bedrock this describes
 /// Converse input before SDK serialization (model ID lives in the URL).
-pub fn payload(m: &Target, system: &str, prompt: &str) -> Value {
+pub fn payload(m: &Target, system: &str, prompt: Prompt<'_>) -> Value {
+    let mut messages = Vec::new();
+    if m.protocol != Protocol::Bedrock && !system.is_empty() {
+        messages.push(json!({"role":"system","content":system}));
+    }
+    for (role, text) in prompt.messages() {
+        let content = if m.protocol == Protocol::Bedrock {
+            json!([{"text":text}])
+        } else {
+            json!(text)
+        };
+        messages.push(json!({"role":role,"content":content}));
+    }
     if m.protocol == Protocol::Bedrock {
         let mut config = json!({});
         if let Some(n) = m.limit {
@@ -156,18 +243,14 @@ pub fn payload(m: &Target, system: &str, prompt: &str) -> Value {
         if let Some(t) = m.temperature {
             config["temperature"] = json!(t);
         }
-        let mut body = json!({"messages":[{"role":"user","content":[{"text":prompt}]}],"inferenceConfig":config});
+        let mut body = json!({"messages":messages,"inferenceConfig":config});
         if !system.is_empty() {
             body["system"] = json!([{"text":system}]);
         }
         return body;
     }
     let mut body = json!({"model":m.model});
-    body["messages"] = if system.is_empty() {
-        json!([{"role":"user","content":prompt}])
-    } else {
-        json!([{"role":"system","content":system},{"role":"user","content":prompt}])
-    };
+    body["messages"] = Value::Array(messages);
     if let Some(limit) = m.limit {
         body["max_tokens"] = json!(limit);
     }
@@ -273,7 +356,7 @@ async fn send(
     m: &Target,
     key: Option<&str>,
     system: &str,
-    prompt: &str,
+    prompt: Prompt<'_>,
     mut update: impl FnMut(&str),
 ) -> Result<String> {
     if m.protocol == Protocol::Bedrock {
@@ -430,7 +513,7 @@ mod request_tests {
                 credential: Some("private-id".into()),
                 ..Target::default()
             };
-            let body = payload(&target, "", "  hello\n");
+            let body = payload(&target, "", "  hello\n".into());
             assert!(body.get("system").is_none());
             assert_eq!(body["messages"].as_array().unwrap().len(), 1);
             let content = &body["messages"][0]["content"];
@@ -444,7 +527,7 @@ mod request_tests {
             );
             assert!(!body.to_string().contains("private-id"));
             assert!(
-                payload(&target, "custom instruction", "hello")
+                payload(&target, "custom instruction", "hello".into())
                     .to_string()
                     .contains("custom instruction")
             );

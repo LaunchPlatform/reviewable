@@ -782,6 +782,19 @@ fn configured_model_sends_on_first_submit_without_a_second_click() {
         message.repo = Some(document().repo);
         message.status = Status::Complete;
         message.answer = "private answer".into();
+        message.thinking = "never send reasoning".into();
+        let other = s.book.submit(None, question(model));
+        let message = s.book.message(other).unwrap();
+        message.repo = Some("another repo".into());
+        message.status = Status::Complete;
+        message.answer = "unrelated".into();
+        s.book.sessions.create();
+        let unrelated = s.book.submit(None, question(model));
+        let message = s.book.message(unrelated).unwrap();
+        message.repo = Some(document().repo);
+        message.status = Status::Complete;
+        message.answer = "another chat".into();
+        s.book.sessions.select(Tab::Chat(0));
         s.book.sessions.chats[0].input = question(model);
         ctx.data_mut(|data| {
             data.insert_temp(
@@ -795,7 +808,7 @@ fn configured_model_sends_on_first_submit_without_a_second_click() {
     click(&ctx, &format!("{icon}Send"));
     expect_question(&ctx, &listener);
     super::with(&ctx, |s| {
-        let id = s.book.sessions.chats[0].messages[1].id;
+        let id = s.book.sessions.chats[0].messages.last().unwrap().id;
         s.cancel(id);
         s.retry(&ctx, id);
     });
@@ -803,7 +816,22 @@ fn configured_model_sends_on_first_submit_without_a_second_click() {
 }
 
 fn expect_question(ctx: &egui::Context, listener: &std::net::TcpListener) {
-    assert_eq!(receive_question(ctx, listener), "why?");
+    let request = receive_request(ctx, listener);
+    let messages = request["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 4);
+    assert_eq!(messages[0]["role"], "system");
+    assert_eq!(
+        messages[1],
+        serde_json::json!({"role":"user","content":"private question"})
+    );
+    assert_eq!(
+        messages[2],
+        serde_json::json!({"role":"assistant","content":"private answer"})
+    );
+    assert_eq!(
+        messages[3],
+        serde_json::json!({"role":"user","content":"why?"})
+    );
 }
 
 fn receive_question(ctx: &egui::Context, listener: &std::net::TcpListener) -> String {
@@ -992,6 +1020,10 @@ fn literal_replacement_character_is_valid_source() {
 }
 
 fn click(ctx: &egui::Context, label: &str) {
+    click_at(ctx, label, if label == "×" { 250. } else { 0. });
+}
+
+fn click_at(ctx: &egui::Context, label: &str, min_y: f32) {
     let mut pos = egui::Pos2::ZERO;
     for step in 0..5 {
         let events = match step {
@@ -1028,17 +1060,13 @@ fn click(ctx: &egui::Context, label: &str) {
                 .shapes
                 .iter()
                 .find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(t)
-                        if t.galley.text() == label && (label != "×" || t.pos.y > 250.) =>
-                    {
-                        Some(
-                            t.pos
-                                + t.galley.rows[0]
-                                    .rect_without_leading_space()
-                                    .center()
-                                    .to_vec2(),
-                        )
-                    }
+                    egui::Shape::Text(t) if t.galley.text() == label && t.pos.y > min_y => Some(
+                        t.pos
+                            + t.galley.rows[0]
+                                .rect_without_leading_space()
+                                .center()
+                                .to_vec2(),
+                    ),
                     _ => None,
                 })
                 .expect("visible conversation link");
@@ -2900,4 +2928,200 @@ fn final_snippet_and_whole_answer_have_separate_copy_targets() {
         ]);
         assert!(out.platform_output.commands.iter().any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(value) if value.trim_end() == expected)), "expected {expected:?} at {pos:?}");
     }
+}
+
+#[test]
+fn queued_followup_waits_for_the_visible_answer_and_keeps_the_original_source() {
+    use std::io::Write as _;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let ctx = egui::Context::default();
+    let (first, last) = super::with(&ctx, |s| {
+        s.book.models.insert(
+            super::models::Target {
+                name: "Local".into(),
+                model: "fixture".into(),
+                root: format!("http://{}/v1", listener.local_addr().unwrap()),
+                ..Default::default()
+            },
+            None,
+        );
+        let model = s.book.models.items[0].id;
+        s.document = Some(document());
+        s.live.source = Some(super::live::Source::File(vec!["original()".into()].into()));
+        let key = s.book.note(Location {
+            document: document(),
+            lines: None,
+        });
+        s.send(&ctx, None, question(model));
+        s.send(&ctx, None, question(model));
+        s.send(&ctx, Some(key), question(model));
+        let messages = &s.book.sessions.chats[0].messages;
+        assert_eq!(messages[0].status, Status::Pending);
+        assert_eq!(messages[1].status, Status::Queued);
+        assert_eq!(messages[2].status, Status::Queued);
+        let (first, drop_id, last) = (messages[0].id, messages[1].id, messages[2].id);
+        s.cancel_queued(drop_id);
+        assert!(s.book.message(drop_id).is_none());
+        s.book.message(last).unwrap().edit = Some("Where?".into());
+        s.live.source = Some(super::live::Source::File(vec!["wrong()".into()].into()));
+        s.document = None;
+        s.book.sessions.create();
+        (first, last)
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut socket = loop {
+        super::with(&ctx, State::poll_live);
+        super::live::finish_request(&ctx);
+        if let Ok((socket, _)) = listener.accept() {
+            break socket;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let initial = read_chat_request(&socket);
+    let data = r#"{"choices":[{"message":{"role":"assistant","content":"<think>private</think>Visible answer"}}]}"#;
+    write!(
+        socket,
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{data}",
+        data.len()
+    )
+    .unwrap();
+    wait_for_annotation(&ctx, first);
+    super::with(&ctx, |s| {
+        s.advance_queue(&ctx);
+        assert_eq!(s.book.message(last).unwrap().status, Status::Queued);
+        s.queue_action(super::widgets::QueueAction::Save(last));
+        s.advance_queue(&ctx);
+        assert_eq!(s.book.sessions.active, Some(1));
+    });
+    let next = receive_request(&ctx, &listener);
+    let messages = next["messages"].as_array().unwrap();
+    assert_eq!(&messages[..2], initial["messages"].as_array().unwrap());
+    assert_eq!(
+        messages[2],
+        serde_json::json!({"role":"assistant","content":"Visible answer"})
+    );
+    let prompt = messages[3]["content"].as_str().unwrap();
+    assert!(
+        prompt.starts_with("Where?")
+            && prompt.contains("original()")
+            && !prompt.contains("wrong()")
+    );
+    assert_eq!(messages.len(), 4);
+}
+
+#[test]
+fn first_question_names_the_chat_from_its_pull_and_respects_a_manual_name() {
+    let mut doc = document();
+    doc.view = crate::ui::pulls::State::sample().snapshot().unwrap();
+    doc.view.pull.as_mut().unwrap().title = "Fix token refresh".into();
+    let mut state = State {
+        document: Some(doc),
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    let ask = |s: &mut State| {
+        s.send(
+            &ctx,
+            None,
+            Input {
+                draft: "Why does the cache expire?".into(),
+                ..question(0)
+            },
+        );
+    };
+    ask(&mut state);
+    let title = state.book.sessions.chats[0].title.clone();
+    assert!(title.contains("cache") && title.contains("token") && title.chars().count() <= 38);
+    state.send(&ctx, None, question(0));
+    assert_eq!(state.book.sessions.chats[0].title, title);
+    let other = state.book.sessions.create();
+    state.book.sessions.chats[other].rename(" My review ");
+    ask(&mut state);
+    let saved = serde_json::to_string(&state.book).unwrap();
+    let restored: Book = serde_json::from_str(&saved).unwrap();
+    assert_eq!(restored.sessions.chats[other].title, "My review");
+}
+
+#[test]
+fn cannot_close_a_chat_and_strand_queued_edits() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let waiting = super::with(&ctx, |s| {
+        let model = s.book.models.connect("Codex", "fixture");
+        s.send(&ctx, None, question(model));
+        s.send(&ctx, None, question(model));
+        let id = s.book.sessions.chats[0].messages[1].id;
+        s.queue_action(super::widgets::QueueAction::Edit(id));
+        id
+    });
+    click_at(&ctx, "×", 0.);
+    super::with(&ctx, |s| {
+        assert!(
+            s.book.sessions.chats[0].open,
+            "queued question became inaccessible"
+        );
+        s.cancel_queued(waiting);
+    });
+    click_at(&ctx, "×", 0.);
+    super::with(&ctx, |s| assert!(!s.book.sessions.chats[0].open));
+}
+
+#[test]
+fn busy_preparation_does_not_delay_naming_another_tab() {
+    let ctx = egui::Context::default();
+    let mut s = State::default();
+    let model = s.book.models.connect("Codex", "fixture");
+    s.send(&ctx, None, question(model));
+    let other = s.book.sessions.create();
+    s.send(
+        &ctx,
+        None,
+        Input {
+            draft: "Which cache?".into(),
+            ..question(model)
+        },
+    );
+    let chat = &s.book.sessions.chats[other];
+    assert_eq!(chat.messages[0].status, Status::Queued);
+    assert!(chat.title.contains("cache"));
+}
+
+#[test]
+fn composer_keeps_focus_when_the_last_queue_row_leaves() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let waiting = super::with(&ctx, |s| {
+        let model = s.book.models.connect("Codex", "fixture");
+        s.send(&ctx, None, question(model));
+        s.send(&ctx, None, question(model));
+        s.focus_chat = Some(0);
+        s.book.sessions.chats[0].messages[1].id
+    });
+    let frame = |events| {
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                super::header(
+                    ui,
+                    super::panel::ContextUiState::default(),
+                    None,
+                    &mut vec![],
+                );
+            },
+        )
+        .drop_without_applying_deltas();
+    };
+    frame(vec![]);
+    frame(vec![egui::Event::Text("first".into())]);
+    super::with(&ctx, |s| s.cancel_queued(waiting));
+    frame(vec![]);
+    frame(vec![egui::Event::Text(" second".into())]);
+    super::with(&ctx, |s| {
+        assert_eq!(s.book.sessions.chats[0].input.draft, "first second");
+    });
 }

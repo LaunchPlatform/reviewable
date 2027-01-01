@@ -160,10 +160,27 @@ pub(crate) fn inference(m: &Target) -> InferenceConfiguration {
         .build()
 }
 
+pub(crate) fn messages(prompt: crate::provider::Prompt<'_>) -> Result<Vec<Message>> {
+    prompt
+        .messages()
+        .map(|(role, text)| {
+            Message::builder()
+                .role(if role == "assistant" {
+                    ConversationRole::Assistant
+                } else {
+                    ConversationRole::User
+                })
+                .content(ContentBlock::Text(text.to_owned()))
+                .build()
+                .map_err(|_| BAD)
+        })
+        .collect()
+}
+
 pub(super) async fn send(
     m: &Target,
     system: &str,
-    prompt: &str,
+    prompt: crate::provider::Prompt<'_>,
     update: impl FnMut(&str),
 ) -> Result<String> {
     converse(&client(m).await?, m, system, prompt, update).await
@@ -172,14 +189,10 @@ async fn converse(
     client: &sdk::Client,
     m: &Target,
     system: &str,
-    prompt: &str,
+    prompt: crate::provider::Prompt<'_>,
     mut update: impl FnMut(&str),
 ) -> Result<String> {
-    let input = Message::builder()
-        .role(ConversationRole::User)
-        .content(ContentBlock::Text(prompt.to_owned()))
-        .build()
-        .map_err(|_| BAD)?;
+    let input = messages(prompt)?;
     let system = (!system.is_empty()).then(|| vec![SystemContentBlock::Text(system.into())]);
     let config = inference(m);
     let mut text = String::new();
@@ -187,7 +200,7 @@ async fn converse(
         let response = client
             .converse()
             .model_id(&m.model)
-            .messages(input)
+            .set_messages(Some(input))
             .set_system(system)
             .inference_config(config)
             .send()
@@ -211,7 +224,7 @@ async fn converse(
     let mut response = client
         .converse_stream()
         .model_id(&m.model)
-        .messages(input)
+        .set_messages(Some(input))
         .set_system(system)
         .inference_config(config)
         .send()
@@ -305,7 +318,16 @@ mod tests {
             assert!(raw.starts_with("post /model/fixture/converse "));
             assert!(raw.contains("authorization: aws4-hmac-sha256"));
             assert!(raw.contains("/us-west-2/bedrock/aws4_request"));
-            assert!(raw.contains("test question"));
+            let body: serde_json::Value =
+                serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(
+                body["messages"],
+                serde_json::json!([
+                    {"role":"user","content":[{"text":"earlier question"}]},
+                    {"role":"assistant","content":[{"text":"earlier answer"}]},
+                    {"role":"user","content":[{"text":"test question"}]}
+                ])
+            );
             let body = r#"{"output":{"message":{"role":"assistant","content":[{"text":"fixture answer"}]}},"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":2,"totalTokens":3},"metrics":{"latencyMs":1}}"#;
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
@@ -313,11 +335,18 @@ mod tests {
             );
             socket.write_all(response.as_bytes()).await.unwrap();
         };
+        let history = [crate::provider::Turn {
+            user: "earlier question".into(),
+            assistant: "earlier answer".into(),
+        }];
         let request = Box::pin(super::converse(
             &client,
             &m,
             crate::provider::SYSTEM,
-            "test question",
+            crate::provider::Prompt {
+                text: "test question",
+                history: &history,
+            },
             |_| {},
         ));
         let ((), reply) = tokio::time::timeout(std::time::Duration::from_secs(10), async {

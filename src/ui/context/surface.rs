@@ -286,6 +286,9 @@ fn response_body(
     layout: Option<(&mut widgets::Rows, widgets::Reflow)>,
 ) {
     match m.status {
+        Status::Queued => {
+            ui.weak("Queued");
+        }
         Status::Pending => {
             if let Some(body) = &m.streaming {
                 let _ = body.show_answer(ui, layout);
@@ -386,11 +389,14 @@ pub(in crate::ui) fn header(
         };
         let prev = snapshot(sessions);
         let previous_len = sessions.chats.len();
-        if let Some(event) = sessions.header(ui, layout, tool) {
+        if let Some(event) = sessions.header(ui, layout, tool, |i| s.live.queued(i)) {
             events.push(event);
         }
         for chat in &mut sessions.chats[previous_len..] {
             chat.input.model = s.book.models.default;
+        }
+        for chat in &mut sessions.chats {
+            s.dirty |= std::mem::take(&mut chat.title_changed);
         }
         if prev != snapshot(sessions) {
             s.dirty = true;
@@ -473,13 +479,45 @@ impl State {
         };
         (destination.destination().address == link.address).then_some(destination)
     }
+    pub(super) fn queue_action(&mut self, action: widgets::QueueAction) {
+        use widgets::QueueAction::{Cancel, Discard, Edit, Save};
+        let (Edit(id) | Save(id) | Discard(id) | Cancel(id)) = action;
+        let Some(m) = self.book.message(id).filter(|m| m.status == Status::Queued) else {
+            return;
+        };
+        match action {
+            Edit(_) => m.edit = Some(m.question.clone()),
+            Discard(_) => m.edit = None,
+            Save(_) => {
+                if let Some(text) = m.edit.take() {
+                    m.question = text;
+                    self.dirty = true;
+                }
+            }
+            Cancel(_) => self.cancel_queued(id),
+        }
+    }
     fn chat(&mut self, ui: &mut Ui, i: usize) {
+        let visible = self.book.sessions.chats[i]
+            .messages
+            .partition_point(|m| m.status != Status::Queued);
         let mut submit = None;
         egui::Panel::bottom("message")
             .resizable(false)
             .frame(Frame::NONE.inner_margin(6))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 16.;
+                let rows = self.book.sessions.chats[i].messages[visible..]
+                    .iter_mut()
+                    .map(|m| widgets::Row {
+                        id: m.id,
+                        question: &m.question,
+                        edit: &mut m.edit,
+                    });
+                if let Some(event) = widgets::queued(ui, rows) {
+                    self.queue_action(event);
+                    ui.ctx().request_repaint();
+                }
                 let value = &mut self.book.sessions.chats[i].input;
                 let focus = (self.focus_chat.take() == Some(i)).then_some(Focus::AfterQuote);
                 let (send, _, changed) = input(ui, value, Destination::Chat, focus);
@@ -499,7 +537,7 @@ impl State {
             transcript.show(
                 ui,
                 i,
-                &chat.messages,
+                &chat.messages[..visible],
                 self.reveal_chat,
                 |ui, _, m, layout| {
                     let r = ui
@@ -761,7 +799,10 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                 s.dirty |= n.show_annotation(ui);
                 for (idx, (i, m)) in turns.iter().enumerate() {
                     ui.separator();
-                    if n.annotation.is_some() || idx > 0 || m.status == Status::Pending {
+                    if n.annotation.is_some()
+                        || idx > 0
+                        || matches!(m.status, Status::Pending | Status::Queued)
+                    {
                         ui.colored_label(kit::accent(ui), format!("You   {}", m.question));
                     }
                     if n.annotation.is_some() || idx > 0 {

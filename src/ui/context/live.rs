@@ -3,6 +3,7 @@ mod cli;
 pub(super) mod explore;
 pub(in crate::ui) mod links;
 mod parts;
+mod queue;
 pub(in crate::ui) mod stream;
 use super::actions::Actions;
 use super::{Context, Location, Range, State, Status, Worker, models::Target};
@@ -647,6 +648,7 @@ struct Job {
 }
 #[derive(Default)]
 pub(super) struct Live {
+    queue: Vec<queue::Waiting>,
     pub(super) tree: Option<Arc<crate::ui::pulls::tree::Tree>>,
     pub(super) source: Option<Source>,
     preparing: Option<Worker<Result<PreparedRequest>>>,
@@ -703,6 +705,13 @@ impl State {
         else {
             return;
         };
+        if self.book.sessions.chats[chat]
+            .messages
+            .iter()
+            .any(|m| m.retry_of == Some(id) && matches!(m.status, Status::Pending | Status::Queued))
+        {
+            return;
+        }
         let resume = if message.status == Status::Complete {
             message.next
         } else {
@@ -724,12 +733,9 @@ impl State {
         };
         let unavailable = self.book.models.find(input.model).is_none();
         let wrong_repo = message.repo.as_ref() != self.request_repo();
-        let busy = self.live.waiting.is_some() || self.live.jobs.len() >= 2;
-        if busy || unavailable || wrong_repo {
+        if unavailable || wrong_repo {
             if let Some(m) = self.book.message(id) {
-                m.retry_notice = Some(if busy {
-                    "Finish or cancel another request first."
-                } else if unavailable {
+                m.retry_notice = Some(if unavailable {
                     TARGET
                 } else {
                     "Return to the original repository to retry."
@@ -746,7 +752,11 @@ impl State {
         let selected = self.book.sessions.chats[chat].input.model;
         self.book.sessions.select(super::Tab::Chat(chat));
         self.send_at(ctx, thread, input, excerpt, intent, resume);
-        self.book.sessions.chats[chat].input.model = selected;
+        let session = &mut self.book.sessions.chats[chat];
+        if let Some(attempt) = session.messages.last_mut() {
+            attempt.retry_of = Some(id);
+        }
+        session.input.model = selected;
     }
     fn fail_live(&mut self, id: u64, reason: &str) {
         self.console.finish(id, Status::Failed, reason);
@@ -759,16 +769,13 @@ impl State {
         &self,
         thread: Option<u64>,
         version: Option<usize>,
+        document: Option<&super::Document>,
     ) -> Result<(Option<Location>, Option<super::annotations::Proposal>)> {
         let Some(key) = thread else {
             return Ok((None, None));
         };
         let n = self.book.notes.iter().find(|n| n.key == key).ok_or(STALE)?;
-        if !self
-            .document
-            .as_ref()
-            .is_some_and(|d| d.matches(&n.location.document))
-        {
+        if !document.is_some_and(|d| d.matches(&n.location.document)) {
             return Err(STALE);
         }
         let current = if let Some(v) = version {
@@ -782,14 +789,28 @@ impl State {
         Ok((Some(n.location.clone()), current))
     }
 
-    pub(super) fn prepare_live(
-        &mut self,
-        ctx: &Context,
-        id: u64,
-        model: usize,
-        thread: Option<u64>,
-        question: String,
-    ) {
+    fn prepare_live(&mut self, ctx: &Context, waiting: queue::Waiting) {
+        let queue::Waiting {
+            id,
+            chat,
+            active,
+            page,
+            source,
+            tree,
+        } = waiting;
+        let history = self.history_for(chat, id);
+        let Some(message) = self.book.message(id) else {
+            return;
+        };
+        message.status = Status::Pending;
+        let model = message.model;
+        let thread = message.thread;
+        let question = message.question.clone();
+        let resume = message.resume;
+        let hover = message.hover;
+        let quotes = message.quotes.clone();
+        let excerpt = message.excerpt;
+        let version = message.revision.as_ref().map(|r| r.version);
         if model < super::MODELS.len() {
             if let Some(m) = self.book.message(id) {
                 m.label = "Select model".into();
@@ -802,29 +823,12 @@ impl State {
         let Some(target) = self.book.models.find(model).cloned() else {
             return self.fail_live(id, TARGET);
         };
-        if self.live.waiting.is_some() || self.live.jobs.len() >= 2 {
-            return self.fail_live(id, "Finish or cancel another request first.");
-        }
         let subscription = self.book.models.agent(model);
-        let repo = self.request_repo().cloned();
-        let Some(message) = self.book.message(id) else {
-            return;
-        };
-        message.repo = repo;
-        let resume = message.resume;
-        let hover = message.hover;
-        let quotes = message.quotes.clone();
-        let excerpt = message.excerpt;
-        let version = message.revision.as_ref().map(|r| r.version);
-        let (location, current_note) = match self.request_source(thread, version) {
+        let (location, current_note) = match self.request_source(thread, version, active.as_ref()) {
             Ok(pair) => pair,
             Err(STALE) if version.is_none() => (None, None),
             Err(reason) => return self.fail_live(id, reason),
         };
-        let source = self.live.source.clone();
-        let tree = self.live.tree.clone();
-        let active = self.document.clone();
-        let page = self.page.clone();
         let access = target.access;
         match Worker::start("ai-prepare", ctx.clone(), move |cancel| {
             if question.len() > MAX {
@@ -915,6 +919,14 @@ impl State {
             }
             provider::context::prepare(&mut prepared.target, cancel)?;
             prepared.parts = prepared.plan(cancel)?;
+            prepared.fit_history(
+                history,
+                if subscription {
+                    parts::Transport::Cli
+                } else {
+                    parts::Transport::Direct
+                },
+            );
             Ok(prepared)
         }) {
             Ok(worker) => {
@@ -942,11 +954,14 @@ impl State {
         let Some(message) = self.book.message(id) else {
             return;
         };
+        if parts.prompts.len() == 1 {
+            message.prompt = Some(Arc::from(parts.prompts[0].as_str()));
+        }
         let thread = message.thread;
         let version = message.revision.as_ref().map(|r| r.version);
         let location = if version.is_some() {
             // A restore or dismissal can race with the preparation worker.
-            match self.request_source(thread, version) {
+            match self.request_source(thread, version, self.document.as_ref()) {
                 Ok((location, note)) if note.as_ref().map(|n| &n.note) == current_note.as_ref() => {
                     location
                 }
@@ -1058,17 +1073,18 @@ impl State {
             if let Some(host) = &mut actions {
                 host.wake = Some(wake.clone());
             }
+            let history = &parts.history;
             let requests: Vec<_> = parts
                 .prompts
                 .iter()
                 .map(|prompt| match &actions {
                     _ if connection.is_some() => {
-                        let mut data = serde_json::json!({"model":target.model,"input":cli::prompt(&system,prompt,actions.as_ref())});
+                        let mut data = serde_json::json!({"model":target.model,"input":cli::prompt(&system,prompt,actions.as_ref(),history)});
                         if let Some(level) = &effort { data["effort"] = serde_json::json!(level); }
                         data
                     }
-                    Some(host) => tools::initial(&target, &system, prompt, host),
-                    None => provider::payload(&target, &system, prompt),
+                    Some(host) => tools::initial(&target, &system, provider::Prompt { history, text: prompt }, host),
+                    None => provider::payload(&target, &system, provider::Prompt { history, text: prompt }),
                 })
                 .collect();
             let _ = body.set(if requests.len() == 1 {
@@ -1099,7 +1115,7 @@ impl State {
                 };
                 let reply = if let Some(cli) = &connection {
                     cli::exchange(
-                        cli::prompt(&system, prompt, actions.as_ref()),
+                        cli::prompt(&system, prompt, actions.as_ref(), history),
                         actions.as_mut(),
                         cancel,
                         |text, update| {
@@ -1114,9 +1130,20 @@ impl State {
                         stream,
                     )?
                 } else if let Some(host) = &mut actions {
-                    tools::exchange(&target, session.clone(), &system, prompt, host, cancel)?
+                    tools::exchange(
+                        &target,
+                        session.clone(),
+                        &system,
+                        provider::Prompt {
+                            history,
+                            text: prompt,
+                        },
+                        host,
+                        cancel,
+                    )?
                 } else {
-                    let backend = provider::custom(&target, session.clone(), &system);
+                    let backend =
+                        provider::conversation(&target, session.clone(), &system, history);
                     tools::Reply::Text(backend.answer(prompt, cancel, stream)?)
                 };
                 total += reply.text().len();

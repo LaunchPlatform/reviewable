@@ -546,8 +546,10 @@ impl Console {
             };
             let system = provider::SYSTEM;
             let body = self.begin(super::FIRST, Some(0), target, system, &prompt);
-            let _ =
-                body.set(provider::tools::initial(target, system, &prompt, &actions).to_string());
+            let _ = body.set(
+                provider::tools::initial(target, system, prompt.as_str().into(), &actions)
+                    .to_string(),
+            );
             let log = actions.log;
             let _ = log[0].set(super::actions::Event {
                 name: "search_code",
