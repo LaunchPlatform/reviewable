@@ -107,6 +107,7 @@ impl super::ReviewApp {
             let _ = repaint_lock.set(ctx);
         }
         let mut app = Self {
+            pending_preview_target: None,
             preview: std::env::var("REVIEWABLE_PREVIEW")
                 .ok()
                 .filter(|label| !label.trim().is_empty() && !label.contains(char::is_control)),
@@ -214,6 +215,9 @@ impl super::ReviewApp {
         };
         if !app.path_input.is_empty() {
             app.open_input();
+            if app.preview.is_some() {
+                app.pending_preview_target = std::env::var("REVIEWABLE_PREVIEW_TARGET").ok();
+            }
         }
         app
     }
@@ -1797,6 +1801,13 @@ impl super::ReviewApp {
                 self.pulls
                     .handle(super::pulls::Event::Close, ctx, &session.root);
             }
+        }
+        // Consume even a miss so a later refresh cannot interrupt another review.
+        if !self.pulls.unavailable()
+            && let Some(target) = self.pending_preview_target.take()
+            && let Some(event) = self.pulls.preview_open(&target)
+        {
+            self.apply(Cmd::PullRequest(event));
         }
         if let Some(event) = action {
             self.apply(events::preview(ctx, event));

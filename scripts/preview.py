@@ -170,8 +170,8 @@ def label_window(cargo, label):
         time.sleep(0.25)
 
 
-def launch(label):
-    env = {**os.environ, "REVIEWABLE_PREVIEW": label}
+def launch(label, target):
+    env = {**os.environ, "REVIEWABLE_PREVIEW": label, "REVIEWABLE_PREVIEW_TARGET": target}
     print("PREVIEW  " + label, flush=True)
     config = ROOT / ".cargo/config.toml"
     aliases = tomllib.loads(config.read_text(encoding="utf-8")).get("alias", {}) if config.exists() else {}
@@ -279,7 +279,7 @@ def switch(target, gitdir):
         label = identity(target, commit, remote)
         if git("rev-parse", "HEAD") != commit or dirty():
             sys.exit("Checkout changed while resolving preview details.")
-        return label
+        return label, target
     finally:
         git("update-ref", "-d", temp)
 
@@ -306,7 +306,7 @@ def main():
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
             sys.exit("Another preview is active. Close it first.")
-        return launch(switch(args.target, gitdir))
+        return launch(*switch(args.target, gitdir))
 
 
 if __name__ == "__main__":

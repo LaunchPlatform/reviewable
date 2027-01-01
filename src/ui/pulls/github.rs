@@ -458,6 +458,7 @@ fn pull(p: &Value) -> Option<Pull> {
         base_branch: string(&p["baseRefName"]),
         base_oid: string(&p["baseRefOid"]),
         head_branch: string(&p["headRefName"]),
+        cross_repository: p["isCrossRepository"] == true,
         head_oid: p["headRefOid"].as_str()?.to_owned(),
         // The open-only list omits state. Details and lookup require it.
         status: match PullStatus::from_state(p["state"].as_str().unwrap_or("OPEN")) {
@@ -512,7 +513,7 @@ const LIST: &str = "query($owner:String!,$name:String!){
     pullRequests(first:100,states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC}){
       nodes{stackEntry{position stack{number size}}
         pending:reviews(first:1,states:[PENDING]){nodes{viewerDidAuthor comments(first:1){totalCount}}}
-        number title author{login avatarUrl ... on User{id}} repository{id nameWithOwner} isDraft baseRefName baseRefOid headRefName headRefOid
+        number title author{login avatarUrl ... on User{id}} repository{id nameWithOwner} isDraft isCrossRepository baseRefName baseRefOid headRefName headRefOid
         commits(first:100){totalCount nodes{commit{oid messageHeadline}}}}
     }
   }
@@ -653,7 +654,7 @@ fn execute_request(
                     stackEntry{position stack{number size}}
                     pending:reviews(first:1,states:[PENDING]){nodes{viewerDidAuthor comments(first:1){totalCount}}}
                     state number title author{login avatarUrl ... on User{id}} repository{id nameWithOwner}
-                    isDraft baseRefName baseRefOid headRefName headRefOid
+                    isDraft isCrossRepository baseRefName baseRefOid headRefName headRefOid
                     commits(first:100){totalCount nodes{commit{oid messageHeadline}}}
                 }}}";
             let page = api.request(&repo, Operation::Graph(query, Some(n)), cancel)?;

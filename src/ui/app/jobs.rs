@@ -544,6 +544,7 @@ impl crate::ui::ReviewApp {
             previous.cancel.store(true, Ordering::Relaxed);
         }
         self.open_generation = self.open_generation.saturating_add(1);
+        self.pending_preview_target = None;
         let generation = self.open_generation;
         let title = open_progress_title(&path);
         self.close_picker();
