@@ -45,6 +45,8 @@ Press **Tab** or **Shift+Tab** to switch between lines and free-form navigation.
 
 Press **C** to comment or **A** to ask AI at the cursor or on a selection. Ask AI quotes the selected characters and includes surrounding lines. GitHub attaches comments to the enclosing lines. After submission the cursor stays at the moving end in the same mode. You can keep navigating and composing while a comment sends.
 
+In Zen with word wrap off, press **←** or **→** to scroll eight columns without moving the cursor or selection. Vim’s **zh** and **zl** scroll one column left or right. **zH** and **zL** scroll half a pane. In split diffs only the focused pane moves. Bare **h** and **l** keep their navigation actions.
+
 Zen navigation keys hide the symbol toolbar while the mouse stays still. Move the pointer or click to use it again.
 
 The diff loads up to 100 threads with up to 100 comments each and displays current line threads. Reviewable fetches every page of pending comments, including outdated ones. Unsent text stays in memory. After a PR merges or closes, you can still comment, reply, edit, delete, and resolve or reopen threads in the full diff when GitHub permits it. Individual commit comparisons and local files remain read-only for line reviews.

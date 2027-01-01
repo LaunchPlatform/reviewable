@@ -31,6 +31,9 @@ pub(super) fn split_offset(
     width: f32,
     side: u8,
 ) -> f32 {
+    if let Some(offset) = env.code.pan.offset(side) {
+        return offset;
+    }
     let target = env
         .code
         .source_flash

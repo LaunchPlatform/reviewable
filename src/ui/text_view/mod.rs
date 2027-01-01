@@ -37,6 +37,8 @@ mod document;
 mod hover;
 mod idents;
 mod input;
+mod pan;
+pub(in crate::ui) use pan::{HorizontalPan, PanDelta, PanKeys};
 mod patch;
 mod pointer;
 pub(super) use patch::{PatchState, ReviewAccess};
@@ -553,6 +555,13 @@ fn paint_document(
     *review.edit_id = None;
     *deletion_popup = None;
     search.find_frame = None;
+    let side = matches!(center, Center::Diff { .. })
+        .then_some(view.nav_split_focus)
+        .flatten();
+    if view.line_wrap == LineWrap::Wrap {
+        code.pan = HorizontalPan::default();
+    }
+    code.pan.target = code.prepare_pan(ui.ctx(), side, zen_cursor);
     clear_row_geometry(code);
     // The header can switch Unified / Split before this column returns.
     // Keep this frame on the layout already on screen. Later frames open the
@@ -692,6 +701,7 @@ fn reset_code_for_view(code: &mut CodeState, drawn: String, open_deletion: &mut 
         return;
     }
     code.view_key = drawn;
+    code.pan = HorizontalPan::default();
     code.selection = None;
     code.focused = false;
     code.geoms.clear();
@@ -1162,7 +1172,12 @@ pub(super) fn show_diff(
             minimap: minimap_scroll,
             total_rows,
             horizontal: document::horizontal_scroll(env.wrap),
-            popup_x: env.code.deletion_position.pending_x.take(),
+            target_x: env
+                .code
+                .pan
+                .target
+                .take()
+                .or(env.code.deletion_position.pending_x.take()),
         },
         CodeWheel {
             hover_bar: env.hover_bar,
@@ -1408,7 +1423,7 @@ pub(super) fn show_file(
             minimap: minimap_scroll,
             total_rows,
             horizontal: document::horizontal_scroll(env.wrap),
-            popup_x: None,
+            target_x: env.code.pan.target.take(),
         },
         CodeWheel {
             hover_bar: env.hover_bar,

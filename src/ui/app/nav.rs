@@ -577,7 +577,12 @@ pub(in crate::ui) fn symbol_hover_paused(ctx: &egui::Context) -> bool {
 }
 
 // Keep motions before search or composition. Subsequent input belongs to the field.
-fn capture_zen_keys(input: &mut egui::InputState, ctx: &ZenShortcutContext) -> (Vec<Cmd>, bool) {
+fn capture_zen_keys(
+    input: &mut egui::InputState,
+    ctx: &ZenShortcutContext,
+    pan: &mut crate::ui::text_view::PanKeys,
+) -> (Vec<Cmd>, bool) {
+    let now = input.time;
     let mut found = Vec::new();
     let mut search = false;
     let mut captured_key: Option<egui::Key> = None;
@@ -603,6 +608,10 @@ fn capture_zen_keys(input: &mut egui::InputState, ctx: &ZenShortcutContext) -> (
         else {
             return true;
         };
+        if pan.press(*key, *modifiers, now) {
+            captured_key = Some(*key);
+            return false;
+        }
         if *key == egui::Key::Slash && modifiers.is_none() {
             search = true;
             captured_key = Some(*key);
@@ -1128,6 +1137,8 @@ impl crate::ui::ReviewApp {
     /// captures Vim-inspired navigation shortcuts before any widgets paint so `Tab` never
     /// moves focus into inputs or toolbar buttons.
     pub(super) fn take_nav_shortcuts(&mut self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
+        // A field, popup or mode change cancels an incomplete z chord.
+        let mut pan = std::mem::take(&mut self.pan_keys);
         if self.session.is_none()
             || self.picker.is_some()
             || self.command_panel.is_open()
@@ -1186,8 +1197,19 @@ impl crate::ui::ReviewApp {
             split_ratio: patch.map_or(self.split_ratio, |p| p.ratio),
         };
 
-        let (captured, search) = ctx.input_mut(|input| capture_zen_keys(input, &shortcut_ctx));
-        if search || !captured.is_empty() {
+        let (captured, search) =
+            ctx.input_mut(|input| capture_zen_keys(input, &shortcut_ctx, &mut pan));
+        let delta = std::mem::take(&mut pan.delta);
+        self.pan_keys = pan;
+        let moved = !delta.is_empty();
+        if moved && self.line_wrap == crate::ui::text_view::LineWrap::Scroll {
+            if patch.is_some() {
+                self.pulls.pan_code(delta);
+            } else if !self.pull_navigation() {
+                self.code.pan.pending = delta;
+            }
+        }
+        if search || moved || !captured.is_empty() {
             pause_symbol_hover(ctx);
         }
         for cmd in captured {
@@ -4795,6 +4817,90 @@ mod tests {
         app.apply_nav_key(NavKey::L, 1.0);
         assert_eq!(app.nav.level(), NavLevel::Line);
         app
+    }
+
+    #[test]
+    fn zen_scrolls_long_lines_without_moving_the_selection() {
+        use egui::{Key, Modifiers};
+        let ctx = egui::Context::default();
+        let mut app = line_nav_app();
+        app.session.as_mut().expect("session").center = Center::file(
+            "src/lib.rs".into(),
+            vec!["abcdefghij".repeat(60)],
+            crate::ui::FileExtent::Full,
+        );
+        app.apply_nav_key(NavKey::V, 1.1);
+        let cursor = app.nav.cursor();
+        let mut time = 2.;
+        let mut frame = |app: &mut ReviewApp, events| {
+            time += 0.1;
+            run_sized_frame(&ctx, app, 600., events, time);
+            assert_eq!(app.nav.cursor(), cursor);
+            app.code.scroll_offset.expect("code viewport")
+        };
+        let plain = |key| key_event(key, Modifiers::NONE);
+        let start = frame(&mut app, vec![]);
+        let right = frame(&mut app, vec![plain(Key::ArrowRight)]);
+        assert!(right.x > start.x);
+        assert_eq!(right.y, start.y);
+        assert_eq!(frame(&mut app, vec![plain(Key::ArrowLeft)]), start);
+        frame(&mut app, vec![plain(Key::Z), egui::Event::Text("z".into())]);
+        let one = frame(&mut app, vec![plain(Key::L)]);
+        assert!(one.x > start.x && one.x < right.x);
+        assert_eq!(frame(&mut app, vec![plain(Key::Z), plain(Key::H)]), start);
+        let half = frame(
+            &mut app,
+            vec![plain(Key::Z), key_event(Key::L, Modifiers::SHIFT)],
+        );
+        assert!(half.x > right.x);
+        assert_eq!(
+            frame(
+                &mut app,
+                vec![plain(Key::Z), key_event(Key::H, Modifiers::SHIFT)]
+            ),
+            start
+        );
+        app.line_wrap = crate::ui::text_view::LineWrap::Wrap;
+        assert_eq!(frame(&mut app, vec![plain(Key::ArrowRight)]).x, 0.);
+    }
+
+    #[test]
+    fn zen_arrow_pans_only_the_active_split_text() {
+        let mut app = split_test_app();
+        let long = "abcdefghij".repeat(60);
+        app.session.as_mut().expect("session").center = Center::diff(
+            "src/lib.rs".into(),
+            crate::diff::parse_unified(&format!("@@ -1 +1 @@\n-old{long}\n+new{long}\n")),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
+        let ctx = egui::Context::default();
+        let offsets = |app: &ReviewApp| {
+            [0, 1].map(|side| {
+                let row = app
+                    .code
+                    .geoms
+                    .iter()
+                    .find(|g| g.side == side && g.line_no == Some(1))
+                    .expect("split row");
+                row.text_left - row.origin.x
+            })
+        };
+        run_sized_frame(&ctx, &mut app, 600., vec![], 1.);
+        run_sized_frame(&ctx, &mut app, 600., vec![], 2.);
+        let side = usize::from(app.nav_split_focus().expect("focused side"));
+        assert_eq!(offsets(&app), [0., 0.]);
+        run_sized_frame(
+            &ctx,
+            &mut app,
+            600.,
+            vec![key_event(egui::Key::ArrowRight, egui::Modifiers::NONE)],
+            2.1,
+        );
+        let after = offsets(&app);
+        assert!(after[side] > 0.);
+        assert_eq!(after[1 - side], 0.);
+        run_sized_frame(&ctx, &mut app, 600., vec![], 2.2);
+        assert_eq!(offsets(&app), after);
     }
 
     #[test]

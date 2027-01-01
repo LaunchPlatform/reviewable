@@ -67,6 +67,10 @@ impl State {
         }
     }
 
+    pub(in crate::ui) fn pan_code(&mut self, delta: crate::ui::text_view::PanDelta) {
+        self.viewer.get_mut().pan_code(delta);
+    }
+
     pub(in crate::ui) fn resize_split(&mut self, ratio: f32) {
         self.viewer.get_mut().ratio = Some(ratio);
     }

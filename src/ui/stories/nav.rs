@@ -101,6 +101,13 @@ fn cursor_stories() -> Vec<Story> {
     vec![
         Story {
             folder: "Integrations/Workspace",
+            tags: &["keyboard", "diff"],
+            group: GROUP,
+            name: "Horizontal scrolling",
+            make: || Box::<LongLines>::default(),
+        },
+        Story {
+            folder: "Integrations/Workspace",
             tags: &["keyboard"],
             group: GROUP,
             name: "Interactive sandbox",
@@ -679,4 +686,38 @@ fn read_story_input(ctx: &egui::Context) -> Option<StoryNavInput> {
         ctx.memory_mut(|mem| mem.move_focus(egui::FocusDirection::None));
     }
     captured
+}
+
+#[derive(Default)]
+struct LongLines {
+    viewer: crate::ui::text_view::PatchState,
+    keys: crate::ui::text_view::PanKeys,
+    center: Option<crate::ui::Center>,
+}
+
+impl StoryState for LongLines {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.label("Scroll with ← / →, zh / zl (one column) or zH / zL (half a pane).");
+        self.viewer.zen = crate::ui::NavMode::Zen;
+        self.viewer.sync_navigation();
+        ui.input_mut(|input| {
+            let now = input.time;
+            input.events.retain(|event| {
+                !matches!(event, egui::Event::Key { key, modifiers, pressed: true, .. }
+                    if self.keys.press(*key, *modifiers, now))
+            });
+        });
+        self.viewer.pan_code(std::mem::take(&mut self.keys.delta));
+        let center = self.center.get_or_insert_with(|| {
+            let columns = (1..=36).map(|i| format!("field_{i}")).collect::<Vec<_>>().join(", ");
+            crate::ui::Center::diff(
+                "src/report.rs".into(),
+                crate::diff::parse_unified(&format!("@@ -1,3 +1,3 @@\n fn report() {{\n-    write({columns});\n+    write_csv({columns});\n }}\n")),
+                crate::ui::DiffOrigin::GitHub,
+            )
+        });
+        self.viewer.poll(ui.ctx());
+        self.viewer
+            .show(ui, center, Some(0), None, ("base", "head"), &|_| None);
+    }
 }
