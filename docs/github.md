@@ -120,7 +120,7 @@ Reviewable keeps the active PR and up to six recently viewed PRs in memory. Reop
 
 ## Markdown file previews
 
-Choose **Preview** beside **Unified** and **Split** to read the complete revised document. For a deletion, the preview shows the previous version. Return to a diff mode to review individual lines. In the Files view, choose **Source** to return.
+Choose **Preview** to read rendered Markdown or **Source + Preview** to keep the source diff alongside it. Hover over the circle at the top right of a Markdown diff preview or focus it with Tab to reveal the version choices. **Diff** highlights changes by default. **Before** shows the original document and **After** shows the revised document. The source diff stays visible in **Source + Preview**. In the Files view, choose **Source** to return.
 
 Relative image paths start in the document directory. A leading slash starts at the repository root. Local files use images in the checkout and local diffs use Git objects from the displayed revision. GitHub previews resolve relative paths at the selected commit. Private images may be unavailable because downloads never use GitHub credentials. Markdown images and HTML `<img>` tags follow the same permission rules.
 
@@ -128,7 +128,7 @@ Hover over a code block to copy its source. Fenced code uses the source viewerâ€
 
 **Settings â†’ Markdown resources** lists the HTTPS sites allowed to load images automatically across projects, including PR descriptions and discussions. The defaults cover GitHub media and the GitHub attachment path. Add or remove individual sites here. The `markdown_resources` array in `settings.json` accepts exact HTTPS origins such as `https://images.example.org`. An empty list disables automatic loading except for separately authorized PRs.
 
-A warning lists blocked sites before the preview contacts them. **Allow once** applies to the listed images for this preview. **Add to allowlist** saves the selected site across projects. **Open settings** lets you review or revoke access. Each preview considers the first 12 supported images and uses the same download limits as PRs.
+A warning lists blocked sites before the preview contacts them. **Allow once** applies to the listed images until you switch versions or close the document. **Add to allowlist** saves the selected site across projects. **Open settings** lets you review or revoke access. Each preview considers the first 12 supported images and uses the same download limits as PRs.
 
 ## PR Markdown and images
 

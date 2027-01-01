@@ -11,6 +11,9 @@ use crate::{
 use prose::revision;
 use std::ops::Range;
 
+// Inline edit ranges belong to the comparison, never to a clean revision.
+pub(in crate::ui::pulls) const DIFF_BLOCK: &str = "markdown-diff-block";
+
 pub(in crate::ui::pulls) enum Revision {
     Prose(Vec<Cell>),
     Table(Vec<pulldown_cmark::Alignment>, Vec<Vec<Cell>>, Vec<usize>),
@@ -34,8 +37,8 @@ impl Revision {
     }
 
     pub(in crate::ui::pulls) fn merge(
-        before: &mut Block,
-        after: &mut Block,
+        before: &Block,
+        after: &Block,
         targets: impl Iterator<Item = (Option<usize>, Option<usize>)>,
     ) -> Option<Self> {
         match (before, after) {
@@ -83,19 +86,7 @@ impl Revision {
                     Some(cache),
                     &mut super::Clicked::default(),
                 );
-                let index = *changes.get(focus?)?;
-                // The table has zero inter-row spacing and no image cells.
-                let mut top = origin;
-                for (i, size) in cache.rows.iter().enumerate() {
-                    let super::layout::Measurement::Fixed(extent) = size else {
-                        return None;
-                    };
-                    if i == index {
-                        return Some(egui::Rect::from_min_size(top, *extent));
-                    }
-                    top.y += extent.y;
-                }
-                None
+                layout.table_target(index, origin, *changes.get(focus?)?)
             }
         }
     }

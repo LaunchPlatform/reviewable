@@ -114,16 +114,69 @@ impl HoverActions {
         self.show(ui, |ui| icon_button(ui, "x", tip)).clicked()
     }
 
+    pub(in crate::ui) fn avoid_overlay(rect: egui::Rect) -> egui::UiStackInfo {
+        egui::UiStackInfo::default().with_tag_value("copy-overlay", rect)
+    }
+
+    pub(in crate::ui) fn copy_overlay(ui: &Ui) -> Option<egui::Rect> {
+        ui.stack().iter().find_map(|node| {
+            node.tags()
+                .get_downcast::<egui::Rect>("copy-overlay")
+                .copied()
+        })
+    }
+
+    /// Both Markdown action rows run right to left, starting with Copy.
+    /// Move their hit targets and paint together without changing document layout.
+    pub(in crate::ui) fn copy_row(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) {
+        let Some(pill) = Self::copy_overlay(ui) else {
+            return draw(ui);
+        };
+        let id = ui.auto_id_with("copy-row");
+        let row = ui.available_rect_before_wrap();
+        let previous = ui.read_response(id);
+        let size = previous
+            .as_ref()
+            .map_or(ui.spacing().interact_size, |r| r.rect.size());
+        let slot = egui::Align2::RIGHT_TOP.anchor_size(row.right_top(), size);
+        let overlap = slot.intersects(pill);
+        let room = (row.width() - size.x).max(0.);
+        let left = (row.right() - pill.left() + 6.).max(0.);
+        let down = (pill.bottom() - row.top() + 6.).max(0.);
+        let mut offset = egui::vec2(
+            left.min(room) * super::selection(ui, id.with("left"), overlap.into()),
+            down * super::selection(ui, id.with("down"), (overlap && left > room).into()),
+        );
+        // Keep the actions under the pointer when the pill retracts.
+        if let Some(last) = previous.filter(|r| ui.rect_contains_pointer(r.rect)) {
+            offset.x = offset.x.max(row.right() - last.rect.right()).min(room);
+            offset.y = offset.y.max(last.rect.top() - row.top()).min(down);
+        }
+        let duration = ui.style().animation_time.min(0.14);
+        let slide = |axis, value: f32| {
+            value.max(
+                ui.ctx()
+                    .animate_value_with_time(id.with(axis), value, duration),
+            )
+        };
+        let movement = egui::vec2(-slide("x", offset.x), slide("y", offset.y));
+        let mut actions = ui.new_child(egui::UiBuilder::new().max_rect(row.translate(movement)));
+        draw(&mut actions);
+        let rect = actions.min_rect();
+        ui.interact(rect, id, egui::Sense::hover());
+        ui.advance_cursor_after_rect(rect.translate(-movement));
+    }
+
     pub(in crate::ui) fn copy(self, ui: &mut Ui, text: &str, tip: &str) {
         let id = ui.auto_id_with("copy-feedback");
-        let copied = self.show(ui, |ui| {
+        let button = self.show(ui, |ui| {
             let checked = ui.opacity() > 0.
                 && ui
                     .data(|d| d.get_temp::<f64>(id))
                     .is_some_and(|until| ui.input(|i| i.time) < until);
-            icon_button(ui, if checked { "check" } else { "copy" }, tip).clicked()
+            icon_button(ui, if checked { "check" } else { "copy" }, tip)
         });
-        if copied {
+        if button.clicked() {
             let duration = std::time::Duration::from_millis(1500);
             let until = ui.input(|i| i.time) + duration.as_secs_f64();
             ui.ctx().copy_text(text.to_owned());

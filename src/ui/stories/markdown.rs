@@ -1,6 +1,10 @@
 //! File preview controls without network requests.
 use super::{Story, StoryState};
-use crate::ui::{DiffMode, context::widgets, pulls::file_preview::Preview};
+use crate::ui::{
+    DiffMode,
+    context::widgets,
+    pulls::file_preview::{Preview, Version},
+};
 
 fn linked_diff(
     path: &'static str,
@@ -18,8 +22,48 @@ fn linked_diff(
     Box::new(fixture)
 }
 
+fn long_document() -> Box<dyn StoryState> {
+    static ARTICLE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        use std::fmt::Write as _;
+        let mut text = String::from("# Release notes\n\n");
+        for i in 1..=128 {
+            writeln!(text, "**Change {i}.** Select part of this sentence and narrow the window. Check the line breaks, scroll to another paragraph and widen the window again.\n").expect("write to String");
+        }
+        text
+    });
+    Box::new(Fixture {
+        active: true,
+        source: &ARTICLE,
+        ..Fixture::default()
+    })
+}
+
+fn diagram_story() -> Story {
+    Story {
+        folder: "Integrations/Files",
+        tags: &["markdown", "preview", "diff", "mermaid"],
+        group: "Markdown",
+        name: "Diagram under the version switch",
+        make: || {
+            Box::new(Fixture {
+                active: true,
+                before: Some("```mermaid\nflowchart LR\nBuild --> Deploy\n```"),
+                source: "```mermaid\nflowchart LR\nBuild --> Test --> Deploy\n```",
+                ..Fixture::default()
+            })
+        },
+    }
+}
+
 pub(super) fn stories() -> Vec<Story> {
     vec![
+        Story {
+            folder: "Components/Files",
+            tags: &["markdown", "preview"],
+            group: "Markdown",
+            name: "Preview version",
+            make: || Box::new(Version::default()),
+        },
         Story {
             folder: "Integrations/Files",
             tags: &["markdown", "preview", "loading"],
@@ -32,21 +76,7 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &["markdown", "preview", "layout"],
             group: "Markdown",
             name: "Resize a long document",
-            make: || {
-                static ARTICLE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-                    use std::fmt::Write as _;
-                    let mut text = String::from("# Release notes\n\n");
-                    for i in 1..=128 {
-                        writeln!(text, "**Change {i}.** Select part of this sentence and narrow the window. Check the line breaks, scroll to another paragraph and widen the window again.\n").expect("write to String");
-                    }
-                    text
-                });
-                Box::new(Fixture {
-                    active: true,
-                    source: &ARTICLE,
-                    ..Fixture::default()
-                })
-            },
+            make: long_document,
         },
         Story {
             folder: "Integrations/Files",
@@ -55,6 +85,7 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Review rendered changes",
             make: || Box::new(Fixture::review()),
         },
+        diagram_story(),
         Story {
             folder: "Integrations/Files",
             tags: &["markdown", "preview", "diff"],
@@ -182,6 +213,16 @@ impl StoryState for Loading {
     fn ui(&mut self, ui: &mut egui::Ui) {
         widgets::style(ui);
         crate::ui::pulls::file_preview::loading_preview(ui, self.0.elapsed());
+    }
+}
+
+impl StoryState for Version {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        widgets::style(ui);
+        let bounds = ui.available_rect_before_wrap();
+        if let Some(version) = self.picker(ui, bounds) {
+            *self = version;
+        }
     }
 }
 

@@ -2,12 +2,12 @@
 //! Neither revision is sliced before parsing (references, lists and fences
 //! may depend on text outside the edited lines).
 use super::super::markdown::edits;
-use super::{Images, Markdown, Preview};
+use super::{Images, Markdown, Preview, Version};
 use crate::{
     diff::{DiffLine, HunkMark, Intraline, LineKind, ParsedDiff},
     ui::{appearance::Shade, pulls::markdown::menu::Selection, text_view::line_colors},
 };
-use egui::{Align, Frame, RichText, Ui};
+use egui::{Align, Frame, RichText, Ui, class::HasClasses as _};
 use std::{
     ops::Range,
     sync::atomic::{AtomicBool, Ordering},
@@ -16,6 +16,7 @@ use std::{
 #[derive(Default)]
 pub(super) struct Row {
     revision: Option<Box<edits::Revision>>,
+    table_rows: Vec<(Option<usize>, Option<usize>)>,
     before: Range<usize>,
     after: Range<usize>,
     hunks: Range<usize>,
@@ -202,7 +203,10 @@ pub(super) fn align(
                         )
                     });
                     row.revision =
-                        edits::Revision::merge(old_block, new_block, targets).map(Box::new);
+                        edits::Revision::merge(old_block, new_block, targets.clone()).map(Box::new);
+                    if matches!(row.revision.as_deref(), Some(edits::Revision::Table(..))) {
+                        row.table_rows = targets.collect();
+                    }
                     if row.revision.is_some() {
                         continue;
                     }
@@ -323,6 +327,7 @@ pub(super) struct View<'a> {
     pub images: &'a Images,
     pub selection: &'a Selection,
     pub layout: Layout,
+    pub version: Version,
     pub gutter: f32,
     pub focus: Option<usize>,
 }
@@ -334,6 +339,11 @@ impl View<'_> {
         let gap = 16.;
         let column = ((width - gap) * 0.5).max(1.);
         self.column_titles(ui, gap, column);
+        if matches!(self.version, Version::Before) && self.before.source.is_empty()
+            || matches!(self.version, Version::After) && self.after.source.is_empty()
+        {
+            ui.weak("No content in this version.");
+        }
         // The two views wrap independently. Images can change height while loading.
         let fixed = self.before.sources.is_empty() && self.after.sources.is_empty();
         let slot = usize::from(paired);
@@ -345,10 +355,14 @@ impl View<'_> {
             self.measurements.rows[slot].prepare(ui, rows.len());
         }
         for (index, row) in rows.iter().enumerate() {
-            if self.layout != Layout::Linked
-                && row.before.is_empty()
-                && row.after.is_empty()
-                && row.hunks.is_empty()
+            if !paired
+                && match self.version {
+                    Version::Diff => {
+                        row.before.is_empty() && row.after.is_empty() && row.hunks.is_empty()
+                    }
+                    Version::Before => row.before.is_empty(),
+                    Version::After => row.after.is_empty(),
+                }
             {
                 continue;
             }
@@ -363,7 +377,7 @@ impl View<'_> {
             let response = ui
                 .scope(|ui| {
                     ui.set_width(width);
-                    if self.layout != Layout::Linked && row.changed() {
+                    if !paired && self.version == Version::Diff && row.changed() {
                         target = row.annotations(ui, active, self.gutter);
                     }
                     if paired {
@@ -387,7 +401,7 @@ impl View<'_> {
                                         target = self.source(ui, rows, index, active);
                                     } else {
                                         ui.add_space((-offset).max(0.));
-                                        if let Some(rendered) = self.unified(ui, row, active)
+                                        if let Some(rendered) = self.rendered(ui, row, active)
                                             && let (Some(hunk), Some(source)) = (active, target)
                                         {
                                             // Align the two edits when different wrapping or row
@@ -406,7 +420,7 @@ impl View<'_> {
                             }
                         });
                     } else {
-                        target = self.unified(ui, row, active).or(target);
+                        target = self.rendered(ui, row, active).or(target);
                     }
                 })
                 .response;
@@ -432,7 +446,9 @@ impl View<'_> {
                 }
                 continue;
             }
-            if active.is_some() || (paired && response.container_contains_pointer()) {
+            if (active.is_some() && (paired || self.version == Version::Diff))
+                || (paired && response.container_contains_pointer())
+            {
                 ui.painter().rect_stroke(
                     rect,
                     4.,
@@ -490,7 +506,30 @@ impl View<'_> {
         }
     }
 
-    fn unified(&mut self, ui: &mut Ui, row: &Row, active: Option<usize>) -> Option<egui::Rect> {
+    fn rendered(&mut self, ui: &mut Ui, row: &Row, active: Option<usize>) -> Option<egui::Rect> {
+        if self.version != Version::Diff {
+            let (doc, blocks, cache) = match self.version {
+                Version::Before => (
+                    self.before,
+                    row.before.clone(),
+                    &mut self.measurements.before,
+                ),
+                _ => (self.after, row.after.clone(), &mut self.measurements.after),
+            };
+            if blocks.is_empty() {
+                return None;
+            }
+            let origin = ui.next_widget_position();
+            let index = blocks.start;
+            doc.show_blocks(ui, self.images, self.selection, cache, blocks);
+            let &(old, new) = row.table_rows.get(active? - row.hunks.start)?;
+            let target = if self.version == Version::Before {
+                old
+            } else {
+                new
+            };
+            return cache.table_target(index, origin, target?);
+        }
         if let Some(revision) = &row.revision {
             let mut target = None;
             let rect = Frame::NONE
@@ -603,7 +642,12 @@ impl View<'_> {
                             } else {
                                 &mut self.measurements.before
                             };
-                            doc.show_blocks(ui, self.images, self.selection, cache, blocks);
+                            ui.scope_builder(
+                                egui::UiBuilder::new().with_class(edits::DIFF_BLOCK),
+                                |ui| {
+                                    doc.show_blocks(ui, self.images, self.selection, cache, blocks);
+                                },
+                            );
                         }
                     });
                 });
@@ -812,6 +856,155 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn shifted_copy_leaves_the_first_code_line_selectable() {
+        let markdown = format!("```\n{}\n```", "x ".repeat(60));
+        let mut parsed = Markdown::parse(&markdown);
+        parsed.source.clone_from(&markdown);
+        let mut doc = super::super::Prepared::from(parsed);
+        doc.comparison = Some((Markdown::parse(&markdown), compare(&markdown, &markdown)));
+        let mut preview = Preview {
+            ready: Some(doc),
+            version: Version::After,
+            ..Preview::default()
+        };
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let mut frame = |events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600., 400.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| preview.show(ui, Layout::Unified, None),
+            )
+        };
+        frame(vec![]).drop_without_applying_deltas();
+        frame(vec![egui::Event::PointerMoved(egui::pos2(100., 35.))])
+            .drop_without_applying_deltas();
+        let mut out = frame(vec![]);
+        out.textures_delta.clear();
+        let text = |prefix: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with(prefix) => Some(t),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let code = text("x ");
+        let copy = text(&crate::ui::kit::phosphor_icon("copy").unwrap().0.to_string());
+        let line_end = code.pos.x + code.galley.rows[0].rect().right();
+        let button = copy.pos + copy.galley.rect.center().to_vec2();
+        assert!(
+            line_end < button.x - 16.,
+            "code ends at {line_end}, Copy is at {button:?}"
+        );
+    }
+
+    #[test]
+    fn first_diagram_copy_is_clear_of_the_floating_version_switch() {
+        let source = "flowchart LR\nA --> B\n";
+        let markdown = format!("```mermaid\n{source}```");
+        let document = || {
+            let mut doc = Markdown::parse(&markdown);
+            doc.source.clone_from(&markdown);
+            doc
+        };
+        for (version, width) in [
+            (Version::Before, 600.),
+            (Version::After, 600.),
+            (Version::After, 290.),
+        ] {
+            let mut doc = super::super::Prepared::from(document());
+            doc.comparison = Some((document(), compare(&markdown, &markdown)));
+            let mut preview = Preview {
+                ready: Some(doc),
+                version,
+                ..Preview::default()
+            };
+            let ctx = egui::Context::default();
+            crate::ui::kit::install_fonts(&ctx);
+            ctx.global_style_mut(|style| style.animation_time = 0.);
+            let mut paint = |events| {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 400.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| preview.show(ui, Layout::Unified, None),
+                );
+                out.textures_delta.clear();
+                out
+            };
+            let position = |output: &egui::FullOutput, label: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => {
+                            Some(t.pos + t.galley.rect.center().to_vec2())
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let initial = paint(vec![]);
+            let title = position(&initial, "Flowchart");
+            let name = match version {
+                Version::Before => "arrow-counter-clockwise",
+                Version::After => "arrow-clockwise",
+                Version::Diff => unreachable!(),
+            };
+            let trigger = crate::ui::kit::phosphor_icon(name).unwrap().0.to_string();
+            let circle = position(&initial, &trigger);
+            assert!(circle.y < title.y, "the diagram displaced the switch");
+            let open = paint(vec![egui::Event::PointerMoved(circle)]);
+            assert_eq!(position(&open, "Flowchart"), title);
+            assert_eq!(position(&open, &trigger), circle);
+            let icon = crate::ui::kit::phosphor_icon("copy").unwrap().0.to_string();
+            let expanded = paint(vec![]);
+            let pos = position(&expanded, &icon);
+            assert!(
+                pos.x + 28. < position(&expanded, "Diff").x || pos.y > circle.y + 28.,
+                "Copy did not clear the pill"
+            );
+            paint(vec![egui::Event::PointerMoved(pos)]);
+            assert_eq!(
+                position(&paint(vec![]), &icon),
+                pos,
+                "Copy moved away from the pointer"
+            );
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let out = paint(vec![
+                egui::Event::PointerMoved(pos),
+                click(true),
+                click(false),
+            ]);
+            assert!(
+                out.platform_output.commands.iter().any(
+                    |cmd| matches!(cmd, egui::OutputCommand::CopyText(text) if text == source)
+                ),
+                "copy was covered at {pos:?}"
+            );
+        }
     }
 
     #[test]
@@ -1199,6 +1392,12 @@ mod tests {
 
     #[test]
     fn linked_table_keeps_the_edit_beside_its_source() {
+        for version in [Version::Diff, Version::Before, Version::After] {
+            check_linked_table(version);
+        }
+    }
+
+    fn check_linked_table(version: Version) {
         let old = format!(
             "| Name | Count |\n| --- | --- |\n{}| Last | 100 |",
             "| Same | 1 |\n".repeat(90)
@@ -1208,6 +1407,7 @@ mod tests {
         doc.comparison = Some((Markdown::parse(&old), compare(&old, &new)));
         let mut preview = Preview {
             ready: Some(doc),
+            version,
             ..Preview::default()
         };
         let ctx = egui::Context::default();

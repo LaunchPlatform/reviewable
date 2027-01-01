@@ -4,7 +4,6 @@ use crate::shell::markdown::Span;
 use gix::diff::blob::{Algorithm, Diff, InternedInput};
 use pulldown_cmark::Alignment;
 use std::collections::HashMap;
-use std::mem::take;
 
 type Pair = (Option<usize>, Option<usize>);
 
@@ -146,9 +145,9 @@ fn align_rows(old: &[Vec<Cell>], new: &[Vec<Cell>], columns: &[Pair]) -> Vec<Pai
 
 pub(super) fn merge(
     left: &[Alignment],
-    old: &mut [Vec<Cell>],
+    old: &[Vec<Cell>],
     right: &[Alignment],
-    new: &mut [Vec<Cell>],
+    new: &[Vec<Cell>],
     targets: impl Iterator<Item = Pair>,
 ) -> Option<Revision> {
     // Images refer to separate per-document source lists. Keep both originals
@@ -196,8 +195,8 @@ pub(super) fn merge(
         }
         let mut row = Vec::new();
         for &(x, y) in &columns {
-            let before = i.zip(x).map(|(r, c)| take(&mut old[r][c]));
-            let after = j.zip(y).map(|(r, c)| take(&mut new[r][c]));
+            let before = i.zip(x).map(|(r, c)| old[r][c].clone());
+            let after = j.zip(y).map(|(r, c)| new[r][c].clone());
             row.push(merge_cell(before, after));
         }
         result.push(row);
@@ -260,10 +259,10 @@ mod tests {
     use crate::shell::markdown::Markdown;
 
     fn merged(old: &str, new: &str) -> Vec<Vec<Cell>> {
-        let mut a = Markdown::parse(old);
-        let mut b = Markdown::parse(new);
+        let a = Markdown::parse(old);
+        let b = Markdown::parse(new);
         let Some(Revision::Table(_, rows, _)) =
-            Revision::merge(&mut a.0[0], &mut b.0[0], std::iter::empty())
+            Revision::merge(&a.0[0], &b.0[0], std::iter::empty())
         else {
             panic!("expected one merged table")
         };

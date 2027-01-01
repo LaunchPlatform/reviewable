@@ -29,6 +29,25 @@ pub(in crate::ui::pulls) struct Layout {
 }
 
 impl Layout {
+    /// Both merged and original tables stack measured rows without gaps.
+    pub(in crate::ui::pulls) fn table_target(
+        &self,
+        block: usize,
+        mut top: egui::Pos2,
+        row: usize,
+    ) -> Option<Rect> {
+        for (i, size) in self.tables.get(&block)?.rows.iter().enumerate() {
+            let Measurement::Fixed(extent) = size else {
+                return None;
+            };
+            if i == row {
+                return Some(Rect::from_min_size(top, *extent));
+            }
+            top.y += extent.y;
+        }
+        None
+    }
+
     /// Immutable, image-free rows can use the same offscreen fast path as prose.
     pub(in crate::ui::pulls) fn static_row(
         &mut self,
@@ -249,7 +268,7 @@ fn prepare_block(
         return None;
     }
     *remaining -= bytes;
-    let job = super::text_job(style, &cell.spans, || {
+    let job = super::text_job(style, super::Markup::Clean, &cell.spans, || {
         unreachable!("headings are measured in the UI")
     });
     // System fallback fonts may only be available to the native renderer.
