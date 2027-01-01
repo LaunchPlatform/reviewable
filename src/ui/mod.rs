@@ -1410,7 +1410,7 @@ struct MenuIdent {
     line: Option<u32>,
     diff_kind: Option<crate::diff::LineKind>,
     text: std::sync::Arc<str>,
-    start: usize,
+    start_scalar: usize,
     inspection_source: Option<inspection::InspectionSource>,
 }
 

@@ -1,4 +1,4 @@
-//! Fallback for deleted rows whose complete original file is unavailable.
+//! Fallback for deleted lines whose complete Before file is unavailable.
 use crate::diff::{DiffLine, LineKind};
 
 /// The added span at `start` replaces a removed definition of `name`.
@@ -15,7 +15,7 @@ pub(crate) fn replaced_same_definition(lines: &[DiffLine], name: &str, start: u3
                     return true;
                 }
             }
-            LineKind::Hunk | LineKind::Added | LineKind::Context => break,
+            LineKind::HunkHeader | LineKind::Added | LineKind::Context => break,
         }
     }
     false
@@ -32,7 +32,7 @@ pub(crate) fn symbol_was_deleted(lines: &[DiffLine], name: &str) -> bool {
             LineKind::Removed => removed = true,
             LineKind::Added => added = true,
             LineKind::Context => return false,
-            LineKind::Hunk => {}
+            LineKind::HunkHeader => {}
         }
     }
     removed && !added
@@ -46,12 +46,9 @@ fn defines_fn(line: &str, name: &str) -> bool {
     preceded_by(line, name, |word| matches!(word, "fn" | "function"))
 }
 
-/// A removed line can name a callable the review index no longer has.
-///
-/// The hovered line is enough when it is the definition. A call on another
-/// removed line still counts when the base text of this diff defines that
-/// function once. A name the review index can resolve does not need the old
-/// line number, which is not a byte in the review file.
+/// A deleted line may name a function missing from the After symbol index.
+/// Accept its definition directly. For a call, look for a matching symbol
+/// in the index or a single definition in the available Before lines.
 pub(crate) fn offers_calls(
     index: &crate::symbols::SymbolIndex,
     file: &str,
@@ -99,7 +96,7 @@ fn preceded_by(line: &str, name: &str, keyword: impl Fn(&str) -> bool) -> bool {
     false
 }
 
-/// Prefer the name of a declaration to other identifiers on a deleted row.
+/// Prefer the name of a declaration to other identifiers on a deleted line.
 pub(crate) fn deleted_line_query(text: &str) -> Option<String> {
     let mut first = None;
     let mut declaration = false;

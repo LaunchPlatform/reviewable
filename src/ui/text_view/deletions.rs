@@ -587,7 +587,6 @@ fn deleted_hit(file: &str, line: &DeletedLine, token: egui::Rect) -> Option<Iden
         side: 0,
         token,
         role: NameRole::Value,
-
         jump: false,
         new_tab: false,
         inspection_source: crate::ui::inspection::inspection_source_for_span(

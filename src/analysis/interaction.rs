@@ -6,7 +6,7 @@ use super::AnalyzerKind;
 use crate::highlight::{TokenKind, TokenSpan};
 use crate::symbols::{NameRole, SymbolIndex, is_path_keyword};
 
-/// Only include a definition that belongs to the displayed file and side.
+/// Only include a definition that belongs to the displayed file and source side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ExplainTarget {
     pub kind: &'static str,
@@ -75,17 +75,20 @@ impl Kind {
     }
 }
 
+/// The half-open range uses zero-based Unicode scalar offsets. The symbol
+/// index uses the zero-based UTF-8 byte column of the same name.
 pub(crate) struct Target<'a> {
     pub name: &'a str,
-    pub start: usize,
-    pub end: usize,
-    pub column: u32,
+    pub start_scalar: usize,
+    pub end_scalar: usize,
+    pub byte_column: u32,
     pub role: NameRole,
     pub actions: Actions,
 }
 
-/// One-based source line, zero-based character positions for the caller and
-/// byte offsets for the syntax index. The path belongs to this side of the diff.
+/// Text and syntax for a position in a file view or diff view. Use the path
+/// and symbol index for the source side. A source line is numbered from one.
+/// A patch hunk header or a deleted line without a source mapping has no number.
 #[derive(Clone, Copy)]
 pub(crate) struct SourceLine<'a> {
     pub file: &'a str,
@@ -139,13 +142,13 @@ impl<'a> SourceLine<'a> {
     pub(crate) fn menu_target(self, cursor: usize) -> Option<(Target<'a>, Option<String>)> {
         let target = self.target(cursor)?;
         let pin = self.indexed().and_then(|(index, line)| {
-            index.symbol_address(self.file, line, target.column, target.name)
+            index.symbol_address(self.file, line, target.byte_column, target.name)
         });
         Some((target, pin))
     }
 
     pub(crate) fn target(self, cursor: usize) -> Option<Target<'a>> {
-        if self.diff_kind == Some(crate::diff::LineKind::Hunk)
+        if self.diff_kind == Some(crate::diff::LineKind::HunkHeader)
             || (self.number.is_none() && self.diff_kind != Some(crate::diff::LineKind::Removed))
         {
             return None;
@@ -207,9 +210,9 @@ impl<'a> SourceLine<'a> {
         }
         Some(Target {
             name,
-            start,
-            end,
-            column,
+            start_scalar: start,
+            end_scalar: end,
+            byte_column: column,
             role,
             actions,
         })
@@ -314,9 +317,9 @@ mod tests {
             let pos = text[..byte].chars().count();
             let target = source.target(pos + 1).unwrap();
             assert_eq!(target.name, name);
-            assert_eq!(target.start, pos);
-            assert_eq!(target.end, pos + name.chars().count());
-            assert_eq!(crate::idx(target.column), byte);
+            assert_eq!(target.start_scalar, pos);
+            assert_eq!(target.end_scalar, pos + name.chars().count());
+            assert_eq!(crate::idx(target.byte_column), byte);
             assert!(
                 target.actions.definition && target.actions.references,
                 "{name}"
@@ -331,7 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn partial_hunks_use_their_own_grammar_while_the_index_is_loading() {
+    fn partial_patch_hunks_use_their_own_grammar_while_the_index_is_loading() {
         for (file, text, name, eligible) in [
             ("imports.py", "from pathlib import Path", "from", false),
             ("story.js", "const view = new Definition();", "new", false),

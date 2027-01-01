@@ -78,7 +78,7 @@ impl Language for Rust {
 
     fn extra_highlight_queries(&self) -> &'static [&'static str] {
         // The upstream query groups boolean literals with constants. Give
-        // them the same boolean capture as other grammars so partial hunks
+        // them the same boolean capture as other grammars so partial patch hunks
         // can distinguish literals from names before indexing finishes.
         &["(boolean_literal) @boolean"]
     }

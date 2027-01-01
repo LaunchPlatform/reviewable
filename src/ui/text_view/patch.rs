@@ -849,7 +849,7 @@ impl PatchState {
 
     fn hunk_scroll(&mut self, mark: Option<&crate::diff::HunkMark>) -> Option<ScrollRequest> {
         let reveal = std::mem::take(&mut self.reveal);
-        let policy = self.hunk_policy.take().unwrap_or(ScrollPolicy::SourceDocument);
+        let policy = self.hunk_policy.take().unwrap_or(ScrollPolicy::Center);
         let mark = mark.filter(|_| reveal)?;
         let layout = if self.painted_mode() == DiffMode::Split {
             crate::diff::DiffLayout::Split
@@ -904,7 +904,7 @@ impl PatchState {
                 side,
             )
         });
-        Some(ScrollRequest::range(row, row, ScrollPolicy::SourceDocument))
+        Some(ScrollRequest::range(row, row, ScrollPolicy::Center))
     }
 
     pub(in crate::ui) fn show_tool_dock(
@@ -1745,15 +1745,15 @@ fn hover_patch(path: &str, diff: &str) -> (egui::Context, SourceDocument, PatchS
         &parsed,
         &AtomicBool::new(false),
     );
-    let center = SourceDocument::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let document = SourceDocument::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
     let mut viewer = PatchState {
-        document: Some(center.id()),
+        document: Some(document.id()),
         indexes,
         colors: Some(colors),
         ..Default::default()
     };
-    hover_frame(&ctx, &center, &mut viewer, vec![]);
-    (ctx, center, viewer)
+    hover_frame(&ctx, &document, &mut viewer, vec![]);
+    (ctx, document, viewer)
 }
 
 #[cfg(test)]
@@ -1775,7 +1775,7 @@ fn hover_position(viewer: &PatchState, line: u32, column: usize) -> egui::Pos2 {
 #[cfg(test)]
 fn click_hover(
     ctx: &egui::Context,
-    center: &SourceDocument,
+    document: &SourceDocument,
     viewer: &mut PatchState,
     pos: egui::Pos2,
     button: egui::PointerButton,
@@ -1783,7 +1783,7 @@ fn click_hover(
     for pressed in [true, false] {
         hover_frame(
             ctx,
-            center,
+            document,
             viewer,
             vec![
                 egui::Event::PointerMoved(pos),
@@ -1839,11 +1839,11 @@ fn pr_hover_distinguishes_bindings_from_keywords_and_non_code() {
             Some("from"),
         ),
     ] {
-        let (ctx, center, mut viewer) = hover_patch(path, diff);
+        let (ctx, document, mut viewer) = hover_patch(path, diff);
         let pos = hover_position(&viewer, line, column + 1);
         hover_frame(
             &ctx,
-            &center,
+            &document,
             &mut viewer,
             vec![egui::Event::PointerMoved(pos)],
         );
@@ -1858,14 +1858,14 @@ fn pr_hover_distinguishes_bindings_from_keywords_and_non_code() {
 #[cfg(test)]
 fn hover_actions(
     ctx: &egui::Context,
-    center: &SourceDocument,
+    document: &SourceDocument,
     viewer: &mut PatchState,
     line: u32,
     column: usize,
     expected: &str,
 ) -> std::collections::HashMap<String, egui::Pos2> {
     // Leave the previous toolbar before moving to a nearby token.
-    let frame = |v: &mut PatchState, events| hover_frame(ctx, center, v, events);
+    let frame = |v: &mut PatchState, events| hover_frame(ctx, document, v, events);
     frame(
         viewer,
         vec![egui::Event::PointerMoved(egui::pos2(900., 400.))],
@@ -1883,7 +1883,7 @@ fn hover_actions(
 
 #[test]
 fn pr_hover_offers_references_for_both_rust_match_bindings() {
-    let (ctx, center, mut viewer) = hover_patch(
+    let (ctx, document, mut viewer) = hover_patch(
         "tabs.rs",
         "@@ -0,0 +1,6 @@
 +enum PatchNavigation { File { file: String, from: Option<u32> } }
@@ -1894,14 +1894,14 @@ fn pr_hover_offers_references_for_both_rust_match_bindings() {
 +}",
     );
     for (column, expected) in [(33, "file"), (39, "from")] {
-        let labels = hover_actions(&ctx, &center, &mut viewer, 4, column, expected);
+        let labels = hover_actions(&ctx, &document, &mut viewer, 4, column, expected);
         assert!(labels.contains_key("References"), "{expected}: {labels:?}");
     }
 }
 
 #[test]
 fn pr_hover_keeps_rust_constructor_names_and_jumps_to_the_exact_definition() {
-    let (ctx, center, mut viewer) = hover_patch(
+    let (ctx, document, mut viewer) = hover_patch(
         "story.rs",
         "@@ -0,0 +1,7 @@
 +struct Definition;
@@ -1918,14 +1918,14 @@ fn pr_hover_keeps_rust_constructor_names_and_jumps_to_the_exact_definition() {
         (7, 26, "newΔ"),
         (6, 25, "new"),
     ] {
-        let labels = hover_actions(&ctx, &center, &mut viewer, line, column, expected);
+        let labels = hover_actions(&ctx, &document, &mut viewer, line, column, expected);
         for action in ["Call path to here", "References", "Definition"] {
             assert!(labels.contains_key(action), "line {line}: {labels:?}");
         }
         if line == 6 {
             click_hover(
                 &ctx,
-                &center,
+                &document,
                 &mut viewer,
                 labels["Definition"],
                 egui::PointerButton::Primary,
@@ -1942,13 +1942,13 @@ fn pr_hover_keeps_rust_constructor_names_and_jumps_to_the_exact_definition() {
 #[test]
 fn pr_rust_self_hover_requests_the_receiver_type() {
     let path = "src/shell/history.rs";
-    let (ctx, center, mut viewer) = hover_patch(
+    let (ctx, document, mut viewer) = hover_patch(
         path,
         "@@ -0,0 +1,6 @@\n+impl ViewSnapshot {\n+    fn same_place(&self) {\n+        self.pull_span();\n+        // self.pull_span();\n+    }\n+}",
     );
     let (client, reply) = crate::analysis::hover::fixture();
     Arc::make_mut(&mut viewer.indexes.after).rust_hover = Some(client);
-    let frame = |v: &mut PatchState, events| hover_frame(&ctx, &center, v, events);
+    let frame = |v: &mut PatchState, events| hover_frame(&ctx, &document, v, events);
     for (line, column) in [(4, 11), (3, 8), (2, 19)] {
         let pos = hover_position(&viewer, line, column + 1);
         frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
@@ -1987,7 +1987,7 @@ fn pr_rust_self_hover_requests_the_receiver_type() {
 #[test]
 fn pr_type_hover_skips_strings_and_comments_in_rust_macros() {
     let path = "src/lib.rs";
-    let (ctx, center, mut viewer) = hover_patch(
+    let (ctx, document, mut viewer) = hover_patch(
         path,
         r##"@@ -0,0 +1,5 @@
 +fn check(input: &str) {
@@ -1998,7 +1998,7 @@ fn pr_type_hover_skips_strings_and_comments_in_rust_macros() {
     );
     let (client, reply) = crate::analysis::hover::fixture();
     Arc::make_mut(&mut viewer.indexes.after).rust_hover = Some(client);
-    let frame = |v: &mut PatchState, events| hover_frame(&ctx, &center, v, events);
+    let frame = |v: &mut PatchState, events| hover_frame(&ctx, &document, v, events);
     // The symbol index can arrive before highlighting. A missing color is
     // insufficient evidence to send a language server request.
     let mut delayed_colors = viewer.colors.take();
@@ -3134,12 +3134,12 @@ fn intraline_washes_cover_only_replaced_columns_in_both_layouts() {
 }
 
 #[test]
-fn unnumbered_hunk_context_is_not_a_function_definition() {
+fn patch_hunk_header_is_not_a_function_definition() {
     let index = crate::symbols::SymbolIndex::default();
     let source = crate::analysis::interaction::SourceLine {
         file: "lib.rs",
         number: None,
-        diff_kind: Some(crate::diff::LineKind::Hunk),
+        diff_kind: Some(crate::diff::LineKind::HunkHeader),
         text: "@@ -1 +1 @@ fn gone()",
         tokens: &[],
         index: Some(&index),
@@ -3147,7 +3147,7 @@ fn unnumbered_hunk_context_is_not_a_function_definition() {
     let hit = source.target(16);
     assert!(
         hit.is_none_or(|t| !t.actions.has_actions()),
-        "hunk label offered symbol actions"
+        "patch hunk header offered symbol actions"
     );
 }
 
@@ -3181,19 +3181,19 @@ type MenuLabels = std::collections::HashMap<String, egui::Pos2>;
 
 #[cfg(test)]
 fn binding_menu(line: u32, column: usize) -> (MenuLabels, MenuLabels) {
-    let (ctx, center, mut viewer) = hover_patch(
+    let (ctx, document, mut viewer) = hover_patch(
         "src/lib.rs",
         "@@ -0,0 +1,2 @@\n+/// The `split` parameter.\n+fn show(split: bool) { drop(split); }",
     );
     let pos = hover_position(&viewer, line, column);
     click_hover(
         &ctx,
-        &center,
+        &document,
         &mut viewer,
         pos,
         egui::PointerButton::Secondary,
     );
-    let frame = |v: &mut PatchState, events| hover_frame(&ctx, &center, v, events);
+    let frame = |v: &mut PatchState, events| hover_frame(&ctx, &document, v, events);
     frame(&mut viewer, vec![]);
     let labels = frame(&mut viewer, vec![]);
     viewer.indexes.after = Arc::default();

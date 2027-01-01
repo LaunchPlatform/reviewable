@@ -372,30 +372,32 @@ Skills are customizable in settings. A user can define their own skill. The skil
 
 ### Source interactions
 
-A pointer identifies a position in the displayed revision. The viewer chooses
-the pane, path and line, converts the pointer to a character position and passes
-that position to `analysis::interaction::SourceLine::target`. The same query
-serves file views and diffs. It reads the existing syntax index and highlight
-spans without parsing or starting a worker.
+In a file view or diff view, the code viewport maps a pointer to a display
+row and a Unicode scalar offset. Use the [source side](../GLOSSARY.md#sources-and-diffs)
+to choose the path, source line and symbol index. A deleted line in Unified
+belongs to Before, even in a single display pane. For a rename, use the
+Before path for that line. A patch hunk header has no source line.
 
-The result contains the word, its character range, its source byte, the role
-of that occurrence and the available actions. Use it for the underline, click,
-toolbar and context menu. Keep selection independent so any text can be copied.
-A missing target or an empty action set is an ordinary result.
+Pass the offset to `analysis::interaction::SourceLine::target`. The query
+reads the symbol index and highlight spans without parsing or starting a
+worker. It returns the name, its half-open Unicode scalar range, its UTF-8
+byte column, its role and the available actions. Use the same result for
+the symbol hover toolbar, modifier underline, click and context menu.
+Text selection remains available even when there is no target.
 
 | Evidence at the position | Expected behavior |
 | --- | --- |
 | Displayed text differs from the indexed line | Ignore the stale target |
 | Parsed identifier | Use the resolver for definitions, references and calls, even inside a template |
 | Highlighted string or comment | Suppress type requests and code actions. Documentation mentions may still identify a binding for highlighting |
-| Code outside the navigation index, such as a primitive type | Allow server hover without inventing a local definition |
+| Code outside the symbol index, such as a primitive type | Allow a language service hover request without inventing a local definition |
 | Neither parsed identifier nor available highlighting | Defer type lookup until evidence arrives |
 
 Language rules belong in the grammar, symbol index or analysis layer. A new
-language should not need a keyword list in the viewer. Provider selection and
+language should not need a keyword list in the viewer. Language service selection and
 UTF-16 request coordinates live in `analysis::hover`. The viewer owns the delay,
 pointer geometry, click stability and presentation of replies.
 
-For regression tests, vary the language, side, index availability and spelling.
+For regression tests, vary the language, source side, index availability and spelling.
 Use the same word in code and prose, and test the actions independently. See
-`analysis::interaction::tests` and the PR viewer tests in `ui::text_view::patch`.
+`analysis::interaction::tests` and the PR diff view tests in `ui::text_view::patch`.

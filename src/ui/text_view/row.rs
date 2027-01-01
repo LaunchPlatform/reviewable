@@ -264,20 +264,20 @@ fn span_column(span_count: usize, index: usize) -> super::wrap::WrapSpan {
     }
 }
 
-fn span_pane(ctx: &SpanContext<'_>, span: &Span<'_>) -> Option<InspectionSource> {
+fn span_inspection_source(ctx: &SpanContext<'_>, span: &Span<'_>) -> Option<InspectionSource> {
     crate::ui::inspection::inspection_source_for_span(ctx.display_pane, span.kind)
 }
 
 impl<'a> PaintEnv<'a> {
     fn source<'b>(
         &self,
-        pane: Option<InspectionSource>,
+        inspection_source: Option<InspectionSource>,
         path: &'b str,
     ) -> (Option<&'a SymbolIndex>, &'b str)
     where
         'a: 'b,
     {
-        if pane == Some(InspectionSource::Before) {
+        if inspection_source == Some(InspectionSource::Before) {
             (self.before_index, self.before_path.unwrap_or(path))
         } else {
             (self.index, path)
@@ -485,10 +485,10 @@ fn paint_symbol_washes(
     let quiet = quiet_occurrence_color(link);
     let frame = occurrence_frame(link);
     let mut covered = Vec::new();
-    let pane = span_pane(ctx, span);
-    let (index, file) = env.source(pane, ctx.file);
+    let inspection_source = span_inspection_source(ctx, span);
+    let (index, file) = env.source(inspection_source, ctx.file);
     for wash in env.pin_washes {
-        if wash.pane != pane.unwrap_or(InspectionSource::After) {
+        if wash.pane != inspection_source.unwrap_or(InspectionSource::After) {
             continue;
         }
         for (start, end) in pin_ranges(index, file, &wash.marks, span, &[]) {
@@ -508,7 +508,7 @@ fn paint_symbol_washes(
         }
     }
     let ranges = match env.mark_pane {
-        Some(origin) if Some(origin) != pane => Vec::new(),
+        Some(origin) if Some(origin) != inspection_source => Vec::new(),
         Some(_) => pin_ranges(index, file, env.symbol_marks, span, &[]),
         None => mark_ranges(env.index, ctx.file, env.symbol_marks, span, spans),
     };
@@ -580,11 +580,11 @@ fn inspect_span_ident(
     if !ctx.span_rect.contains(pos) || pos.x < ctx.text_left {
         return None;
     }
-    let inspection_source = span_pane(ctx, span);
+    let inspection_source = span_inspection_source(ctx, span);
     let (index, file) = env.source(inspection_source, ctx.file);
     let cursor = ctx.galley.cursor_from_pos(pos - ctx.text_pos).index.0;
     let target = source_line(span, index, file).target(cursor)?;
-    let (start, end) = (target.start, target.end);
+    let (start, end) = (target.start_scalar, target.end_scalar);
     let actions = target.actions;
     if env.pointer.modifiers.jump && actions.definition {
         paint_underline(ui, ctx, start, end);
@@ -601,7 +601,7 @@ fn inspect_span_ident(
         crate::shell::LocalDefinition::Missing
     };
     let activation = span_activation(env.pointer, definition);
-    let column = span.nav_line.map(|_| target.column);
+    let column = span.nav_line.map(|_| target.byte_column);
     let name = target.name.to_owned();
     let role = target.role;
     if response.secondary_clicked() {
@@ -611,7 +611,7 @@ fn inspect_span_ident(
             line: span.nav_line,
             diff_kind: span.kind,
             text: Arc::from(span.text),
-            start,
+            start_scalar: start,
             inspection_source,
         });
         *saw_secondary_ident = true;
@@ -670,7 +670,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
             && ident.view_key == env.code.view_key
             && let Some((target, pin)) = menu_target(env, &ident)
         {
-            let column = ident.line.map(|_| target.column);
+            let column = ident.line.map(|_| target.byte_column);
             if target.actions.calls && kit::menu_button(ui, "path", "Call path to here").clicked() {
                 env.code.menu_pick = Some(MenuPick::CallPath {
                     name: target.name.to_owned(),
@@ -968,7 +968,7 @@ fn menu_target<'a, 'b: 'a>(
         text: &ident.text,
         tokens: &[],
     };
-    source.menu_target(ident.start)
+    source.menu_target(ident.start_scalar)
 }
 
 fn pinned_color(pins: &[SymbolPin], file: &str, address: &str) -> Option<PinColor> {
@@ -1346,7 +1346,7 @@ fn indexed_line(index: &SymbolIndex, file: &str, line: u32, text: &str) -> bool 
 /// Hover ranges on this span.
 ///
 /// Unscoped marks belong to one source (a file or a standalone row).
-/// In a comparison, marks are scoped to a pane and never borrowed by its peer.
+/// In a comparison, marks stay on their source side, including in Unified.
 fn mark_ranges(
     index: Option<&SymbolIndex>,
     file: &str,
