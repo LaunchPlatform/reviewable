@@ -316,6 +316,19 @@ mod tests {
         assert_eq!(restored.book.model(), Some(ModelSelection::Api(id)));
     }
     #[test]
+    fn disconnected_cli_draft_distinguishes_an_unavailable_model_from_no_choice() {
+        let ctx = Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        with(&ctx, |s| {
+            let index = s.book.sessions.create();
+            s.book.sessions.chats[index].input.model = Some(ModelSelection::Cli {
+                provider: "Codex CLI".into(),
+                model: "example-large".into(),
+            });
+        });
+        super::super::tests::click(&ctx, "Unavailable · select model");
+    }
+    #[test]
     fn picked_cli_model_survives_restart_and_registration_order_changes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(HISTORY_FILE);
@@ -431,7 +444,7 @@ mod tests {
         write(&path, &book).unwrap();
         let mut restored = load(&path).unwrap();
         let message = restored.message(id).unwrap();
-        assert!(message.thinking.is_empty());
+        assert_eq!(message.thinking, "");
         assert_eq!(message.answer, "<think>details</think>\nAnswer");
         assert_eq!(message.label, "Local · Work · Original file");
     }
@@ -479,9 +492,17 @@ mod tests {
     fn startup_ignores_previous_histories_and_rejects_corrupt_current_history() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(HISTORY_FILE);
-        for old in ["context-v1.json", "context-v2.json"] {
-            std::fs::write(dir.path().join(old), b"broken").unwrap();
-        }
+        std::fs::write(dir.path().join("context-v1.json"), b"broken").unwrap();
+        let mut old = Book::default();
+        old.submit(
+            None,
+            ComposerDraft {
+                text: "Do not import this chat".into(),
+                model: Some(ModelSelection::Api(1)),
+                ..ComposerDraft::default()
+            },
+        );
+        write(&dir.path().join("context-v2.json"), &old).unwrap();
         let mut history = History::at(path.clone()).unwrap();
         assert!(history.book.sessions.chats.is_empty());
         let ctx = Context::default();

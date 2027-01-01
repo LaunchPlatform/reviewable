@@ -153,9 +153,6 @@ impl Registry {
         }
     }
     pub(super) fn label(&self, id: usize) -> &str {
-        if id == NO_MODEL {
-            return "Select model";
-        }
         self.find(id)
             .map_or("Unavailable · select model", |m| m.name.as_str())
     }

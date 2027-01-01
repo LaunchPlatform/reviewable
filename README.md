@@ -70,9 +70,7 @@ If the model includes a separate thinking block in its answer, expand **Thinking
 **AI models** are shared across projects for your user account. Reviewable
 stores provider settings, display names, CLI model choices and permissions in
 `ai-models.json` in its local user data directory. Each window loads these
-settings at startup. Only one window saves chat history at a time. Reviewable
-uses `context-v3.json` for chats and notes and ignores older history files.
-Remembered Codex sign-ins can reconnect across restarts.
+settings at startup. Remembered Codex sign-ins can reconnect across restarts.
 
 Click a PR or reviewed file reference to jump there in Reviewable. Right-click
 and choose **Open in browser** to visit GitHub. **Copy Markdown** keeps the GitHub URLs.
@@ -161,7 +159,11 @@ Inline AI notes and review comments align their text with the code and place a s
 
 Click an underlined model to return to its message. Click a source location in chat to find the code. Dismissing an annotation leaves the message in history. **Restore in code** becomes available when the matching source is open.
 
-Reviewable stores chat text, source locations and inline answers in `context-v1.json` in its local application data directory. This file is plain text. Avoid entering secrets. Only one running instance can save chat history at a time. A second instance keeps chats in memory until it exits.
+Reviewable stores chats, notes, source locations and inline answers in
+`context-v3.json` in its local application data directory. It ignores older
+history files. This file is plain text. Avoid entering secrets. Only one
+running instance can save chat history at a time. A second instance keeps
+chats in memory until it exits.
 
 ## Coming soon
 
