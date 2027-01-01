@@ -315,6 +315,7 @@ fn group_icon(group: &str) -> &'static str {
         "About" => "info",
         "GitHub" => "github-logo",
         "Settings" => "gear",
+        "Model removal" => "trash",
         "Trust" => "shield-check",
         "Foundations" => "palette",
         _ => "squares-four",
