@@ -41,6 +41,11 @@ fn fallback_dirs() -> Vec<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     dirs.push("/opt/homebrew/bin".into());
+    #[cfg(windows)]
+    if let Some(base) = directories::BaseDirs::new() {
+        dirs.push(base.data_dir().join("npm"));
+    }
+    #[cfg(unix)]
     dirs.extend(["/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
     dirs
 }
@@ -63,12 +68,38 @@ fn find(
         .filter(|dir| dir.is_absolute())
         .take(128)
         .chain(fallback);
+    // npm exposes a shell shim. Look for its platform package directly
+    // so approval and execution always refer to the native binary.
+    #[cfg(windows)]
+    let search = search.flat_map(|dir| {
+        let package = (agent == Agent::Codex).then(|| {
+            let (platform, arch) = if cfg!(target_arch = "aarch64") {
+                ("arm64", "aarch64")
+            } else {
+                ("x64", "x86_64")
+            };
+            let modules = dir.join("node_modules/@openai");
+            let vendor = format!("codex-win32-{platform}/vendor/{arch}-pc-windows-msvc");
+            let nested = modules.join("codex/node_modules/@openai").join(&vendor);
+            let hoisted = modules.join(vendor);
+            // Current packages use bin, older releases use codex.
+            [
+                nested.join("bin"),
+                nested.join("codex"),
+                hoisted.join("bin"),
+                hoisted.join("codex"),
+            ]
+        });
+        std::iter::once(dir).chain(package.into_iter().flatten())
+    });
     let mut reason = "CLI not found. Enter a custom path or see the installation guide.";
     for dir in search {
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled");
         }
         let entry = dir.join(binary(agent));
+        #[cfg(windows)]
+        let entry = entry.with_extension("exe");
         if executable(&entry) {
             match Installation::inspect(agent, entry, repository) {
                 Ok(cli) => return Ok(cli),
@@ -86,11 +117,38 @@ fn executable(path: &Path) -> bool {
         path.metadata()
             .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            && path.is_file()
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = path;
         false
     }
+}
+
+#[cfg(unix)]
+type Identity = (u64, u64, i64, i64);
+#[cfg(windows)]
+type Identity = (u64, u64, [u8; 32]);
+#[cfg(not(any(unix, windows)))]
+type Identity = ();
+
+#[cfg(windows)]
+fn windows_identity(path: &Path) -> std::io::Result<Identity> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path)?;
+    let info = winapi_util::file::information(&file)?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash)?;
+    Ok((
+        info.volume_serial_number(),
+        info.file_index(),
+        hash.finalize().into(),
+    ))
 }
 
 /// One window's choice of an executable. Approval never applies to another
@@ -100,8 +158,7 @@ pub struct Installation {
     agent: Agent,
     entry: PathBuf,
     target: PathBuf,
-    #[cfg(unix)]
-    identity: (u64, u64, i64, i64),
+    identity: Identity,
     approved: bool,
 }
 
@@ -136,11 +193,14 @@ impl Installation {
             (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
         };
 
+        #[cfg(windows)]
+        let identity = windows_identity(&target).map_err(|_| "Check the installation again.")?;
+        #[cfg(not(any(unix, windows)))]
+        let identity = ();
         Ok(Self {
             agent,
             entry,
             target,
-            #[cfg(unix)]
             identity,
             approved: false,
         })
@@ -408,5 +468,80 @@ mod tests {
             cancel.store(true, Ordering::Relaxed);
             assert_eq!(search(&path), Err("Cancelled"));
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn windows_native_cli_discovery_and_reapproval() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Checkout::default();
+        let cancel = AtomicBool::new(false);
+        let locate = || find(Agent::Codex, &root, dir.path().as_os_str(), vec![], &cancel);
+        let shim = dir.path().join("codex.cmd");
+        fs::write(&shim, b"exit").unwrap();
+        assert!(locate().is_err());
+        assert!(Installation::inspect(Agent::Codex, shim, &root).is_err());
+        let exe = dir.path().join("codex.exe");
+        fs::write(&exe, b"first").unwrap();
+        let mut cli = locate().expect("discover codex.exe on PATH");
+        assert_eq!(cli.entry(), exe);
+        cli.approve();
+        fs::write(&exe, b"other").unwrap();
+        assert_eq!(
+            cli.launch(&root, &cancel).unwrap_err(),
+            "CLI changed. Check the installation again."
+        );
+        root.update(Some(dir.path()));
+        assert!(locate().is_err());
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn windows_discovers_npm_binary_without_executing_shim() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, "offline").unwrap();
+        fs::write(dir.path().join("codex.cmd"), "exit").unwrap();
+        let cli = find(
+            Agent::Codex,
+            &Checkout::default(),
+            dir.path().as_os_str(),
+            vec![],
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(cli.entry(), exe);
+        assert!(!cli.approved());
+    }
+
+    #[test]
+    fn windows_native_cli_launch_and_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("grok.exe");
+        fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let root = Checkout::default();
+        let cancel = AtomicBool::new(false);
+        let mut cli = find(
+            Agent::GrokBuild,
+            &root,
+            dir.path().as_os_str(),
+            vec![],
+            &cancel,
+        )
+        .unwrap();
+        cli.approve();
+        let process = cli
+            .launch(&root, &cancel)
+            .expect("launch approved executable");
+        let home = process.directory().to_owned();
+        assert!(home.join("reviewable.md").is_file());
+        drop(process);
+        assert!(!home.exists());
     }
 }

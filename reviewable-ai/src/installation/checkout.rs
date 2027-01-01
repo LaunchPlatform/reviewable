@@ -73,12 +73,41 @@ impl Boundary {
     fn walk(&self, current: &mut PathBuf, path: &Path, links: &mut u8) -> Result<(), ()> {
         for part in path.components() {
             match part {
+                // A bare "C:" refers to the drive's current directory. Wait for
+                // the root separator before probing it.
+                #[cfg(windows)]
+                Component::Prefix(prefix) => {
+                    use std::path::Prefix;
+                    if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
+                        return Err(());
+                    }
+                    current.push(part);
+                    continue;
+                }
                 Component::ParentDir => {
                     current.pop();
                     continue;
                 }
                 Component::CurDir => continue,
                 _ => current.push(part),
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                // Resolve each component, including case and short names, into
+                // the same verbatim form as the checkout. Reject junctions and
+                // other reparse points that could hide an intermediate checkout.
+                const REPARSE_POINT: u32 = 0x400;
+                if current
+                    .symlink_metadata()
+                    .map_err(|_| ())?
+                    .file_attributes()
+                    & REPARSE_POINT
+                    != 0
+                {
+                    return Err(());
+                }
+                *current = current.canonicalize().map_err(|_| ())?;
             }
             if self.contains(current) {
                 return Err(());

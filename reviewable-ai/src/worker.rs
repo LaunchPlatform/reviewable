@@ -40,6 +40,8 @@ pub struct Process {
     pub(crate) paths: Arc<SessionPaths>,
     runtime: Runtime,
     child: Child,
+    #[cfg(windows)]
+    job: Option<win32job::Job>,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     home: tempfile::TempDir,
@@ -119,12 +121,47 @@ pub(crate) fn resolve(executable: &Path, checkout: &Checkout) -> Result<PathBuf>
     }
     #[cfg(unix)]
     check_installation(&binary)?;
+    #[cfg(windows)]
+    {
+        use winapi_util::file::information;
+        for path in [executable, &binary] {
+            if !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            {
+                return Err(LAUNCH);
+            }
+        }
+        let file = std::fs::File::open(&binary).map_err(|_| LAUNCH)?;
+        if information(&file).map_err(|_| LAUNCH)?.number_of_links() != 1 {
+            return Err("Choose a CLI without mutable hard links.");
+        }
+    }
     Ok(binary)
+}
+
+#[cfg(windows)]
+fn windows_environment(command: &mut Command, home: &Path) -> Result<()> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or(LAUNCH)?;
+    command
+        .creation_flags(CREATE_NO_WINDOW)
+        .env("SystemRoot", &root)
+        .env("WINDIR", &root)
+        .env("PATH", root.join("System32"));
+    for key in ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] {
+        command.env(key, home);
+    }
+    Ok(())
 }
 
 // Codex checks for bwrap on PATH even when it ships its own copy.
 // Nix links the resource to a separate bubblewrap package. Follow that link
 // only within the store, without inheriting the caller's PATH.
+#[cfg(not(windows))]
 fn agent_path(agent: Agent, binary: &Path, store: &Path) -> std::ffi::OsString {
     const BASE: &str = "/usr/bin:/bin";
     if agent == Agent::Codex
@@ -182,13 +219,21 @@ impl Process {
         if cancel.load(Ordering::Relaxed) {
             return Err(CANCELLED);
         }
-        if !cfg!(unix) || !executable.is_absolute() || tokio::runtime::Handle::try_current().is_ok()
+        if !cfg!(any(unix, windows))
+            || !executable.is_absolute()
+            || tokio::runtime::Handle::try_current().is_ok()
         {
             return Err(LAUNCH);
         }
         let generation = repository.generation();
         let binary = resolve(executable, repository)?;
         // Ignore TMPDIR from the invoking environment. Never nest in a checkout.
+        #[cfg(windows)]
+        let temp = directories::BaseDirs::new()
+            .ok_or(LAUNCH)?
+            .data_local_dir()
+            .to_owned();
+        #[cfg(not(windows))]
         let temp = Path::new("/tmp").canonicalize().map_err(|_| LAUNCH)?;
         repository
             .boundary()
@@ -247,7 +292,6 @@ impl Process {
             .args(args)
             .current_dir(home.path())
             .env_clear()
-            .env("PATH", agent_path(agent, &binary, Path::new("/nix/store")))
             .env("HOME", home.path())
             .env("CODEX_HOME", home.path())
             .env("TMPDIR", home.path())
@@ -260,7 +304,16 @@ impl Process {
             command.env("GROK_AGENT", home.path().join("reviewable.md"));
         }
         #[cfg(unix)]
-        command.process_group(0);
+        command
+            .process_group(0)
+            .env("PATH", agent_path(agent, &binary, Path::new("/nix/store")));
+        #[cfg(windows)]
+        let job = {
+            windows_environment(&mut command, home.path())?;
+            let mut info = win32job::ExtendedLimitInfo::new();
+            info.limit_kill_on_job_close();
+            win32job::Job::create_with_limit_info(&info).map_err(|_| LAUNCH)?
+        };
         if cancel.load(Ordering::Relaxed) {
             return Err(CANCELLED);
         }
@@ -269,14 +322,22 @@ impl Process {
             // Check the approved file after all potentially slow setup.
             verify(&binary)?;
             paths.check()?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(CANCELLED);
+            }
             command.spawn().map_err(|_| LAUNCH)?
         };
+        #[cfg(windows)]
+        job.assign_process(child.raw_handle().ok_or(LAUNCH)?.addr().cast_signed())
+            .map_err(|_| LAUNCH)?;
         let input = child.stdin.take().ok_or(LAUNCH)?;
         let output = BufReader::new(child.stdout.take().ok_or(LAUNCH)?);
         Ok(Self {
             paths,
             runtime,
             child,
+            #[cfg(windows)]
+            job: Some(job),
             input,
             output,
             home,
@@ -429,6 +490,8 @@ impl Process {
     }
 
     fn stop(&mut self) {
+        #[cfg(windows)]
+        drop(self.job.take());
         if self.child.id().is_none() {
             return;
         }
@@ -570,3 +633,24 @@ fn validate(value: &Value) -> Result<()> {
 
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_cancel_during_verification_prevents_spawn() {
+    let temp = tempfile::tempdir().unwrap();
+    let exe = temp.path().join("codex.exe");
+    std::fs::write(&exe, "invalid executable").unwrap();
+    let cancel = AtomicBool::new(false);
+    let result = Process::launch_checked(
+        Agent::Codex,
+        &exe,
+        &Checkout::default(),
+        &cancel,
+        None,
+        |_| {
+            cancel.store(true, Ordering::Relaxed);
+            Ok(())
+        },
+    );
+    assert_eq!(result.unwrap_err(), CANCELLED);
+}

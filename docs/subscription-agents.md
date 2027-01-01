@@ -2,7 +2,7 @@
 
 ## Using the experimental connection
 
-1. Install the official CLI on Unix. With or without a repository open, go to
+1. Install the official CLI on Unix or Windows. With or without a repository open, go to
    **Project → AI models… → Add model** and select **Codex CLI** or **Grok Build**. **Find codex** or **Find grok**
    checks your saved choice first, then searches absolute `PATH` entries
    in order, skipping unsafe candidates. Desktop fallback directories
@@ -10,6 +10,10 @@
    (including `~/.nix-profile/bin` and `/run/current-system/sw/bin`).
    **Custom path… → Check path** overrides discovery for the current choice.
    Enter an absolute file path without arguments. Discovery never runs a CLI.
+   On Windows, choose a local `codex.exe` or `grok.exe`. If your package manager
+   provides a `.cmd` or PowerShell wrapper, use **Custom path…** to select
+   the native executable directly. Windows paths through junctions or other
+   reparse points are rejected. WSL is unnecessary.
 2. Verify the path and resolved executable. Approval lets the file run as
    you and handle sign-in and shared code. **Approve once** keeps
    the choice in memory. **Approve and remember** saves the provider, entry
@@ -26,6 +30,7 @@
    in the OS keyring. The approval file holds an opaque reference. If you
    already saved a CLI path, sign in once to create the entry. If the
    keyring cannot save the login, the connection lasts for this window.
+   This includes logins that exceed the Windows Credential Manager size limit.
    **Approve once** and Grok sign-ins always last for this window only.
 
    At startup, Reviewable checks the remembered executable and
@@ -86,8 +91,8 @@
   It disables the shared leader and pins a dedicated profile through both the CLI flag and GROK_AGENT. The profile disables automatic CLI tools. Reviewable handles model lookup requests outside the CLI process.
 - Each exchange has a 120-second deadline, an 8 MiB traffic limit and a
   1 MiB frame limit. The worker rejects checkout-local binaries, clears the
-  inherited environment and denies CLI requests to the client. A process group
-  cannot sandbox arbitrary executables or guarantee removal of detached children.
+  inherited environment and denies CLI requests to the client. A Unix process group
+  or Windows job object cannot sandbox arbitrary executables or guarantee removal of detached children.
   Use only trusted installations outside the checkout.
 - CLI and provider policy can change. Local checks cannot guarantee billing or
   tool behavior on a live account. Tests use synthetic subprocesses and simulated
