@@ -15,7 +15,11 @@ use crate::ui::review::thread::{
     self, Anchor, Collapsed, annotation_question, composer, green, red,
 };
 
-use crate::ui::context::{MODELS, models::Registry};
+use crate::ui::context::models::Registry;
+
+const EXPLANATION_MODEL: &str = "Example Local";
+const FOLLOW_UP_MODEL: &str = "Example Fast";
+const ALTERNATE_MODEL: &str = "Example Large";
 const GROUP: &str = "Code annotations";
 
 struct Question {
@@ -438,7 +442,7 @@ impl Example {
     fn follow_up() -> Self {
         let mut example = Self::new(Format::Brief);
         let conversation = example.conversations.entry(REVIEW).or_default();
-        conversation.model = MODELS[1];
+        conversation.model = FOLLOW_UP_MODEL;
         conversation.draft = "What if the file changes?".into();
         conversation.ask(REVIEW);
         example
@@ -463,7 +467,7 @@ impl Default for Conversation {
             mode: Mode::Read,
             dismissed: false,
             collapsed: false,
-            model: MODELS[0],
+            model: EXPLANATION_MODEL,
             turns: Vec::new(),
             draft: String::new(),
         }
@@ -735,7 +739,7 @@ impl Example {
         let mut reply = None;
         let block = AnnotationKind::Ai.show(ui, |ui| {
             reply = conversation.header(ui, &mut self.view, target, start, |ui| {
-                ui.label(MODELS[0]).on_hover_text("Explanation model");
+                ui.label(EXPLANATION_MODEL).on_hover_text("Explanation model");
             });
             Collapsed(conversation.collapsed).show_body(ui, |ui| {
                 match target.side {
@@ -826,18 +830,23 @@ impl Conversation {
 
     fn agent_input(&mut self, ui: &mut Ui, hint: &str) -> (egui::Response, bool) {
         annotation_question(ui, &mut self.draft, hint, |ui, ready| {
-            let mut selected = MODELS
+            let mut models = Registry::default();
+            let options = [EXPLANATION_MODEL, FOLLOW_UP_MODEL, ALTERNATE_MODEL]
+                .map(|name| (models.connect("Storybook", name), name));
+            let mut selected = options
                 .iter()
-                .position(|name| *name == self.model)
-                .unwrap_or_default();
-            let send = crate::ui::context::actions(ui, &mut selected, ready);
-            self.model = MODELS[selected];
+                .find(|(_, name)| *name == self.model)
+                .map_or(0, |(id, _)| *id);
+            let send = crate::ui::context::model_actions(ui, &mut selected, ready, &models);
+            if let Some((_, name)) = options.into_iter().find(|(id, _)| *id == selected) {
+                self.model = name;
+            }
             send
         })
     }
 
     fn show(&mut self, ui: &mut Ui, target: Target, previous: Mode) {
-        let mut prior_model = MODELS[0];
+        let mut prior_model = EXPLANATION_MODEL;
         for turn in &self.turns {
             ui.separator();
             ui.colored_label(accent(ui), format!("You    {}", turn.question));
@@ -925,7 +934,7 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Example, Format, MODELS, REVIEW};
+    use super::{ALTERNATE_MODEL, EXPLANATION_MODEL, Example, FOLLOW_UP_MODEL, Format, REVIEW};
 
     pub(super) fn icon(name: &str) -> String {
         crate::ui::kit::phosphor_icon(name).unwrap().0.to_string()
@@ -1122,12 +1131,12 @@ mod tests {
     #[test]
     fn reply_is_opt_in_and_close_keeps_the_draft() {
         let mut story = Example::new(Format::Brief);
-        click_after_hover(&mut story, MODELS[0], &icon("arrow-bend-up-left"));
+        click_after_hover(&mut story, EXPLANATION_MODEL, &icon("arrow-bend-up-left"));
         let chat = story.conversations.get_mut(&REVIEW).unwrap();
         assert_eq!(chat.mode, super::Mode::Editing);
         chat.draft = "What changes?".into();
-        click_after_hover(&mut story, MODELS[0], &icon("x-circle"));
-        click_after_hover(&mut story, MODELS[0], &icon("arrow-bend-up-left"));
+        click_after_hover(&mut story, EXPLANATION_MODEL, &icon("x-circle"));
+        click_after_hover(&mut story, EXPLANATION_MODEL, &icon("arrow-bend-up-left"));
         assert_eq!(story.conversations[&REVIEW].draft, "What changes?");
     }
 
@@ -1210,19 +1219,19 @@ mod tests {
         let mut story = Example::new(Format::Brief);
         let chat = story.conversations.entry(REVIEW).or_default();
         chat.draft = "First line\nSecond line".into();
-        chat.model = MODELS[2];
+        chat.model = ALTERNATE_MODEL;
         let icon = |name| super::kit::phosphor_icon(name).unwrap().0.to_string();
-        click_after_hover(&mut story, MODELS[0], &icon("caret-down"));
+        click_after_hover(&mut story, EXPLANATION_MODEL, &icon("caret-down"));
         assert!(story.conversations[&REVIEW].collapsed, "header collapses");
         assert!(
             !story.conversations[&REVIEW].dismissed,
             "collapse keeps the header"
         );
-        click_after_hover(&mut story, MODELS[0], &icon("caret-right"));
+        click_after_hover(&mut story, EXPLANATION_MODEL, &icon("caret-right"));
         let chat = &story.conversations[&REVIEW];
         assert!(!chat.collapsed, "header expands");
         assert_eq!(chat.draft, "First line\nSecond line");
-        assert_eq!(chat.model, MODELS[2]);
+        assert_eq!(chat.model, ALTERNATE_MODEL);
     }
 
     #[test]
@@ -1230,7 +1239,7 @@ mod tests {
         use super::DELETED;
         let mut story = Example::new(Format::Diff(&[DELETED, REVIEW]));
         story.conversations.entry(REVIEW).or_default().draft = "How expensive is clone?".into();
-        click_after_hover(&mut story, MODELS[0], "Deleted line 43");
+        click_after_hover(&mut story, EXPLANATION_MODEL, "Deleted line 43");
         assert!(story.view.split, "deleted link opens split view");
         assert_eq!(story.view.highlighted, Some(DELETED));
         assert!(
@@ -1243,7 +1252,7 @@ mod tests {
             story.conversations[&REVIEW].draft,
             "How expensive is clone?"
         );
-        click_after_hover(&mut story, MODELS[0], "Deleted line 43");
+        click_after_hover(&mut story, EXPLANATION_MODEL, "Deleted line 43");
         assert_eq!(story.view.highlighted, Some(DELETED));
     }
 
@@ -1253,7 +1262,7 @@ mod tests {
             let byline = if matches!(format, Format::Upstream) {
                 "@octocat"
             } else {
-                MODELS[0]
+                EXPLANATION_MODEL
             };
             let mut story = Example::new(format);
             click_after_hover(&mut story, byline, "Added line 43");
@@ -1270,7 +1279,7 @@ mod tests {
     #[test]
     fn added_range_highlights_only_the_linked_review_lines() {
         let mut story = Example::new(Format::Article);
-        click_after_hover(&mut story, MODELS[0], "Added lines 42–43");
+        click_after_hover(&mut story, EXPLANATION_MODEL, "Added lines 42–43");
         for line in 41..=44 {
             assert_eq!(
                 story.view.highlights(super::Target { line, ..REVIEW }),
@@ -1303,15 +1312,15 @@ mod tests {
     fn switching_models_keeps_earlier_attribution() {
         let mut example = super::Conversation {
             draft: "What if the file changes?".into(),
-            model: MODELS[1],
+            model: FOLLOW_UP_MODEL,
             ..Default::default()
         };
         example.ask(REVIEW);
-        example.model = MODELS[2];
+        example.model = ALTERNATE_MODEL;
         example.draft = "What about reverting?".into();
         example.ask(REVIEW);
-        assert_eq!(example.turns[0].model, MODELS[1]);
-        assert_eq!(example.turns[1].model, MODELS[2]);
+        assert_eq!(example.turns[0].model, FOLLOW_UP_MODEL);
+        assert_eq!(example.turns[1].model, ALTERNATE_MODEL);
         assert_eq!(example.turns[0].question, "What if the file changes?");
         assert!(example.draft.is_empty(), "sending should clear the field");
     }

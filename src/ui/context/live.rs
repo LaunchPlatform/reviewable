@@ -811,10 +811,7 @@ impl State {
         let quotes = message.quotes.clone();
         let excerpt = message.excerpt;
         let version = message.revision.as_ref().map(|r| r.version);
-        if model < super::MODELS.len() {
-            if let Some(m) = self.book.message(id) {
-                m.label = "Select model".into();
-            }
+        if model == super::NO_MODEL {
             return self.fail_live(
                 id,
                 "Select a model in the composer. Use Manage AI models to connect a provider.",

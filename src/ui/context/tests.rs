@@ -2344,8 +2344,7 @@ fn inline_links_show_each_turns_display_name_only() {
         let message = s.book.message(id).unwrap();
         message.status = Status::Complete;
         message.thinking = "Finished reading".into();
-        message.label =
-            "Local · Work · qwen2.5:0.5b · http://127.0.0.1:11434/v1 · Original file".into();
+        message.label = "Local · Work · Original file".into();
         key
     });
     let state = review::ReviewUi {
@@ -2556,8 +2555,10 @@ fn quoted_sources_survive_history_and_retry_without_sending_navigation_state() {
     });
     code(&ctx, "new value".into(), Action::Add, Some((false, 7, 8)));
     super::with(&ctx, |s| {
+        let settings = serde_json::to_vec(&s.book.models).unwrap();
         let json = serde_json::to_string(&s.book).unwrap();
         s.book = serde_json::from_str(&json).unwrap();
+        s.book.models = serde_json::from_slice(&settings).unwrap();
         let chat = &mut s.book.sessions.chats[0];
         assert!(chat.messages.is_empty());
         let input = std::mem::take(&mut chat.input);

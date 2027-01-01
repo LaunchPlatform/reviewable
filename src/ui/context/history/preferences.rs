@@ -13,7 +13,7 @@ pub(super) struct Preferences {
     bytes: Vec<u8>,
 }
 
-pub(super) fn lock(path: &Path) -> io::Result<fs::File> {
+fn lock(path: &Path) -> io::Result<fs::File> {
     let file = fs::File::options()
         .read(true)
         .write(true)
@@ -25,32 +25,29 @@ pub(super) fn lock(path: &Path) -> io::Result<fs::File> {
 }
 
 impl Preferences {
-    pub(super) fn open(path: PathBuf, registry: &mut Registry) -> io::Result<Self> {
-        // History holds the startup lock during migration.
+    pub(super) fn open(path: PathBuf) -> io::Result<Self> {
+        let _lock = lock(&path)?;
         let bytes = match fs::read(&path) {
-            Ok(data) => {
-                let mut saved: Registry = serde_json::from_slice(&data)?;
-                saved.validate()?;
-                *registry = saved;
-                data
-            }
+            Ok(data) => data,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let bytes = serde_json::to_vec(registry)?;
+                let bytes = serde_json::to_vec(&Registry::default())?;
                 Self::replace(&path, &bytes)?;
                 bytes
             }
             Err(e) => return Err(e),
         };
+        let mut committed: Registry = serde_json::from_slice(&bytes)?;
+        committed.validate()?;
         // A picker change must not conflict with model edits in another window.
         let selection = path.with_file_name("ai-selection.json");
-        registry.last_selected = match fs::read(selection) {
+        committed.last_selected = match fs::read(selection) {
             Ok(data) => serde_json::from_slice(&data).ok(),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
         Ok(Self {
             path,
-            committed: registry.clone(),
+            committed,
             bytes,
         })
     }

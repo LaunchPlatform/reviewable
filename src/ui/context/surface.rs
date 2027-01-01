@@ -1,6 +1,5 @@
 use super::{
-    ComposerDraft, Context, Location, MODELS, Message, Note, Range, State, Status, Tab, widgets,
-    with,
+    ComposerDraft, Context, Location, Message, Note, Range, State, Status, Tab, widgets, with,
 };
 use crate::shell::{LineOrigin, ReviewDraft};
 use crate::ui::{
@@ -12,10 +11,7 @@ use egui::{Align, Frame, Key, Layout, Modifiers, RichText, Ui};
 
 impl Message {
     fn name_and_scope(&self) -> (&str, &str) {
-        if self.label.is_empty() {
-            return (MODELS.get(self.model).copied().unwrap_or("Unavailable"), "");
-        }
-        let (label, scope) = [
+        [
             " · Original side",
             " · Reviewed side",
             " · Question only",
@@ -24,14 +20,7 @@ impl Message {
         ]
         .into_iter()
         .find_map(|suffix| self.label.strip_suffix(suffix).map(|name| (name, suffix)))
-        .unwrap_or((&self.label, ""));
-        // Earlier histories stored "name · model ID · URL" with an optional profile.
-        let name = label
-            .rsplit_once(" · https://")
-            .or_else(|| label.rsplit_once(" · http://"))
-            .and_then(|(prefix, _)| prefix.rsplit_once(" · "))
-            .map_or(label, |(name, _)| name);
-        (name, scope)
+        .unwrap_or((&self.label, ""))
     }
 
     fn attribution(&self, previous: Option<&Self>) -> &str {
@@ -50,10 +39,6 @@ impl Message {
     }
 }
 
-pub(in crate::ui) fn actions(ui: &mut Ui, selected: &mut usize, ready: kit::Readiness) -> bool {
-    model_actions(ui, selected, ready, &registry(ui))
-}
-
 fn registry(ui: &Ui) -> std::sync::Arc<super::models::Registry> {
     ui.ctx()
         .data(|d| {
@@ -62,18 +47,29 @@ fn registry(ui: &Ui) -> std::sync::Arc<super::models::Registry> {
         .unwrap_or_default()
 }
 
+#[cfg(any(test, feature = "storybook"))]
 pub(in crate::ui) fn model_actions(
     ui: &mut Ui,
     selected: &mut usize,
     ready: kit::Readiness,
     models: &super::models::Registry,
 ) -> bool {
+    actions(ui, selected, ready, models, None)
+}
+
+fn actions(
+    ui: &mut Ui,
+    selected: &mut usize,
+    ready: kit::Readiness,
+    models: &super::models::Registry,
+    selection: Option<&super::ModelSelection>,
+) -> bool {
     let effort = models.efforts.contains_key(selected);
     let width = ui.available_width();
     if width < if effort { 374. } else { 238. } {
         return ui
             .vertical(|ui| {
-                model_picker(ui, selected, models, &models.connected);
+                model_picker(ui, selected, models, &models.connected, selection);
                 ui.horizontal_wrapped(|ui| {
                     effort_picker(ui, *selected, models);
                     send_actions(ui, models.find(*selected), ready)
@@ -82,7 +78,7 @@ pub(in crate::ui) fn model_actions(
             })
             .inner;
     }
-    model_picker(ui, selected, models, &models.connected);
+    model_picker(ui, selected, models, &models.connected, selection);
     if effort {
         effort_picker(ui, *selected, models);
     }
@@ -153,6 +149,7 @@ pub(super) fn model_picker(
     selected: &mut usize,
     models: &super::models::Registry,
     agents: &[super::models::Target],
+    selection: Option<&super::ModelSelection>,
 ) {
     let width = ui.available_width().min(if ui.available_width() < 284. {
         136.
@@ -164,7 +161,7 @@ pub(super) fn model_picker(
         Layout::left_to_right(Align::Center),
         |ui| {
             egui::ComboBox::from_id_salt("reply-model")
-                .selected_text(if *selected < MODELS.len() {
+                .selected_text(if *selected == super::NO_MODEL && selection.is_none() {
                     "Select model"
                 } else {
                     models.label(*selected)
@@ -220,7 +217,8 @@ fn input(
     let mut selected = models.model_id(value.model.as_ref());
     let old = selected;
     let mut removed = false;
-    let controls = |ui: &mut Ui, ready| model_actions(ui, &mut selected, ready, models);
+    let controls =
+        |ui: &mut Ui, ready| actions(ui, &mut selected, ready, models, value.model.as_ref());
     let (edit, clicked) = match destination {
         Destination::Chat => thread::composer_with_header(
             ui,
@@ -353,7 +351,7 @@ fn response_body(
             }
         }
     }
-    if m.model >= MODELS.len() && matches!(m.status, Status::Failed | Status::Cancelled) {
+    if matches!(m.status, Status::Failed | Status::Cancelled) {
         ui.horizontal_wrapped(|ui| {
             let (label, hint) = if m.revision.is_some() {
                 (
@@ -726,6 +724,8 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
             } else {
                 kit::Readiness::Empty
             },
+            &registry(ui),
+            model.as_ref(),
         );
         if old != selected {
             s.book.models.remember(selected);

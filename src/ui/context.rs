@@ -21,9 +21,10 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 use widgets::{Sessions, Tab};
 
-// Reserved IDs for reading historical simulated turns. Never offer them for new requests.
-pub(super) const MODELS: [&str; 3] = ["Claude Sonnet 4", "GPT-5", "Gemini 2.5 Pro"];
+// The default input has no selected destination.
+const NO_MODEL: usize = 0;
 pub(super) const FIRST: u64 = 1 << 62;
+
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct ComposerDraft {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -39,7 +40,6 @@ struct Document {
     view: ViewSnapshot,
     blob: Option<String>,
     before_path: Option<String>,
-    #[serde(default)]
     original_oid: Option<String>,
 }
 impl Document {
@@ -185,7 +185,6 @@ struct Message {
     // Preserve the exact prefix in memory without persisting extra source.
     #[serde(skip)]
     prompt: Option<Arc<str>>,
-    #[serde(default)]
     conversational: bool,
     #[serde(skip)]
     edit: Option<String>,
@@ -210,11 +209,8 @@ struct Message {
     id: u64,
     thread: Option<u64>,
     question: String,
-    #[serde(default)]
     label: String,
-    #[serde(default)]
     repo: Option<String>,
-    #[serde(default)]
     error: String,
     #[serde(skip)]
     retry_notice: Option<&'static str>,
@@ -250,7 +246,7 @@ struct Note {
 struct Book {
     sessions: Sessions<ComposerDraft, Message>,
     notes: Vec<Note>,
-    #[serde(default)]
+    #[serde(skip)]
     models: models::Registry,
     next: u64,
 }
@@ -600,9 +596,9 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
         }
     });
 }
-#[cfg(feature = "storybook")]
-pub(super) use surface::{actions, continue_review, model_actions};
 pub(super) use surface::{ask, blocks, header, inline, whole};
+#[cfg(feature = "storybook")]
+pub(super) use surface::{continue_review, model_actions};
 fn quoted(text: &str) -> String {
     format!("> {}", text.replace('\n', "\n> "))
 }
