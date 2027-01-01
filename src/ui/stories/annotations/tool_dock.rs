@@ -126,25 +126,25 @@ struct ChatTurn {
     inline: bool,
 }
 #[derive(Default)]
-pub(in crate::ui::stories) struct QueuedAnnotation(Option<u64>);
+pub(in crate::ui::stories) struct AiAnnotationQueue(Option<u64>);
 
-impl StoryState for QueuedAnnotation {
+impl StoryState for AiAnnotationQueue {
     fn ui(&mut self, ui: &mut Ui) {
-        use crate::ui::{context, review};
+        use crate::ui::{ai, inline_annotations};
         let key = *self.0.get_or_insert_with(|| {
-            context::queued_annotation(
+            ai::ai_annotation_queue(
                 ui.ctx(),
                 &["Why clone the tree here?", "Can two lookups race?"],
             )
         });
         for (line, code) in SOURCE {
             code_line(ui, line, code, None);
-            if line == 43 && context::queued_annotation_visible(ui.ctx(), key) {
-                context::inline(
+            if line == 43 && ai::ai_annotation_queue_visible(ui.ctx(), key) {
+                ai::inline(
                     ui,
                     key,
-                    &review::ReviewUi {
-                        threads: &mut review::Threads::default(),
+                    &inline_annotations::InlineAnnotationUi {
+                        threads: &mut inline_annotations::Threads::default(),
                         mapped: None,
                         avatar: &|_| None,
                         comments: &[],
@@ -623,7 +623,7 @@ mod tests {
                 "What invalidates the cache?",
             ),
             (
-                Box::new(super::QueuedAnnotation::default()),
+                Box::new(super::AiAnnotationQueue::default()),
                 "Why clone the tree here?",
             ),
         ];
@@ -673,9 +673,9 @@ mod tests {
         use egui::{Event, Key, Modifiers};
         let ctx = egui::Context::default();
         ctx.global_style_mut(|style| style.animation_time = 0.);
-        let mut story = super::QueuedAnnotation(None);
+        let mut story = super::AiAnnotationQueue(None);
         let first = "Why clone the tree here?";
-        let frame = |story: &mut super::QueuedAnnotation, events| {
+        let frame = |story: &mut super::AiAnnotationQueue, events| {
             let input = egui::RawInput {
                 events,
                 ..Default::default()
@@ -719,7 +719,7 @@ mod tests {
         use super::StoryState;
         let ctx = egui::Context::default();
         ctx.global_style_mut(|style| style.animation_time = 0.);
-        let mut story = super::QueuedAnnotation(None);
+        let mut story = super::AiAnnotationQueue(None);
         click_in(&ctx, &mut story, "Can two lookups race?", &icon("trash"));
         click_in(
             &ctx,

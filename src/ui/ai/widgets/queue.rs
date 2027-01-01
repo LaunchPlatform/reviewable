@@ -114,7 +114,7 @@ fn controls(ui: &mut Ui, actions: HoverActions, id: u64) -> Option<QueueAction> 
 }
 
 impl Row<'_> {
-    pub(in crate::ui::context) fn inline(self, ui: &mut Ui) -> Option<QueueAction> {
+    pub(in crate::ui::ai) fn inline(self, ui: &mut Ui) -> Option<QueueAction> {
         if let Some(value) = self.edit {
             return editor(ui, self.id, value);
         }

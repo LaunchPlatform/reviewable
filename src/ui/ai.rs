@@ -573,28 +573,28 @@ pub(super) fn select_fixture_model(ctx: &Context) {
     });
 }
 #[cfg(feature = "storybook")]
-pub(super) fn queued_annotation(ctx: &Context, questions: &[&str]) -> u64 {
+pub(super) fn ai_annotation_queue(ctx: &Context, questions: &[&str]) -> u64 {
     with(ctx, |s| {
-        s.book.sessions.create();
-        // A synthetic pending turn holds the queue without starting a provider.
-        s.book.submit(None, ComposerDraft::default());
+        s.chat_and_notes.tool_tabs.create();
+        // A synthetic pending chat turn holds the queue without starting a provider.
+        s.chat_and_notes.submit(None, ComposerDraft::default());
         let document = Document {
             repo: "/repo".into(),
             view: super::fixtures::view("cache.rs", ViewKind::File, 43, "load"),
             blob: None,
             before_path: None,
-            original_oid: None,
+            before_oid: None,
         };
         s.document = Some(document.clone());
-        let key = s.book.note(Location {
+        let key = s.chat_and_notes.note(Location {
             document,
             lines: Some(Range {
-                base: false,
+                source_side: None,
                 start: 43,
                 end: 43,
             }),
         });
-        if let Some(note) = s.book.notes.last_mut() {
+        if let Some(note) = s.chat_and_notes.notes.last_mut() {
             note.editing = false;
         }
         for question in questions {
@@ -612,7 +612,7 @@ pub(super) fn queued_annotation(ctx: &Context, questions: &[&str]) -> u64 {
 }
 
 #[cfg(feature = "storybook")]
-pub(super) fn queued_annotation_visible(ctx: &Context, key: u64) -> bool {
+pub(super) fn ai_annotation_queue_visible(ctx: &Context, key: u64) -> bool {
     with(ctx, |s| {
         s.attachments("cache.rs")
             .iter()
