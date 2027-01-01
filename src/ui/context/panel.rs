@@ -1287,7 +1287,7 @@ pub(in crate::ui) fn show(
                 let first = sessions.chats.len();
                 sessions.dock_event(&event);
                 if let Some(chat) = sessions.chats.get_mut(first) {
-                    chat.input.model = s.book.models.default;
+                    chat.input.model = s.book.models.new_chat_model();
                 }
                 s.dirty = true;
             });

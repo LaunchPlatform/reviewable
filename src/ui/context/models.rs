@@ -13,8 +13,19 @@ use reviewable_ai::{
     provider::{self, Result},
 };
 
+/// A saved API configuration ID or a model in a CLI provider's catalog.
+/// A CLI connection's window-local ID is never part of a draft.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum ModelSelection {
+    Api(usize),
+    Cli { provider: String, model: String },
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(in crate::ui) struct Registry {
+    #[serde(skip)]
+    pub(super) last_selected: Option<ModelSelection>,
     pub(super) items: Vec<Target>,
     #[serde(default)]
     pub(super) cli: [super::subscriptions::Preferences; 2],
@@ -60,6 +71,48 @@ impl Registry {
         }
         Ok(())
     }
+    pub(super) fn selection(&self, id: usize) -> Option<ModelSelection> {
+        let target = self.find(id)?;
+        Some(if self.agent(id) {
+            ModelSelection::Cli {
+                provider: target.root.clone(),
+                model: target.model.clone(),
+            }
+        } else {
+            ModelSelection::Api(id)
+        })
+    }
+
+    pub(super) fn remember(&mut self, id: usize) {
+        if let Some(selection) = self.selection(id) {
+            self.last_selected = Some(selection);
+        }
+    }
+
+    pub(super) fn new_chat_model(&self) -> Option<ModelSelection> {
+        self.selection(self.default)
+            .or_else(|| self.last_selected.clone())
+    }
+
+    /// Resolve only against the matching kind of target. An unavailable choice
+    /// must never silently switch to another provider.
+    pub(super) fn model_id(&self, selection: Option<&ModelSelection>) -> usize {
+        match selection {
+            None => 0,
+            Some(ModelSelection::Api(id))
+                if *id < MODELS.len() || self.items.iter().any(|m| m.id == *id) =>
+            {
+                *id
+            }
+            Some(ModelSelection::Api(_)) => MODELS.len(),
+            Some(ModelSelection::Cli { provider, model }) => self
+                .connected
+                .iter()
+                .find(|target| target.root == *provider && target.model == *model)
+                .map_or(MODELS.len(), |target| target.id),
+        }
+    }
+
     pub(super) fn find(&self, id: usize) -> Option<&Target> {
         self.items
             .iter()
@@ -120,6 +173,9 @@ impl Registry {
         if let Some(previous) = replace
             && let Some(old) = self.items.iter_mut().find(|m| m.id == previous)
         {
+            if self.last_selected == Some(ModelSelection::Api(previous)) {
+                self.last_selected = Some(ModelSelection::Api(model.id));
+            }
             if self.default == previous {
                 self.default = model.id;
             }
@@ -748,7 +804,7 @@ impl Settings {
         let mut dirty = false;
         if !r.items.is_empty() {
             dirty |= ui
-                .radio_value(&mut r.default, 0, "Choose a model in each new chat")
+                .radio_value(&mut r.default, 0, "Use last selected model")
                 .changed();
         }
         for (index, provider) in CLI.into_iter().enumerate() {

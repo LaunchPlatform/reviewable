@@ -92,6 +92,8 @@ data. Choose **Ask each time** to review requests or **Off** to disable a lookup
 These settings apply to additional [lookups](docs/ask-ai.md#review-tools).
 Submitting still shares the question and its attachments.
 
+Reviewable remembers your last model choice across projects and restarts. A CLI model becomes available after its provider reconnects. To pin an API model for new chats, choose **Default** in **AI models**. Choose **Use last selected model** to follow the picker again.
+
 **CLI providers (experimental, Unix)**. You can set up a provider before opening a repository. Choose
 **Project → AI models… → Add model** and select **Codex CLI** or **Grok Build**. Choose **Find codex** or **Find grok**
 and confirm the path points to the official Codex or Grok Build CLI. Reviewable checks the protocol after approval. Choose **Sign in with browser**.

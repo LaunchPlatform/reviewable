@@ -676,7 +676,9 @@ mod tests {
     #[test]
     fn launch_tracks_the_owning_chat_after_a_tab_switch() {
         let mut state = super::super::State::default();
-        let id = state.book.submit(None, super::super::Input::default());
+        let id = state
+            .book
+            .submit(None, super::super::ComposerDraft::default());
         state.book.sessions.create();
         // An unconfigured target fails validation locally.
         state.launch(
