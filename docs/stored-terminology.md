@@ -14,7 +14,7 @@ to stop reading them. The proposed names below are open for review.
 The largest effects are losing access in the new build to old local chats, notes,
 drafts and model preferences, and losing inline placement for older GitHub file
 comments. A user who wants to keep a local record should copy it before switching
-builds. The AI request console export covers only direct requests in that window.
+builds. The AI request console exports requests captured in the current window, including CLI chats. It does not back up saved chats.
 
 ## Where the names live
 
@@ -88,6 +88,17 @@ ratios are window state, outside [UserSettings](../src/settings.rs).
 | Credentials | Keep the keyring services under `com.launchplatform.reviewable` with [API](../reviewable-ai/src/models.rs) suffix `.ai`, [Codex](../reviewable-ai/src/installation/preferences/login.rs) suffix `.codex` and [GitHub](../src/github/credentials.rs) suffix `.github`. Dropping registry references can leave unused API credentials. Never guess an old credential from a model name or delete keyring entries during a terminology reset. |
 | [Logs](../src/diagnostics/storage.rs) and [launcher](../src/cli.rs) | Keep `reviewable-0.jsonl` through `reviewable-3.jsonl`, the `revw` command and its installation paths. “CLI provider” refers to an AI integration. It does not rename the launcher or the provider executables. |
 
+### CLI requests in exported JSON
+
+[Dispatch](../src/ui/context/live.rs) records API and CLI chat requests in the
+[console](../src/ui/context/console.rs). Only the raw request editor excludes CLI
+models. The session exporter includes both current and archived traces.
+Today a CLI model inherits the default `Compatible` protocol from its temporary
+registry entry. Relabeling that value as `chat_completions` would misidentify the
+connection. Record `provider_kind` as `cli` or `api` when starting a trace.
+Write the API protocol only for API requests. Keep account and endpoint details
+out of the export.
+
 ## Checks for the implementation PR
 
 1. In temporary directories, place old files alongside an empty new profile. Verify
@@ -100,4 +111,4 @@ ratios are window state, outside [UserSettings](../src/settings.rs).
    a standalone file. Check that a display name ending in “Reviewed side” is literal.
 4. Use offline GitHub fixtures for v2 comments on both sides, a stale quote, an
    ordinary file comment and a v1 marker. Confirm only verified v2 anchors restore.
-   Compare clipboard and file exports with and without dialogue.
+   Compare clipboard and file exports with and without dialogue, including a stubbed CLI chat and a raw API request.

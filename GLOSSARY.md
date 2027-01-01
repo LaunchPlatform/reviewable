@@ -106,7 +106,7 @@ when the same file appears in several tabs.
 | **CLI connection / model catalog** | A connection gives the window access to the signed-in provider. Its catalog lists available models. Selected models are saved preferences. A selected model must be available on the live connection to be usable. |
 | **Default / last selected model** | A pinned API default takes precedence for new chats. Otherwise the picker follows the last choice. An existing draft can carry its own choice. |
 | **AI tool / tool permission** | An extra lookup such as reading review files or fetching a public URL. Permissions apply per API configuration or CLI provider. Turning lookups off still allows the question and attachments to be sent. |
-| **AI request console** | The current “Agent console” shows request diagnostics. Its session export covers direct requests observed in this window. Chat history lives separately. |
+| **AI request console** | The current “Agent console” shows request diagnostics. Its export includes API and CLI chat requests and raw API requests captured in this window. It does not read saved chats. |
 | **Shell command** | `revw` launches Reviewable. Its installation is separate from CLI provider setup. |
 
 ## Annotations and GitHub reviews
