@@ -5496,6 +5496,7 @@ dependencies = [
  "toml_edit",
  "tree-sitter",
  "tree-sitter-rust",
+ "unicode-ident",
  "unicode-segmentation",
  "ureq",
  "url",

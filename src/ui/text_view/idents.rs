@@ -51,7 +51,7 @@ fn scan_ident_slice(text: &str) -> Vec<(String, usize, usize)> {
     let mut found = Vec::new();
     let mut index = 0;
     while index < chars.len() {
-        if !is_ident_char(chars[index]) || chars[index].is_ascii_digit() {
+        if !is_ident_char(chars[index]) {
             index += 1;
             continue;
         }
@@ -59,6 +59,9 @@ fn scan_ident_slice(text: &str) -> Vec<(String, usize, usize)> {
         index += 1;
         while index < chars.len() && is_ident_char(chars[index]) {
             index += 1;
+        }
+        if !is_ident_start(chars[start]) {
+            continue;
         }
         let name: String = chars[start..index].iter().collect();
         found.push((name, start, index));
@@ -124,15 +127,19 @@ fn ident_range(text: &str, char_idx: usize) -> Option<(String, usize, usize)> {
     while end + 1 < chars.len() && is_ident_char(chars[end + 1]) {
         end += 1;
     }
-    if chars[start].is_ascii_digit() {
+    if !is_ident_start(chars[start]) {
         return None;
     }
     let name: String = chars[start..=end].iter().collect();
     Some((name, start, end + 1))
 }
 
-pub(super) fn is_ident_char(ch: char) -> bool {
-    ch == '_' || ch.is_ascii_alphanumeric()
+fn is_ident_start(ch: char) -> bool {
+    ch == '_' || unicode_ident::is_xid_start(ch)
+}
+
+fn is_ident_char(ch: char) -> bool {
+    unicode_ident::is_xid_continue(ch)
 }
 
 pub(super) fn is_keyword(name: &str) -> bool {

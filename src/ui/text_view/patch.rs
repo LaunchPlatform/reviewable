@@ -1794,23 +1794,50 @@ fn check_zen_symbol_hover(
     assert!(labels.contains_key("References"));
 }
 
+#[cfg(test)]
+fn click_hover(
+    ctx: &egui::Context,
+    center: &Center,
+    viewer: &mut PatchState,
+    pos: egui::Pos2,
+    button: egui::PointerButton,
+) {
+    for pressed in [true, false] {
+        hover_frame(
+            ctx,
+            center,
+            viewer,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+}
+
 #[test]
 fn pr_hover_distinguishes_rust_new_from_javascript_new() {
     for (path, patch, targets) in [
         (
             "story.rs",
-            "@@ -0,0 +1,5 @@
+            "@@ -0,0 +1,6 @@
 +struct Definition;
 +impl Definition {
 +    fn new() -> Self { Self }
++    fn newΔ() -> Self { Self }
 +}
 +fn make() { Definition::new(); }",
-            &[(3, 8), (5, 25)][..],
+            &[(3, 8, "new"), (4, 8, "newΔ"), (6, 25, "new")][..],
         ),
         (
             "story.js",
             "@@ -0,0 +1 @@\n+const view = new Definition();",
-            &[(1, 14)][..],
+            &[(1, 14, "")][..],
         ),
     ] {
         let ctx = immediate_hover_context();
@@ -1832,7 +1859,7 @@ fn pr_hover_distinguishes_rust_new_from_javascript_new() {
         };
         let frame = |v: &mut PatchState, events| hover_frame(&ctx, &center, v, events);
         frame(&mut viewer, vec![]);
-        for &(line, column) in targets {
+        for &(line, column, expected) in targets {
             let row = viewer
                 .code
                 .geoms
@@ -1847,18 +1874,36 @@ fn pr_hover_distinguishes_rust_new_from_javascript_new() {
                     .to_vec2();
             frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
             let labels = frame(&mut viewer, vec![]);
-            if path == "story.js" {
+            if expected.is_empty() {
                 assert!(
                     viewer.interactions.hover.is_none(),
                     "new operator became a hover target"
                 );
             } else {
+                assert_eq!(
+                    viewer.interactions.hover.as_ref().map(|h| h.name.as_str()),
+                    Some(expected)
+                );
                 assert!(
                     labels.contains_key("Call path to here"),
                     "line {line}: {labels:?}"
                 );
                 assert!(labels.contains_key("References"));
                 assert!(labels.contains_key("Definition"));
+                if line == 6 {
+                    click_hover(
+                        &ctx,
+                        &center,
+                        &mut viewer,
+                        labels["Definition"],
+                        egui::PointerButton::Primary,
+                    );
+                    let jump = viewer
+                        .jump
+                        .as_ref()
+                        .expect("Definition::new() jumps to fn new");
+                    assert_eq!((jump.pane, jump.line), (ContextPane::Current, 3));
+                }
             }
         }
     }
@@ -1918,22 +1963,8 @@ fn pr_hover_offers_call_paths_references_and_definition() {
     assert!(labels.contains_key("Call path to here"), "{labels:?}");
     assert!(labels.contains_key("References"));
     check_zen_symbol_hover(&ctx, &center, &mut viewer, pos);
-    let click = |viewer: &mut PatchState, pos, button| {
-        for pressed in [true, false] {
-            frame(
-                viewer,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
-    };
+    let click =
+        |viewer: &mut PatchState, pos, button| click_hover(&ctx, &center, viewer, pos, button);
     for label in ["Call path to here", "References"] {
         click(&mut viewer, labels[label], egui::PointerButton::Primary);
         if label == "References" {
