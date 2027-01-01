@@ -728,6 +728,9 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
         if old != selected {
             s.book.models.remember(selected);
             s.dirty = true;
+        }
+        // Wait for startup registration, then keep this draft's destination stable.
+        if s.book.models.find(selected).is_some() {
             ui.data_mut(|d| d.insert_temp(id, selected));
         }
         if ready
@@ -968,6 +971,39 @@ fn note_header(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inline_draft_waits_for_reconnect_then_keeps_its_own_model() {
+        let ctx = Context::default();
+        kit::install_fonts(&ctx);
+        let show = |draft: &mut ReviewDraft, expected: &str| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ask(ui, draft, None);
+            });
+            output.textures_delta.clear();
+            assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == expected)), "missing {expected}");
+        };
+        let update = |name: &str| {
+            with(&ctx, |s| {
+                let model = s.book.models.connect("Codex CLI", name);
+                s.book.models.remember(model);
+                ctx.data_mut(|d| {
+                    d.insert_temp(
+                        egui::Id::unique("ai-registry"),
+                        std::sync::Arc::new(s.book.models.clone()),
+                    )
+                });
+            })
+        };
+        let mut draft = ReviewDraft::from_lines("f", 1, 1, 0, LineOrigin::Review);
+        show(&mut draft, "Select model");
+        update("large");
+        show(&mut draft, "Large");
+        draft.body = "Explain this".into();
+        update("fast");
+        show(&mut draft, "Large");
+        let mut fresh = ReviewDraft::from_lines("f", 2, 2, 0, LineOrigin::Review);
+        show(&mut fresh, "Fast");
+    }
 
     #[test]
     fn both_ai_composers_send_on_enter_and_insert_newlines_with_shift() {
