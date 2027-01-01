@@ -615,7 +615,7 @@ pub(super) fn place_hover(
 
 pub(super) fn hover_hit(hit: &super::IdentHit, offer: ToolbarOffer) -> super::text_view::HoverHit {
     super::text_view::HoverHit {
-        type_hover: hit.type_hover,
+        can_show_type: hit.can_show_type,
         name: hit.name.clone(),
         file: hit.file.clone(),
         line: hit.line,
@@ -697,7 +697,7 @@ pub(super) fn update_hover_toolbar(
     let ready = current
         .as_mut()
         .is_some_and(|hover| toolbar_ready(ui, hover));
-    let type_target = current.as_ref().filter(|hover| hover.type_hover);
+    let type_target = current.as_ref().filter(|hover| hover.can_show_type);
     let signature = super::type_hover::update(
         &mut code.type_hover,
         ui.ctx(),
@@ -2142,7 +2142,7 @@ mod occurrence_hover_tests {
             ctx.run_ui(input, |ui| {
                 let start = usize::from(x >= 160.) * 6;
                 let hit = text_view::HoverHit {
-                    type_hover: true,
+                    can_show_type: true,
                     name: "value".into(),
                     file: "main.rs".into(),
                     line: Some(1),
