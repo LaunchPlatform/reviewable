@@ -3165,7 +3165,7 @@ fn effort_can_return_to_automatic_when_the_provider_omits_its_default() {
     super::with(&ctx, |s| {
         s.book.models = registry.clone();
         let chat = s.book.sessions.create();
-        s.book.sessions.chats[chat].input.model = model;
+        s.book.sessions.chats[chat].input = question(model);
     });
     ctx.data_mut(|d| {
         d.insert_temp(
