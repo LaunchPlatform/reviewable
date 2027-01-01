@@ -49,8 +49,7 @@ pub(in crate::ui) fn primary(ui: &mut Ui, icon: &str, label: &str, ready: Readin
 pub(in crate::ui) struct HoverActions(f32);
 
 impl HoverActions {
-    /// Title bars can live in different native windows. Keep their fades
-    /// across intervening viewport passes, which evict the per-frame row cache.
+    /// Title bars keep their own animation across gaps between repaints.
     pub(in crate::ui) fn for_title_bar(ui: &Ui) -> Self {
         let id = ui.auto_id_with(("title-actions", ui.ctx().viewport_id()));
         Self(ui.ctx().animate_bool_with_time_and_easing(
@@ -212,4 +211,51 @@ fn hovering_one_reply_leaves_siblings_hidden_and_stops_repainting() {
     }
     assert!(opacity[0] > 0.99 && opacity[1] < 0.01, "{opacity:?}");
     assert!(!ctx.has_requested_repaint());
+}
+
+#[test]
+fn annotation_actions_fade_in_and_out_while_another_window_repaints() {
+    let ctx = egui::Context::default();
+    let tool = egui::ViewportId::from_hash_of("AI");
+    let mut time = 0.;
+    let mut frame = |pos| {
+        time += 1. / 60.;
+        let mut input = egui::RawInput {
+            time: Some(time),
+            events: vec![egui::Event::PointerMoved(pos)],
+            ..Default::default()
+        };
+        input.viewports.insert(tool, egui::ViewportInfo::default());
+        let mut opacity = 0.;
+        ctx.run_ui(input.clone(), |ui| {
+            ui.scope(|ui| {
+                let actions = HoverActions::for_card(ui);
+                actions.show(ui, |ui| {
+                    opacity = ui.opacity();
+                    icon_button(ui, "x", "Dismiss annotation");
+                });
+            });
+        })
+        .drop_without_applying_deltas();
+        input.viewport_id = tool;
+        input.events.clear();
+        ctx.run_ui(input, |_| {}).drop_without_applying_deltas();
+        opacity
+    };
+
+    let outside = egui::pos2(200., 200.);
+    let inside = egui::pos2(10., 10.);
+    assert_eq!(frame(outside), 0.);
+    let entering = frame(inside);
+    assert!(entering > 0. && entering < 1.);
+    for _ in 0..12 {
+        frame(inside);
+    }
+    assert_eq!(frame(inside), 1., "hover must fully reveal Dismiss");
+    let leaving = frame(outside);
+    assert!(leaving > 0. && leaving < 1.);
+    for _ in 0..12 {
+        frame(outside);
+    }
+    assert_eq!(frame(outside), 0.);
 }

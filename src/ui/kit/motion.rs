@@ -26,7 +26,23 @@ struct Fade {
     position: f32,
 }
 
-type Fades = FramePublisher<Id, Fade>;
+// egui's shared memory caches advance on every window's pass. Age each
+// window's fades only when that window paints, even with a tool popped out.
+#[derive(Default)]
+struct Fades(egui::ViewportIdMap<FramePublisher<Id, Fade>>);
+
+impl egui::Plugin for Fades {
+    fn debug_name(&self) -> &'static str {
+        "Interaction fades"
+    }
+
+    fn on_begin_pass(&mut self, ui: &mut Ui) {
+        ui.input(|input| self.0.retain(|id, _| input.raw.viewports.contains_key(id)));
+        if let Some(cache) = self.0.get_mut(&ui.ctx().viewport_id()) {
+            cache.evict_cache();
+        }
+    }
+}
 
 /// Hover/reveal starts transparent, including when the pointer is already inside.
 pub(in crate::ui) fn interaction(ui: &Ui, id: Id, target: Toggle) -> f32 {
@@ -45,8 +61,10 @@ fn fade(ui: &Ui, id: Id, target: Toggle, initial: Option<Toggle>) -> f32 {
         return end;
     }
     let (time, dt) = ui.input(|i| (i.time, i.stable_dt));
-    let t = ui.memory_mut(|memory| {
-        let cache = memory.caches.cache::<Fades>();
+    let t = {
+        let fades = ui.ctx().plugin_or_default::<Fades>();
+        let mut fades = fades.lock();
+        let cache = fades.0.entry(ui.ctx().viewport_id()).or_default();
         let previous = cache.get(&id).copied();
         let mut t = previous.map_or_else(
             || f32::from(initial.is_some_and(Toggle::is_on)),
@@ -61,7 +79,7 @@ fn fade(ui: &Ui, id: Id, target: Toggle, initial: Option<Toggle>) -> f32 {
             cache.set(id, Fade { time, position: t });
         }
         t
-    });
+    };
     if (t - end).abs() > f32::EPSILON {
         ui.ctx().request_repaint();
     }
@@ -91,7 +109,7 @@ mod tests {
         for row in 0..100 {
             frame(row, row);
         }
-        let count = ctx.memory_mut(|m| m.caches.cache::<Fades>().len());
+        let count = ctx.plugin::<Fades>().lock().0[&egui::ViewportId::ROOT].len();
         assert!(count <= 4, "retained {count} fades for one visible row");
         for tick in 100..130 {
             frame(tick, 99);
