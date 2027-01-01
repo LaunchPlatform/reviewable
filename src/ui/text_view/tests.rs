@@ -290,6 +290,30 @@ class Box {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn rust_identifiers_named_like_foreign_keywords_keep_their_jump_targets() {
+    let path = "lib.rs";
+    let line = "    from + new + default + class";
+    let source =
+        format!("fn f(from: i32, new: i32, default: i32, class: i32) -> i32 {{\n{line}\n}}");
+    let dir = crate::test_support::TempDir::with_files("keywords", &[(path, &source)]);
+    let index = crate::symbols::index_repo(&dir);
+    for name in ["from", "new", "default", "class"] {
+        let start = line.find(name).unwrap();
+        for byte in [None, Some(u32::try_from(start).unwrap())] {
+            assert_eq!(
+                underline_names(line, &[], &index, path, 2, Some(name), byte),
+                [name],
+            );
+        }
+        assert_eq!(
+            crate::analysis::interaction::name_span(line, name),
+            Some((start, start + name.len()))
+        );
+    }
+}
+
 #[test]
 fn modifier_underline_is_only_the_hovered_symbol() {
     let dir = crate::test_support::TempDir::new("ui");

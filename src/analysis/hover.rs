@@ -104,7 +104,7 @@ impl Client {
             .expect("hover shutdown");
     }
 
-    #[cfg(any(test, feature = "storybook"))]
+    #[cfg(test)]
     fn fixture(tx: mpsc::SyncSender<Request>) -> Self {
         Self {
             tx,
@@ -520,22 +520,6 @@ fn rust_block(text: &str) -> Option<(&str, &str)> {
     }
     let (body, rest) = block.split_once("```")?;
     Some((body.trim(), rest))
-}
-
-/// Serve offline hover requests on the next Storybook frame.
-#[cfg(feature = "storybook")]
-pub(crate) fn story_client(
-    signature: fn(u32, u32) -> Option<&'static str>,
-) -> (Arc<Client>, impl Fn()) {
-    let (tx, rx) = mpsc::sync_channel::<Request>(2);
-    let poll = move || {
-        for request in rx.try_iter() {
-            let answer = signature(request.line, request.column).map(Info::from);
-            let _ = request.result.set(answer);
-            (request.wake)();
-        }
-    };
-    (Arc::new(Client::fixture(tx)), poll)
 }
 
 #[cfg(test)]

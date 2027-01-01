@@ -59,7 +59,7 @@ pub(super) struct Source<'a> {
 impl Source<'_> {
     pub(super) fn header(self, hover: Option<&Hover>) -> Option<Header<'static>> {
         if !hover.is_some_and(|h| {
-            h.context_pane != Some(ContextPane::Before)
+            h.inspection_source != Some(InspectionSource::Before)
                 && crate::analysis::hover::shows_project_phase(&h.file)
         }) || hover.is_some_and(|h| client_for(self.index, self.interactive, &h.file).is_some())
         {

@@ -849,7 +849,7 @@ impl PatchState {
 
     fn hunk_scroll(&mut self, mark: Option<&crate::diff::HunkMark>) -> Option<ScrollRequest> {
         let reveal = std::mem::take(&mut self.reveal);
-        let policy = self.hunk_policy.take().unwrap_or(ScrollPolicy::Center);
+        let policy = self.hunk_policy.take().unwrap_or(ScrollPolicy::SourceDocument);
         let mark = mark.filter(|_| reveal)?;
         let layout = if self.painted_mode() == DiffMode::Split {
             crate::diff::DiffLayout::Split
@@ -904,7 +904,7 @@ impl PatchState {
                 side,
             )
         });
-        Some(ScrollRequest::range(row, row, ScrollPolicy::Center))
+        Some(ScrollRequest::range(row, row, ScrollPolicy::SourceDocument))
     }
 
     pub(in crate::ui) fn show_tool_dock(
@@ -1733,14 +1733,11 @@ fn immediate_hover_context() -> egui::Context {
     ctx
 }
 
-#[test]
-fn pr_rust_self_hover_requests_the_receiver_type() {
+#[cfg(test)]
+fn hover_patch(path: &str, diff: &str) -> (egui::Context, SourceDocument, PatchState) {
     let ctx = immediate_hover_context();
-    let path = "src/shell/history.rs";
-    let parsed = crate::diff::parse_unified(
-        "@@ -0,0 +1,6 @@\n+impl ViewSnapshot {\n+    fn same_place(&self) {\n+        self.pull_span();\n+        // self.pull_span();\n+    }\n+}",
-    );
-    let (colors, mut indexes) = review_document(
+    let parsed = crate::diff::parse_unified(diff);
+    let (colors, indexes) = review_document(
         path.into(),
         path.into(),
         "abc",
@@ -1748,8 +1745,6 @@ fn pr_rust_self_hover_requests_the_receiver_type() {
         &parsed,
         &AtomicBool::new(false),
     );
-    let (client, reply) = crate::analysis::hover::fixture();
-    Arc::make_mut(&mut indexes.after).rust_hover = Some(client);
     let center = SourceDocument::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
     let mut viewer = PatchState {
         document: Some(center.id()),
@@ -1757,21 +1752,205 @@ fn pr_rust_self_hover_requests_the_receiver_type() {
         colors: Some(colors),
         ..Default::default()
     };
+    hover_frame(&ctx, &center, &mut viewer, vec![]);
+    (ctx, center, viewer)
+}
+
+#[cfg(test)]
+fn hover_position(viewer: &PatchState, line: u32, column: usize) -> egui::Pos2 {
+    let row = viewer
+        .code
+        .geoms
+        .iter()
+        .find(|g| g.line_no == Some(line))
+        .unwrap();
+    row.origin
+        + row
+            .galley
+            .pos_from_cursor(egui::text::CCursor::new(column))
+            .center()
+            .to_vec2()
+}
+
+#[cfg(test)]
+fn click_hover(
+    ctx: &egui::Context,
+    center: &SourceDocument,
+    viewer: &mut PatchState,
+    pos: egui::Pos2,
+    button: egui::PointerButton,
+) {
+    for pressed in [true, false] {
+        hover_frame(
+            ctx,
+            center,
+            viewer,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+}
+
+#[test]
+fn pr_hover_distinguishes_bindings_from_keywords_and_non_code() {
+    for (path, diff, line, column, expected) in [
+        (
+            "imports.py",
+            "@@ -0,0 +1 @@\n+from pathlib import Path",
+            1,
+            0,
+            None,
+        ),
+        (
+            "story.js",
+            "@@ -0,0 +1 @@\n+const view = new Definition();",
+            1,
+            13,
+            None,
+        ),
+        (
+            "story.rs",
+            "@@ -0,0 +19 @@\n+    fn new() -> Self { Self }",
+            19,
+            7,
+            Some("new"),
+        ),
+        ("tabs.rs", "@@ -0,0 +1 @@\n+// from", 1, 3, None),
+        (
+            "tabs.rs",
+            "@@ -0,0 +1 @@\n+fn f() { drop(\"from\"); }",
+            1,
+            15,
+            None,
+        ),
+        ("tabs.rs", "@@ -0,0 +457 @@\n+// from", 457, 3, None),
+        (
+            "src/ui/tabs.rs",
+            "@@ -0,0 +457 @@\n+            PatchNavigation::File { file, from } => {",
+            457,
+            42,
+            Some("from"),
+        ),
+    ] {
+        let (ctx, center, mut viewer) = hover_patch(path, diff);
+        let pos = hover_position(&viewer, line, column + 1);
+        hover_frame(
+            &ctx,
+            &center,
+            &mut viewer,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        assert_eq!(
+            viewer.interactions.hover.as_ref().map(|h| h.name.as_str()),
+            expected,
+            "{path}:{line} {diff}"
+        );
+    }
+}
+
+#[cfg(test)]
+fn hover_actions(
+    ctx: &egui::Context,
+    center: &SourceDocument,
+    viewer: &mut PatchState,
+    line: u32,
+    column: usize,
+    expected: &str,
+) -> std::collections::HashMap<String, egui::Pos2> {
+    // Leave the previous toolbar before moving to a nearby token.
+    let frame = |v: &mut PatchState, events| hover_frame(ctx, center, v, events);
+    frame(
+        viewer,
+        vec![egui::Event::PointerMoved(egui::pos2(900., 400.))],
+    );
+    let pos = hover_position(viewer, line, column);
+    frame(viewer, vec![egui::Event::PointerMoved(pos)]);
+    let labels = frame(viewer, vec![]);
+    assert_eq!(
+        viewer.interactions.hover.as_ref().map(|h| h.name.as_str()),
+        Some(expected),
+        "line {line}"
+    );
+    labels
+}
+
+#[test]
+fn pr_hover_offers_references_for_both_rust_match_bindings() {
+    let (ctx, center, mut viewer) = hover_patch(
+        "tabs.rs",
+        "@@ -0,0 +1,6 @@
++enum PatchNavigation { File { file: String, from: Option<u32> } }
++fn navigate(request: PatchNavigation) {
++    match request {
++        PatchNavigation::File { file, from } => drop((file, from)),
++    }
++}",
+    );
+    for (column, expected) in [(33, "file"), (39, "from")] {
+        let labels = hover_actions(&ctx, &center, &mut viewer, 4, column, expected);
+        assert!(labels.contains_key("References"), "{expected}: {labels:?}");
+    }
+}
+
+#[test]
+fn pr_hover_keeps_rust_constructor_names_and_jumps_to_the_exact_definition() {
+    let (ctx, center, mut viewer) = hover_patch(
+        "story.rs",
+        "@@ -0,0 +1,7 @@
++struct Definition;
++impl Definition {
++    fn new() -> Self { Self }
++    fn newΔ() -> Self { Self }
++}
++fn make() { Definition::new(); }
++fn other() { Definition::newΔ(); }",
+    );
+    for (line, column, expected) in [
+        (3, 8, "new"),
+        (4, 8, "newΔ"),
+        (7, 26, "newΔ"),
+        (6, 25, "new"),
+    ] {
+        let labels = hover_actions(&ctx, &center, &mut viewer, line, column, expected);
+        for action in ["Call path to here", "References", "Definition"] {
+            assert!(labels.contains_key(action), "line {line}: {labels:?}");
+        }
+        if line == 6 {
+            click_hover(
+                &ctx,
+                &center,
+                &mut viewer,
+                labels["Definition"],
+                egui::PointerButton::Primary,
+            );
+            let jump = viewer
+                .jump
+                .as_ref()
+                .expect("Definition::new() jumps to fn new");
+            assert_eq!((jump.pane, jump.line), (InspectionSource::After, 3));
+        }
+    }
+}
+
+#[test]
+fn pr_rust_self_hover_requests_the_receiver_type() {
+    let path = "src/shell/history.rs";
+    let (ctx, center, mut viewer) = hover_patch(
+        path,
+        "@@ -0,0 +1,6 @@\n+impl ViewSnapshot {\n+    fn same_place(&self) {\n+        self.pull_span();\n+        // self.pull_span();\n+    }\n+}",
+    );
+    let (client, reply) = crate::analysis::hover::fixture();
+    Arc::make_mut(&mut viewer.indexes.after).rust_hover = Some(client);
     let frame = |v: &mut PatchState, events| hover_frame(&ctx, &center, v, events);
-    frame(&mut viewer, vec![]);
     for (line, column) in [(4, 11), (3, 8), (2, 19)] {
-        let row = viewer
-            .code
-            .geoms
-            .iter()
-            .find(|g| g.line_no == Some(line))
-            .unwrap();
-        let pos = row.origin
-            + row
-                .galley
-                .pos_from_cursor(egui::text::CCursor::new(column + 1))
-                .center()
-                .to_vec2();
+        let pos = hover_position(&viewer, line, column + 1);
         frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
         if line == 4 {
             assert!(
@@ -1807,9 +1986,9 @@ fn pr_rust_self_hover_requests_the_receiver_type() {
 
 #[test]
 fn pr_type_hover_skips_strings_and_comments_in_rust_macros() {
-    let ctx = immediate_hover_context();
     let path = "src/lib.rs";
-    let parsed = crate::diff::parse_unified(
+    let (ctx, center, mut viewer) = hover_patch(
+        path,
         r##"@@ -0,0 +1,5 @@
 +fn check(input: &str) {
 +    assert!(input.contains(r#"{"assistant":"[Reply target of the final user message]\nHomebrew on macOS"}"#));
@@ -1817,25 +1996,9 @@ fn pr_type_hover_skips_strings_and_comments_in_rust_macros() {
 +    // assistant
 +}"##,
     );
-    let (colors, mut reviewed) = review_document(
-        path.into(),
-        path.into(),
-        "abc",
-        "def",
-        &parsed,
-        &AtomicBool::new(false),
-    );
     let (client, reply) = crate::analysis::hover::fixture();
-    Arc::make_mut(&mut reviewed.current).rust_hover = Some(client);
-    let center = Center::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
-    let mut viewer = PatchState {
-        document: Some(center.id()),
-        reviewed,
-        colors: Some(colors),
-        ..Default::default()
-    };
+    Arc::make_mut(&mut viewer.indexes.after).rust_hover = Some(client);
     let frame = |v: &mut PatchState, events| hover_frame(&ctx, &center, v, events);
-    frame(&mut viewer, vec![]);
     // The symbol index can arrive before highlighting. A missing color is
     // insufficient evidence to send a language server request.
     let mut delayed_colors = viewer.colors.take();
@@ -2969,6 +3132,7 @@ fn intraline_washes_cover_only_replaced_columns_in_both_layouts() {
         output.drop_without_applying_deltas();
     }
 }
+
 #[test]
 fn unnumbered_hunk_context_is_not_a_function_definition() {
     let index = crate::symbols::SymbolIndex::default();
@@ -3017,57 +3181,22 @@ type MenuLabels = std::collections::HashMap<String, egui::Pos2>;
 
 #[cfg(test)]
 fn binding_menu(line: u32, column: usize) -> (MenuLabels, MenuLabels) {
-    let ctx = immediate_hover_context();
-    let path = "src/lib.rs";
-    let parsed = crate::diff::parse_unified(
+    let (ctx, center, mut viewer) = hover_patch(
+        "src/lib.rs",
         "@@ -0,0 +1,2 @@\n+/// The `split` parameter.\n+fn show(split: bool) { drop(split); }",
     );
-    let (colors, reviewed) = review_document(
-        path.into(),
-        path.into(),
-        "abc",
-        "def",
-        &parsed,
-        &AtomicBool::new(false),
+    let pos = hover_position(&viewer, line, column);
+    click_hover(
+        &ctx,
+        &center,
+        &mut viewer,
+        pos,
+        egui::PointerButton::Secondary,
     );
-    let center = Center::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
-    let mut viewer = PatchState {
-        document: Some(center.id()),
-        reviewed,
-        colors: Some(colors),
-        ..Default::default()
-    };
     let frame = |v: &mut PatchState, events| hover_frame(&ctx, &center, v, events);
     frame(&mut viewer, vec![]);
-    let row = viewer
-        .code
-        .geoms
-        .iter()
-        .find(|g| g.line_no == Some(line))
-        .unwrap();
-    let pos = row.origin
-        + row
-            .galley
-            .pos_from_cursor(egui::text::CCursor::new(column))
-            .center()
-            .to_vec2();
-    for pressed in [true, false] {
-        frame(
-            &mut viewer,
-            vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    pressed,
-                    button: egui::PointerButton::Secondary,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-    }
-    frame(&mut viewer, vec![]);
     let labels = frame(&mut viewer, vec![]);
-    viewer.reviewed.current = Arc::default();
+    viewer.indexes.after = Arc::default();
     let updated = frame(&mut viewer, vec![]);
     (labels, updated)
 }

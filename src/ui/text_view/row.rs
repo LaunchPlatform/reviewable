@@ -959,7 +959,7 @@ fn menu_target<'a, 'b: 'a>(
     env: &PaintEnv<'b>,
     ident: &'a MenuIdent,
 ) -> Option<(crate::analysis::interaction::Target<'a>, Option<String>)> {
-    let (index, file) = env.source(ident.context_pane, &ident.file);
+    let (index, file) = env.source(ident.inspection_source, &ident.file);
     let source = SourceLine {
         index,
         file,

@@ -288,6 +288,14 @@ mod tests {
     use crate::test_support::TempDir;
 
     #[test]
+    fn unicode_identifiers_keep_their_full_spans_for_jumps() {
+        let text = "newΔ new\u{301} 1new new";
+        assert_eq!(name_span(text, "new"), Some((15, 18)));
+        assert_eq!(word_at(text, 3), Some(("newΔ", 0, 4)));
+        assert_eq!(name_span(text, "new\u{301}"), Some((5, 9)));
+    }
+
+    #[test]
     fn source_language_owns_keywords_and_unicode_name_boundaries() {
         let path = "lib.rs";
         let text = "fn new(from: i32) { let café = from; drop(café); }";

@@ -8,6 +8,18 @@ In a devenv shell, `storybook` is shorthand for `cargo run --features storybook 
 devenv shell -- storybook --review --component "Tool dock" --story "Thinking" --component "Tool dock" --story "Linked chat"
 ```
 
+## Choosing coverage for code interactions
+
+Use Storybook for distinct visual states and interactions. For example, a
+loading indicator, an unavailable type and a rendered signature each show a
+different state. Use controlled analysis results when demonstrating them.
+
+Test language rules such as keyword recognition, Unicode boundaries and
+receiver resolution in analysis or symbol tests. Use viewer integration tests
+to verify that a pointer opens the right actions and that a click reaches the
+expected definition. A new grammar or syntax regression only needs a story
+when it introduces a distinct UI state or interaction.
+
 ## Layout
 
 ```text
