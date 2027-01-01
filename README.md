@@ -103,7 +103,9 @@ Choose **Save** for a new provider or **Update** when editing.
 Move a model back and choose **Update** to hide it without signing out. Use **Refresh models** to
 check the signed-in account again if a model is missing. In chat and annotations, choose a model
 and, where available, its reasoning effort. Effort applies to this model across
-the window. The picker starts at the provider’s advertised default. If no supported default is reported, **Auto** leaves the choice to the provider until you pick a level. **Send** and **Retry** share your question
+the window. The picker starts at the provider’s advertised default. If no
+supported default is reported, choose **Auto** to let the provider decide.
+**Send** and **Retry** share your question
 and attached code immediately, without a second confirmation.
 The CLI sends it to its cloud service and uses your account's quota.
 **Remove** ends the connection, clears the provider’s model settings and removes any saved Codex login. Each question starts

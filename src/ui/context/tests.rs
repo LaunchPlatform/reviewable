@@ -3149,3 +3149,37 @@ fn composer_keeps_focus_when_the_last_queue_row_leaves() {
         assert_eq!(s.book.sessions.chats[0].input.text, "first second");
     });
 }
+
+#[test]
+fn effort_can_return_to_automatic_when_the_provider_omits_its_default() {
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let (mut registry, model) = super::models::Registry::example();
+    registry.efforts.insert(
+        model,
+        reviewable_ai::connection::ReasoningEfforts {
+            levels: vec!["low".into(), "high".into()],
+            default: None,
+        },
+    );
+    super::with(&ctx, |s| {
+        s.book.models = registry.clone();
+        let chat = s.book.sessions.create();
+        s.book.sessions.chats[chat].input.model = model;
+    });
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique("ai-registry"),
+            std::sync::Arc::new(registry.clone()),
+        )
+    });
+    click(&ctx, "Auto");
+    click(&ctx, "high");
+    assert_eq!(
+        super::surface::effort(&ctx, model, &registry).as_deref(),
+        Some("high")
+    );
+    click(&ctx, "high");
+    click(&ctx, "Auto");
+    assert!(super::surface::effort(&ctx, model, &registry).is_none());
+}

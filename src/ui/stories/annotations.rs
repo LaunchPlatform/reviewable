@@ -108,7 +108,14 @@ fn inline_examples() -> Vec<Story> {
             make: || {
                 let mut models = Registry::default();
                 let selected = models.connect("Codex CLI", "gpt-6.3-astra");
-                models.connect("Codex CLI", "example-fast");
+                let fast = models.connect("Codex CLI", "example-fast");
+                models.efforts.insert(
+                    fast,
+                    reviewable_ai::connection::ReasoningEfforts {
+                        levels: vec!["low".into(), "high".into()],
+                        default: None,
+                    },
+                );
                 models.efforts.insert(
                     selected,
                     reviewable_ai::connection::ReasoningEfforts {

@@ -110,6 +110,9 @@ fn effort_picker(ui: &mut Ui, model: usize, models: &super::models::Registry) {
         .width(86.)
         .show_ui(ui, |ui| {
             ui.weak("Reasoning effort");
+            if options.default.is_none() {
+                ui.selectable_value(&mut selected, None, "Auto");
+            }
             for level in &options.levels {
                 ui.selectable_value(&mut selected, Some(level.clone()), level);
             }
