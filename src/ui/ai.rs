@@ -577,7 +577,7 @@ pub(super) fn queued_annotation(ctx: &Context, questions: &[&str]) -> u64 {
     with(ctx, |s| {
         s.book.sessions.create();
         // A synthetic pending turn holds the queue without starting a provider.
-        s.book.submit(None, Input::default());
+        s.book.submit(None, ComposerDraft::default());
         let document = Document {
             repo: "/repo".into(),
             view: super::fixtures::view("cache.rs", ViewKind::File, 43, "load"),
@@ -601,9 +601,9 @@ pub(super) fn queued_annotation(ctx: &Context, questions: &[&str]) -> u64 {
             s.send(
                 ctx,
                 Some(key),
-                Input {
-                    draft: (*question).into(),
-                    ..Input::default()
+                ComposerDraft {
+                    text: (*question).into(),
+                    ..ComposerDraft::default()
                 },
             );
         }
