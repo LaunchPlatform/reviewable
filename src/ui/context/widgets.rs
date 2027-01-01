@@ -377,12 +377,11 @@ fn answer_toggle(ui: &mut Ui, id: egui::Id) -> Collapsed {
 }
 
 /// Overlay the answer without adding a row or changing Markdown wrapping.
-/// Returns the right edge available to the inline footer beside Copy.
 pub(in crate::ui) fn inline_copy(
     ui: &mut Ui,
     text: &str,
     body: Option<&crate::shell::markdown::Markdown>,
-) -> f32 {
+) {
     use crate::shell::markdown::Block;
     let mut rect = ui.min_rect();
     rect.max.x = ui.max_rect().right();
@@ -399,7 +398,6 @@ pub(in crate::ui) fn inline_copy(
         overlay.add_space(6. + width + spacing.item_spacing.x);
     }
     HoverActions::for_rect(&overlay, rect).copy(&mut overlay, text, "Copy Markdown");
-    overlay.min_rect().left() - ui.spacing().item_spacing.x
 }
 
 pub(in crate::ui) fn answer(
@@ -1113,51 +1111,22 @@ pub(in crate::ui) fn style(ui: &mut Ui) {
     }
 }
 
-/// Keep the controls together even when the model or line range wraps.
 pub(in crate::ui) fn agent_actions(
     ui: &mut Ui,
     actions: HoverActions,
     collapsed: &mut bool,
     dismissed: &mut bool,
-    label: ReplyButton,
-) -> bool {
-    agent_buttons(ui, actions, collapsed, dismissed, label).1
+) {
+    actions.show(ui, |ui| collapse_button(ui, collapsed));
+    *dismissed |= actions.discard(ui, "Dismiss annotation");
 }
 
-pub(in crate::ui) fn agent_buttons(
+pub(in crate::ui) fn agent_reply(
     ui: &mut Ui,
     actions: HoverActions,
-    collapsed: &mut bool,
-    dismissed: &mut bool,
     label: ReplyButton,
 ) -> (egui::Response, bool) {
-    let buttons = |ui: &mut Ui, collapsed: &mut bool| {
-        let reply = label.show(ui, actions);
-        let dismiss = actions.discard(ui, "Dismiss annotation");
-        actions.show(ui, |ui| collapse_button(ui, collapsed));
-        (reply, dismiss)
-    };
-
-    // Measure without registering focusable controls. A right-to-left layout
-    // would put Collapse first in the Tab order.
-    let layout = Layout::left_to_right(Align::Center);
-    let mut measure = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(ui.max_rect())
-            .layout(layout)
-            .sizing_pass()
-            .invisible(),
-    );
-    let mut measuring_collapsed = *collapsed;
-    buttons(&mut measure, &mut measuring_collapsed);
-    let width = measure.min_size().x;
-    if ui.available_size_before_wrap().x < width {
-        ui.end_row();
-    }
-    let (reply, dismiss) = ui
-        .allocate_ui_with_layout(measure.min_size(), layout, |ui| buttons(ui, collapsed))
-        .inner;
-    *dismissed |= dismiss;
+    let reply = label.show(ui, actions);
     let activated = reply.clicked()
         || ui.memory(|m| m.had_focus_last_frame(reply.id))
             && ui.input_mut(|i| {

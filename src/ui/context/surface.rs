@@ -272,17 +272,15 @@ fn response(
     m: &Message,
     action: &mut Option<TurnAction>,
     layout: Option<(&mut widgets::Rows, widgets::Reflow)>,
-) -> egui::Rect {
-    let mut tail = egui::Rect::NOTHING;
+) {
     let calls = m.activity.as_ref().map_or(&[][..], |a| a.as_slice());
     widgets::approval(ui, calls, m.status);
     widgets::answer(ui, disclosure, |ui| {
         if layout.is_some() || m.status == Status::Pending {
             widgets::thinking(ui, &m.thinking, calls, m.status);
         }
-        tail = response_body(ui, m, action, layout);
+        response_body(ui, m, action, layout);
     });
-    tail
 }
 
 fn response_body(
@@ -290,8 +288,7 @@ fn response_body(
     m: &Message,
     action: &mut Option<TurnAction>,
     layout: Option<(&mut widgets::Rows, widgets::Reflow)>,
-) -> egui::Rect {
-    let mut tail = egui::Rect::NOTHING;
+) {
     match m.status {
         Status::Queued => {
             ui.weak("Queued");
@@ -319,16 +316,14 @@ fn response_body(
                 ui.weak("No final answer received.");
             }
             let inline = layout.is_none();
-            if let Some(md) = &m.rendered {
-                let (link, row) = md.show_answer(ui, layout);
-                tail = row;
-                if let Some(link) = link {
-                    *action = Some(TurnAction::Cite(m.id, link));
-                }
+            if let Some(md) = &m.rendered
+                && let Some(link) = md.show_answer(ui, layout)
+            {
+                *action = Some(TurnAction::Cite(m.id, link));
             }
             if !m.answer.is_empty() {
                 if inline {
-                    tail.max.x = widgets::inline_copy(ui, &m.answer, m.rendered.as_deref());
+                    widgets::inline_copy(ui, &m.answer, m.rendered.as_deref());
                 } else {
                     kit::HoverActions::for_card(ui).copy(ui, &m.answer, "Copy Markdown");
                 }
@@ -380,7 +375,6 @@ fn response_body(
             ui.weak(reason);
         }
     }
-    tail
 }
 pub(in crate::ui) fn header(
     ui: &mut Ui,
@@ -819,8 +813,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
             note_header(ui, n, actions, &turns, &mut s.focus, &mut open);
 
             thread::Collapsed(n.collapsed).show_body(ui, |ui| {
-                let (changed, mut tail) = n.show_annotation(ui);
-                s.dirty |= changed;
+                s.dirty |= n.show_annotation(ui);
                 for (idx, (i, m)) in turns.iter().enumerate() {
                     let follow_up = n.annotation.is_some() || idx > 0;
                     if follow_up {
@@ -836,24 +829,32 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                             open = Some((*i, m.id));
                         }
                     }
-                    tail = ui
-                        .push_id(m.id, |ui| response(ui, None, m, &mut action, None))
-                        .inner;
+                    ui.push_id(m.id, |ui| response(ui, None, m, &mut action, None));
                 }
-                thread::ai_footer(ui, tail, actions, n.created, |ui| {
-                    if let Some(r) = &n.location.lines {
-                        let origin = if r.base {
-                            LineOrigin::Base
+                let toggle = thread::ai_footer(
+                    ui,
+                    actions,
+                    n.created,
+                    |ui| !n.collapsed && note_reply(ui, actions, n, &turns),
+                    |ui| {
+                        if let Some(r) = &n.location.lines {
+                            let origin = if r.base {
+                                LineOrigin::Base
+                            } else {
+                                LineOrigin::Review
+                            };
+                            if review::saved::anchor(state, origin, r.end).link(ui, r.start, r.end)
+                            {
+                                s.jump = Some(n.location.clone());
+                            }
                         } else {
-                            LineOrigin::Review
-                        };
-                        if review::saved::anchor(state, origin, r.end).link(ui, r.start, r.end) {
-                            s.jump = Some(n.location.clone());
+                            ui.strong("Whole file");
                         }
-                    } else {
-                        ui.strong("Whole file");
-                    }
-                });
+                    },
+                );
+                if toggle {
+                    toggle_reply(n, &mut s.focus);
+                }
                 reply_motion = thread::Collapsed(!n.editing).show_body(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 16.;
                     let focus = n.editing && !n.collapsed && s.focus == Some(key);
@@ -951,25 +952,35 @@ fn note_header(
             AnnotationKind::Ai.heading(ui, "Ask AI");
         }
         thread::header_tools(ui, |ui| {
-            let label = if n.editing && n.annotation.is_none() && turns.is_empty() {
-                thread::ReplyButton::CloseDraft
-            } else if n.editing {
-                thread::ReplyButton::Close
-            } else if n.input.text.is_empty() {
-                thread::ReplyButton::Reply
-            } else {
-                thread::ReplyButton::Resume
-            };
-            if widgets::agent_actions(ui, actions, &mut n.collapsed, &mut n.dismissed, label) {
-                n.editing = !n.editing;
-                n.revision_target = None;
-                n.collapsed = false;
-                if n.editing {
-                    *focus = Some(n.key);
-                }
+            widgets::agent_actions(ui, actions, &mut n.collapsed, &mut n.dismissed);
+            if n.collapsed && note_reply(ui, actions, n, turns) {
+                toggle_reply(n, focus);
             }
         });
     });
+}
+
+fn note_reply(
+    ui: &mut Ui,
+    actions: kit::HoverActions,
+    n: &Note,
+    turns: &[(usize, &Message)],
+) -> bool {
+    let label = if n.editing && n.annotation.is_none() && turns.is_empty() {
+        thread::ReplyButton::CloseDraft
+    } else {
+        thread::ReplyButton::for_thread(n.editing.then_some(n.input.text.as_str()), &n.input.text)
+    };
+    widgets::agent_reply(ui, actions, label).1
+}
+
+fn toggle_reply(n: &mut Note, focus: &mut Option<u64>) {
+    n.editing = !n.editing;
+    n.revision_target = None;
+    n.collapsed = false;
+    if n.editing {
+        *focus = Some(n.key);
+    }
 }
 
 #[cfg(test)]

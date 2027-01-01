@@ -101,16 +101,22 @@ pub(super) fn sending(ui: &mut Ui, draft: &ReviewDraft, state: &ReviewUi<'_>) {
         ui.add(egui::Spinner::new().size(14.).color(accent(ui)))
             .on_hover_text("Sending to GitHub…");
     });
-    let tail = thread::review_text(ui, &draft.body);
+    thread::review_text(ui, &draft.body);
     if draft.reply_to.is_none() {
-        thread::footer(ui, tail, actions, None, |ui| {
-            let range = anchor(state, draft.lines, draft.end_line);
-            ui.label(range.label(ui, draft.start_line, draft.end_line).0);
-        });
+        thread::footer(
+            ui,
+            actions,
+            None,
+            |_| {},
+            |ui| {
+                let range = anchor(state, draft.lines, draft.end_line);
+                ui.label(range.label(ui, draft.start_line, draft.end_line).0);
+            },
+        );
     }
 }
 
-fn location(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>) {
+fn location(ui: &mut Ui, c: &ReviewComment, state: &ReviewUi<'_>) -> bool {
     match c.subject {
         ReviewSubject::File => {
             ui.weak("File");
@@ -119,21 +125,13 @@ fn location(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'
             ui.weak("File · Outdated");
         }
         ReviewSubject::Lines => {
-            if anchor(state, c.lines, c.end_line).link(ui, c.start_line, c.end_line) {
-                state.threads.highlight = Some(index);
-                state.threads.jump = Some(index);
-            }
+            return anchor(state, c.lines, c.end_line).link(ui, c.start_line, c.end_line);
         }
     }
+    false
 }
 
-fn body(
-    ui: &mut Ui,
-    actions: HoverActions,
-    index: usize,
-    comment: &ReviewComment,
-    state: &mut ReviewUi<'_>,
-) {
+fn body(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi<'_>) -> bool {
     let root = comment.reply_to.unwrap_or(index);
     if !state.threads.read_only
         && let Some(editor) = state.threads.editors.get_mut(&root)
@@ -154,25 +152,18 @@ fn body(
             }
             None => {}
         }
-        return;
+        return false;
     }
-    let tail = if let Some(markdown) = &comment.markdown {
+    if let Some(markdown) = &comment.markdown {
         ui.scope(|ui| {
             ui.visuals_mut().widgets.noninteractive.fg_stroke.color =
                 ui.visuals().strong_text_color();
-            markdown.show_review_body(ui)
-        })
-        .inner
-    } else {
-        thread::review_text(ui, &comment.body)
-    };
-    if comment.reply_to.is_none() || comment.time.is_some() {
-        thread::footer(ui, tail, actions, comment.time.as_ref(), |ui| {
-            if comment.reply_to.is_none() {
-                location(ui, index, comment, state);
-            }
+            markdown.show_review_body(ui);
         });
+    } else {
+        thread::review_text(ui, &comment.body);
     }
+    true
 }
 
 fn show_reply_controls(index: usize, c: &ReviewComment, state: &ReviewUi<'_>) -> bool {
@@ -203,7 +194,11 @@ fn replies(
                 byline(ui, reply, state);
                 thread::header_tools(ui, |ui| comment_tools(ui, actions, i, reply, state));
             });
-            body(ui, actions, i, reply, state);
+            if body(ui, i, reply, state)
+                && let Some(time) = &reply.time
+            {
+                thread::footer(ui, actions, Some(time), |_| {}, |_| {});
+            }
         });
     }
     if let Some(error) = state.threads.writes.errors.get(&index) {
@@ -308,15 +303,28 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) -> Reply
             byline(ui, c, state);
         }
         thread::Part::Details(actions) => comment_tools(ui, actions, index, c, state),
-        thread::Part::Reply(actions) => {
-            if show_reply_controls(index, c, state) {
-                toggle_reply = reply_button(ui, actions, state, index, button);
+        thread::Part::Body { comment, thread } => {
+            if body(ui, index, c, state) {
+                let mut jump = false;
+                toggle_reply = thread::footer(
+                    ui,
+                    comment,
+                    c.time.as_ref(),
+                    |ui| {
+                        show_reply_controls(index, c, state)
+                            && reply_button(ui, thread, state, index, button)
+                    },
+                    |ui| jump = location(ui, c, state),
+                );
+                if jump {
+                    state.threads.highlight = Some(index);
+                    state.threads.jump = Some(index);
+                }
             }
         }
-        thread::Part::Body(actions) => body(ui, actions, index, c, state),
         thread::Part::Replies => transition = replies(ui, index, c, state),
     });
-    // Mount the editor after the header click so it cannot lose focus to that click.
+    // Mount the editor after the footer click so it cannot lose focus to that click.
     if toggle_reply && matches!(button, thread::ReplyButton::Close) {
         if let Some(draft) = state.draft.take().filter(ReviewDraft::has_text) {
             state.threads.paused_replies.insert(key, draft.body);

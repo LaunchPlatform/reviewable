@@ -68,7 +68,7 @@ impl Proposal {
         }
     }
 
-    pub(super) fn show(&self, ui: &mut egui::Ui) -> egui::Rect {
+    pub(super) fn show(&self, ui: &mut egui::Ui) {
         let side = if self.lines.base {
             "Original"
         } else {
@@ -80,7 +80,7 @@ impl Proposal {
             self.column.saturating_add(1)
         ));
         ui.monospace(&self.quote);
-        crate::ui::review::thread::body_text(ui, &self.note)
+        crate::ui::review::thread::body_text(ui, &self.note);
     }
     pub(super) fn card(&self, ui: &mut egui::Ui) -> bool {
         AnnotationKind::Ai
@@ -209,13 +209,13 @@ impl super::Note {
         self.change_text(text)
     }
 
-    pub(super) fn show_annotation(&mut self, ui: &mut egui::Ui) -> (bool, egui::Rect) {
+    pub(super) fn show_annotation(&mut self, ui: &mut egui::Ui) -> bool {
         let Some(p) = &self.annotation else {
-            return (false, egui::Rect::NOTHING);
+            return false;
         };
-        let tail = p.show(ui);
+        p.show(ui);
         if self.versions.is_empty() {
-            return (false, tail);
+            return false;
         }
         let mut restore = None;
         egui::CollapsingHeader::new(format!(
@@ -235,10 +235,7 @@ impl super::Note {
                 });
             }
         });
-        (
-            restore.is_some_and(|i| self.restore_version(i)),
-            egui::Rect::NOTHING,
-        )
+        restore.is_some_and(|i| self.restore_version(i))
     }
 }
 
@@ -392,12 +389,18 @@ pub(in crate::ui) fn example(
                 use crate::ui::review::thread;
                 let actions = kit::HoverActions::for_card(ui);
                 AnnotationKind::Ai.heading(ui, "Agent note");
-                let (_, tail) = note.show_annotation(ui);
-                thread::ai_footer(ui, tail, actions, note.created, |ui| {
-                    if thread::Anchor::Review.link(ui, 8, 8) {
-                        ui.scroll_to_rect(line, Some(egui::Align::Center));
-                    }
-                });
+                note.show_annotation(ui);
+                thread::ai_footer(
+                    ui,
+                    actions,
+                    note.created,
+                    |_| {},
+                    |ui| {
+                        if thread::Anchor::Review.link(ui, 8, 8) {
+                            ui.scroll_to_rect(line, Some(egui::Align::Center));
+                        }
+                    },
+                );
                 if note.versions.is_empty() {
                     note.revision_option(ui);
                     let mut revision = Revision::new(0);

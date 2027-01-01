@@ -111,32 +111,38 @@ impl Thread {
                 View::provider(ui, self.provider);
                 self.author.identity(ui);
             }
-            Part::Reply(actions) => {
-                let button = thread::ReplyButton::for_thread(self.draft.as_deref(), &self.paused);
-                if !self.resolved && button.show(ui, actions).clicked() {
-                    if let Some(text) = self.draft.take() {
-                        self.paused = text;
-                    } else {
-                        self.draft = Some(std::mem::take(&mut self.paused));
-                        focus_reply = true;
-                    }
-                }
-            }
             Part::Details(_) => {}
-            Part::Body(actions) => {
-                let tail = thread::review_text(ui, self.body);
-                thread::footer(ui, tail, actions, self.author.timestamp().as_ref(), |ui| {
-                    view.line_label(ui, self.target, self.target.line);
-                });
+            Part::Body { comment, thread } => {
+                thread::review_text(ui, self.body);
+                thread::footer(
+                    ui,
+                    comment,
+                    self.author.timestamp().as_ref(),
+                    |ui| {
+                        let button =
+                            thread::ReplyButton::for_thread(self.draft.as_deref(), &self.paused);
+                        if !self.resolved && button.show(ui, thread).clicked() {
+                            if let Some(text) = self.draft.take() {
+                                self.paused = text;
+                            } else {
+                                self.draft = Some(std::mem::take(&mut self.paused));
+                                focus_reply = true;
+                            }
+                        }
+                    },
+                    |ui| {
+                        view.line_label(ui, self.target, self.target.line);
+                    },
+                );
             }
             Part::Replies => {
                 for (author, body) in self.replies {
                     ui.scope(|ui| {
                         let actions = kit::HoverActions::for_card(ui);
                         ui.horizontal(|ui| author.identity(ui));
-                        let tail = thread::review_text(ui, body);
+                        thread::review_text(ui, body);
                         if let Some(time) = author.timestamp() {
-                            thread::footer(ui, tail, actions, Some(&time), |_| {});
+                            thread::footer(ui, actions, Some(&time), |_| {}, |_| {});
                         }
                     });
                 }
@@ -214,11 +220,17 @@ impl Post {
                 Status::Submitted => ui.colored_label(green(ui), "Submitted locally"),
             };
         });
-        let tail = thread::review_text(ui, &self.body);
+        thread::review_text(ui, &self.body);
         if self.kind == Kind::Comment {
-            thread::footer(ui, tail, actions, None, |ui| {
-                view.line_label(ui, self.target, self.target.line);
-            });
+            thread::footer(
+                ui,
+                actions,
+                None,
+                |_| {},
+                |ui| {
+                    view.line_label(ui, self.target, self.target.line);
+                },
+            );
         }
     }
 }

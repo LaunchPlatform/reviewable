@@ -1144,11 +1144,12 @@ mod tests {
         let collapse = position(&icon("caret-down"));
         let reply = position(&icon("arrow-bend-up-left"));
         assert!(
-            resolve.right() < reply.left()
-                && reply.right() < collapse.left()
-                && resolve.y_range().contains(reply.center().y),
-            "Resolve should precede Reply on the same row"
+            resolve.right() < collapse.left() && resolve.y_range().contains(collapse.center().y)
         );
+        let lines = position("Lines 120–129");
+        assert!(reply.top() > position("test").bottom());
+        assert!(reply.right() < lines.left() && reply.y_range().contains(lines.center().y));
+        assert!(reply.bottom() < position("follow up").top());
         for label in [
             &icon("github-logo"),
             "Review by",
@@ -1614,20 +1615,16 @@ fn time_label(created: jiff::Timestamp, now: jiff::Timestamp) -> String {
 pub(super) fn timestamp(ui: &mut Ui, time: &crate::shell::ReviewTime) {
     let now = jiff::Timestamp::now();
     let label = time_label(time.created, now);
+    let color = thread::metadata_color(ui);
+    let clock = kit::action_label(ui, "clock", &label, color);
     let response = if time.url.starts_with("https://github.com/") {
-        let link = kit::action_label(ui, "clock", &label, ui.visuals().hyperlink_color);
         if ui.opacity() == 0. {
-            kit::HoverActions::link(ui, link)
+            kit::HoverActions::link(ui, clock)
         } else {
-            ui.hyperlink_to(link, &time.url)
+            ui.hyperlink_to(clock, &time.url)
         }
     } else {
-        ui.label(kit::action_label(
-            ui,
-            "clock",
-            &label,
-            ui.visuals().weak_text_color(),
-        ))
+        ui.label(clock)
     };
     if ui.is_rect_visible(response.rect)
         && (now.as_second() - time.created.as_second()).abs() < 604_800
@@ -1712,7 +1709,7 @@ fn timestamp_hover_and_click_use_the_exact_comment() {
 }
 
 #[test]
-fn dated_thread_keeps_controls_in_bounds_and_time_beside_short_text() {
+fn dated_thread_keeps_reply_and_metadata_below_short_text() {
     let ctx = egui::Context::default();
     super::kit::install_fonts(&ctx);
     let mut root = crate::ui::fixtures::note("f", 1000, 1200, "test");
@@ -1769,17 +1766,28 @@ fn dated_thread_keeps_controls_in_bounds_and_time_beside_short_text() {
     assert!(lines.y_range().contains(timestamp.center().y));
     let caret = bounds(&collapse);
     assert!(caret.right() <= 535.);
-    assert!(bounds("test").right() < lines.left());
-    assert!(bounds("test").y_range().contains(timestamp.center().y));
+    let reply = bounds(
+        &super::kit::phosphor_icon("arrow-bend-up-left")
+            .unwrap()
+            .0
+            .to_string(),
+    );
+    assert!(bounds("test").bottom() < lines.top());
+    assert!(reply.left() < bounds("test").right() && reply.right() < lines.left());
+    assert!(reply.y_range().contains(timestamp.center().y));
     assert!((caret.right()..=535.).contains(&timestamp.right()));
 }
 
 #[test]
-fn wrapped_markdown_shares_only_a_short_final_row_with_the_footer() {
-    for (words, fits) in [(13, true), (20, false)] {
+fn wrapped_markdown_keeps_metadata_below_the_last_row_without_hover_reflow() {
+    for text in [
+        "code ".repeat(13),
+        "code ".repeat(20),
+        format!("> {}", "code ".repeat(13)),
+        format!("- First\n  - {}", "code ".repeat(13)),
+    ] {
         let ctx = egui::Context::default();
         super::kit::install_fonts(&ctx);
-        let text = "code ".repeat(words);
         let md = crate::shell::markdown::Markdown::parse(text.trim());
         let mut height = 0.;
         let mut paint = |events| {
@@ -1791,10 +1799,16 @@ fn wrapped_markdown_shares_only_a_short_final_row_with_the_footer() {
                 |ui| {
                     ui.set_width(340.);
                     let actions = kit::HoverActions::for_card(ui);
-                    let (_, tail) = md.show_answer(ui, None);
-                    thread::ai_footer(ui, tail, actions, Some(jiff::Timestamp::now()), |ui| {
-                        thread::Anchor::Review.link(ui, 100, 110);
-                    });
+                    let _ = md.show_answer(ui, None);
+                    thread::ai_footer(
+                        ui,
+                        actions,
+                        Some(jiff::Timestamp::now()),
+                        |_| {},
+                        |ui| {
+                            thread::Anchor::Review.link(ui, 100, 110);
+                        },
+                    );
                     height = ui.min_rect().height();
                 },
             );
@@ -1808,7 +1822,7 @@ fn wrapped_markdown_shares_only_a_short_final_row_with_the_footer() {
             out.shapes
                 .iter()
                 .find_map(|s| match &s.shape {
-                    egui::Shape::Text(t) if t.galley.text().starts_with(prefix) => Some(t),
+                    egui::Shape::Text(t) if t.galley.text().contains(prefix) => Some(t),
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("missing {prefix}"))
@@ -1823,14 +1837,7 @@ fn wrapped_markdown_shares_only_a_short_final_row_with_the_footer() {
             .rect()
             .translate(body.pos.to_vec2());
         let lines = label("Lines 100–110").visual_bounding_rect();
-        if fits {
-            assert!(
-                last.right() < lines.left() && last.y_range().contains(lines.center().y),
-                "{last:?} {lines:?}"
-            );
-        } else {
-            assert!(lines.top() >= last.bottom(), "{last:?} {lines:?}");
-        }
+        assert!(lines.top() >= last.bottom(), "{last:?} {lines:?}");
     }
 }
 
@@ -1873,19 +1880,40 @@ fn hidden_timestamp_ignores_a_direct_tap() {
 }
 
 #[test]
-fn indented_markdown_leaves_space_for_inline_metadata() {
-    for source in ["> Short answer", "- First\n  - Short answer"] {
-        let ctx = egui::Context::default();
-        let md = crate::shell::markdown::Markdown::parse(source);
-        ctx.run_ui(egui::RawInput::default(), |ui| {
-            ui.set_width(400.);
-            let (_, tail) = md.show_answer(ui, None);
-            assert!(
-                tail.left() > ui.min_rect().left() && tail.left() < 250.,
-                "{source}: {tail:?}"
+fn linked_and_local_timestamps_use_the_same_ink() {
+    let ctx = egui::Context::default();
+    super::kit::install_fonts(&ctx);
+    let created = "2020-01-02T03:04:05Z".parse().unwrap();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        for url in ["https://github.com/o/r/pull/1#discussion_r42", ""] {
+            if url.is_empty() {
+                super::context::widgets::style(ui);
+            }
+            timestamp(
+                ui,
+                &crate::shell::ReviewTime {
+                    created,
+                    url: url.into(),
+                },
             );
-            assert!(tail.bottom() >= ui.min_rect().bottom() - 0.5);
+        }
+    });
+    out.textures_delta.clear();
+    let colors: Vec<_> = out
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text().ends_with("Jan 2, 2020") => Some(
+                t.galley
+                    .job
+                    .sections
+                    .iter()
+                    .map(|s| s.format.color)
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
         })
-        .drop_without_applying_deltas();
-    }
+        .collect();
+    assert_eq!(colors.len(), 2);
+    assert_eq!(colors[0], colors[1]);
 }
