@@ -1018,6 +1018,67 @@ fn destructure(nav: Nav) -> u8 {
     }
 
     #[test]
+    fn self_field_navigation_uses_the_impl_owner_across_files() {
+        let temp = TempDir::new("refs-self-field");
+        temp.write(
+            "src/lib.rs",
+            "mod commands;\nstruct View { nav_line_pulse: bool }\nstruct ReviewApp { nav_line_pulse: bool }\n",
+        );
+        let path = "src/commands.rs";
+        temp.write(
+            path,
+            r"impl crate::ReviewApp {
+    fn jump(&mut self) {
+        self.nav_line_pulse = true;
+    }
+    fn active(&self) -> bool { self.nav_line_pulse }
+}
+impl crate::View {
+    fn active(&self) -> bool { self.nav_line_pulse }
+}
+",
+        );
+        let index = index_repo(&temp);
+        let name = "nav_line_pulse";
+        let column = 13;
+        let jump = index.resolve_at_byte(name, path, 3, column).unwrap();
+        assert!(jump.unique);
+        assert_eq!(
+            (jump.best.path.as_str(), jump.best.start_line),
+            ("src/lib.rs", 3)
+        );
+        assert!(index.offers_references(name, path, Some(3), Some(column), NameRole::Field));
+        assert_eq!(
+            accesses(index.references_at(name, path, Some(3), Some(column), NameRole::Field)),
+            [ReferenceAccess::Write, ReferenceAccess::Read]
+        );
+    }
+
+    #[test]
+    fn self_field_navigation_preserves_same_named_method_calls() {
+        let temp = TempDir::new("refs-self-method");
+        let path = "src/lib.rs";
+        temp.write(
+            path,
+            r"struct Other { active: bool }
+struct View<T> { active: T }
+impl<T> View<T> {
+    fn active(&self) -> &T { &self.active }
+    fn check(&self) { self.active(); }
+}
+",
+        );
+        let index = index_repo(&temp);
+        for (line, target) in [(4, 2), (5, 4)] {
+            let text = index.line_text(path, line).unwrap();
+            let column = u32::try_from(text.rfind("active").unwrap()).unwrap();
+            let jump = index.resolve_at_byte("active", path, line, column).unwrap();
+            assert!(jump.unique);
+            assert_eq!(jump.best.start_line, target);
+        }
+    }
+
+    #[test]
     fn two_fields_do_not_share_an_unresolved_use() {
         let temp = TempDir::new("refs-two-fields");
         fs::write(
