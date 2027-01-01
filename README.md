@@ -6,6 +6,8 @@
 
 Makes code review so enjoyable, you'll beg for more.
 
+See the [proposed glossary](GLOSSARY.md) for shared terms used in issues and code reviews.
+
 ## Features
 
 - **Secure by default.** You shouldn’t have to trust a project to review it. Opening a fresh clone in Reviewable won’t run its code on your machine.

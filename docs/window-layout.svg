@@ -1,0 +1,133 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="1120" height="600" viewBox="0 0 1120 600" role="img" aria-labelledby="title desc">
+  <title id="title">Reviewable window with a split diff and both tools open</title>
+  <desc id="desc">The navigation sidebar lists commits and changed files. The document area contains tabs, a toolbar and Before and After diff panes. The tool dock contains Inspection above AI, with the Inspect and AI buttons on the far right tool rail.</desc>
+  <style>
+    text { font-family: "DejaVu Sans", sans-serif; font-size: 17px; fill: #263649 }
+    .region { font-size: 21px; font-weight: bold; text-anchor: middle }
+    .strong { font-weight: bold }
+    .blue { fill: #2157ab }
+    .teal { fill: #006b61 }
+    .purple { fill: #6941a5 }
+    .sub { font-size: 15px; fill: #506178 }
+    .code { font-family: "DejaVu Sans Mono", monospace; font-size: 16px }
+    .icon { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round }
+    .handle { stroke: #8192a9; stroke-width: 4; stroke-linecap: round }
+  </style>
+  <rect width="1120" height="600" rx="18" fill="#f3f6fa"/>
+  <!-- Region brackets share their boundaries with the window below. -->
+  <g class="region">
+    <text class="region teal" x="149" y="47">Navigation sidebar</text>
+    <text class="region blue" x="517" y="47">Document area</text>
+    <text class="region purple" x="928" y="47">Tool dock</text>
+  </g>
+  <g fill="none" stroke-width="3">
+    <path stroke="#128479" d="M34 78v-7q0-5 5-5h219q5 0 5 5v7"/>
+    <path stroke="#3874cf" d="M274 78v-7q0-5 5-5h476q5 0 5 5v7"/>
+    <path stroke="#8659c4" d="M771 78v-7q0-5 5-5h305q5 0 5 5v7"/>
+  </g>
+  <rect x="32" y="99" width="1056" height="415" rx="12" fill="#dfe6ef"/>
+  <rect x="32" y="93" width="1056" height="415" rx="12" fill="white"/>
+  <!-- Navigation sidebar -->
+  <path fill="#f0faf7" d="M44 93H269V508H44q-12 0-12-12V105q0-12 12-12"/>
+  <g class="icon" stroke="#006b61">
+    <circle cx="59" cy="125" r="4"/><circle cx="74" cy="112" r="4"/>
+    <path d="M59 121v-12m0 12q15 0 15-5"/>
+  </g>
+  <text x="88" y="124" class="strong teal">Git</text>
+  <text x="52" y="171" class="strong">Commits</text>
+  <path d="M64 202v76" stroke="#62a79f" stroke-width="3"/>
+  <g fill="white" stroke="#128479" stroke-width="3">
+    <circle cx="64" cy="202" r="6"/><circle cx="64" cy="240" r="6"/><circle cx="64" cy="278" r="6"/>
+  </g>
+  <text x="86" y="208">Update limit</text>
+  <text x="86" y="246">Add retry logic</text>
+  <text x="86" y="284">Set defaults</text>
+  <path d="M32 310H269" stroke="#b3cec9"/>
+  <path class="handle" d="M133 310h34"/>
+  <text x="52" y="348" class="strong">Changed files</text>
+  <rect x="44" y="363" width="211" height="37" rx="7" fill="#ceeee6"/>
+  <g class="icon" stroke="#397e76">
+    <path id="file" d="M56 372h10l6 6v13H56z M66 372v6h6"/>
+    <use xlink:href="#file" y="41"/><use xlink:href="#file" y="82"/>
+  </g>
+  <text x="86" y="388" class="teal strong">client.rs</text>
+  <text x="86" y="429">config.rs</text>
+  <text x="86" y="470">tests.rs</text>
+  <!-- Document tabs, toolbar and source panes -->
+  <rect x="269" y="93" width="496" height="45" fill="#e5efff"/>
+  <path d="M289 109h20v16h-20zm7 0v16" class="icon" stroke="#2157ab"/>
+  <text x="322" y="123" class="blue strong">Document tabs</text>
+  <path d="M506 138v-27q0-8 8-8h109q8 0 8 8v27" fill="white"/>
+  <text x="521" y="127">client.rs</text>
+  <text x="650" y="127" class="sub">tests.rs</text>
+  <path class="icon" stroke="#2157ab" d="M290 162h17m-10-7-7 7 7 7m22-7h17m-7-7 7 7-7 7"/>
+  <text x="353" y="168" class="blue">Document toolbar</text>
+  <rect x="647" y="147" width="100" height="30" rx="6" fill="#e5efff"/>
+  <path class="icon" stroke="#2157ab" d="M659 155h18v14h-18zm9 0v14"/>
+  <text x="688" y="168" class="blue">Split</text>
+  <path d="M269 186h496" stroke="#c1cfe1"/>
+  <g text-anchor="middle">
+    <text class="strong" x="393" y="225">Before diff pane</text>
+    <text class="strong" x="641" y="225">After diff pane</text>
+  </g>
+  <g id="source">
+    <text class="code" x="288" y="275">fn retry() {</text>
+    <text class="code" x="308" y="351">run(limit)</text>
+    <text class="code" x="288" y="389">}</text>
+    <path stroke="#d8e2ef" stroke-width="8" stroke-linecap="round" d="M293 429h139m-119 31h84"/>
+  </g>
+  <use xlink:href="#source" x="248"/>
+  <rect x="270" y="288" width="246" height="38" fill="#ffe4e1"/>
+  <rect x="518" y="288" width="246" height="38" fill="#d8f6e4"/>
+  <text class="code" x="284" y="313" style="fill:#9d302e">− let limit = 3;</text>
+  <text class="code" x="532" y="313" style="fill:#126438">+ let limit = 5;</text>
+  <path d="M517 186V508" stroke="#b6c7df" stroke-width="2"/>
+  <path class="handle" d="M517 341v35"/>
+  <!-- Tool panels and their shared rail -->
+  <g fill="#f2ebff">
+    <rect x="765" y="93" width="261" height="45"/>
+    <rect x="765" y="310" width="261" height="44"/>
+    <path d="M1026 93h50q12 0 12 12v391q0 12-12 12h-50z"/>
+  </g>
+  <text x="784" y="122" class="purple strong">Inspection</text>
+  <text x="784" y="168" class="strong">Call paths</text>
+  <path d="M784 180h99" stroke="#8659c4" stroke-width="3"/>
+  <g class="icon" stroke="#8664ba">
+    <path d="M894 215h16q7 0 7 7v13q0 7 8 7h10M894 269h16q7 0 7-7v-13q0-7 8-7m4-6 6 6-6 6"/>
+  </g>
+  <g fill="#f6f3fc" stroke="#c2adde">
+    <rect x="784" y="198" width="110" height="34" rx="7"/>
+    <rect x="784" y="252" width="110" height="34" rx="7"/>
+    <rect x="940" y="225" width="73" height="34" rx="7" fill="#eadeff"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="839" y="221">fetch</text><text x="839" y="275">sync</text><text x="976" y="248" class="purple strong">retry</text>
+  </g>
+  <path stroke="#b6a5d1" d="M765 310h261"/>
+  <path class="handle" d="M878 310h35"/>
+  <text x="784" y="340" class="purple strong">AI</text>
+  <text x="784" y="384" class="strong">Active chat</text>
+  <rect x="803" y="399" width="205" height="39" rx="12" fill="#f2ebff"/>
+  <text x="817" y="424">Why five retries?</text>
+  <path stroke="#dcd5ed" stroke-width="8" stroke-linecap="round" d="M788 459h183m-183 20h128"/>
+  <path d="M1026 93v415" stroke="#d4c6e6"/>
+  <g class="icon" stroke="#6941a5" stroke-width="2.5">
+    <circle cx="1054" cy="125" r="10"/><path d="M1061 132l9 9"/>
+    <path d="M1057 167q2 13 14 15-12 2-14 15-2-13-14-15 12-2 14-15z"/>
+  </g>
+  <path d="M269 93v415m496-415v415" stroke="#abbcd0" stroke-width="2"/>
+  <rect x="32" y="93" width="1056" height="415" rx="12" fill="none" stroke="#afbed1" stroke-width="1.5"/>
+  <!-- Labels point to the particular boundaries they describe. -->
+  <g fill="none" stroke-width="2">
+    <path d="M517 503v38" stroke="#2157ab"/>
+    <path d="M765 503v38M1057 494v32q0 8-8 8h-41v7" stroke="#6941a5"/>
+  </g>
+  <circle cx="517" cy="503" r="5" fill="#2157ab"/>
+  <circle cx="765" cy="503" r="5" fill="#6941a5"/>
+  <circle cx="1057" cy="494" r="5" fill="#6941a5"/>
+  <g text-anchor="middle">
+    <text x="517" y="568" class="blue strong">Diff divider</text>
+    <text x="765" y="568" class="purple strong">Dock boundary</text>
+    <text x="1008" y="568" class="purple strong">Tool rail</text>
+  </g>
+</svg>
