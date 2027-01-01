@@ -17,11 +17,11 @@ use std::sync::{
 };
 
 #[derive(Default)]
-pub(super) struct Reviewed {
-    pub(super) current: Arc<SymbolIndex>,
+pub(super) struct ComparisonIndexes {
+    pub(super) after: Arc<SymbolIndex>,
     pub(super) scopes: crate::scope_headers::SideScopes,
     pub(super) before: SymbolIndex,
-    pub(super) old_path: String,
+    pub(super) before_path: String,
 }
 
 #[derive(Clone, Copy)]
@@ -70,7 +70,7 @@ struct CachedReview {
     pull: u64,
     id: u64,
     colors: FileHighlights,
-    reviewed: Reviewed,
+    indexes: ComparisonIndexes,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -112,11 +112,11 @@ pub(in crate::ui) struct PatchState {
     first_color: Option<std::time::Instant>,
     complete: Option<std::time::Instant>,
     recent: std::collections::VecDeque<CachedReview>,
-    job: Option<Worker<Reviewed>>,
+    job: Option<Worker<ComparisonIndexes>>,
     viewports: [Option<crate::highlight::Viewport>; 2],
     paint_jobs: [Option<Worker<Option<Arc<crate::highlight::Highlighted>>>>; 2],
     scope_job: Option<Worker<crate::scope_headers::SideScopes>>,
-    reviewed: Reviewed,
+    indexes: ComparisonIndexes,
     panes: panel::ContextPanes,
     interactions: inspection::Interactions,
     // Paint consumes the scroll independently of the shell consuming the visit.
@@ -151,7 +151,7 @@ impl PatchState {
         self.code.type_hover = None;
         self.project = None;
         if let Some(file) = &self.file_index {
-            self.reviewed.current = Arc::clone(file);
+            self.indexes.after = Arc::clone(file);
         }
     }
 
@@ -241,7 +241,7 @@ impl PatchState {
     fn park_review(&mut self) {
         // The document cache outlives a PR visit and its analysis permissions.
         if let Some(file) = self.file_index.take() {
-            self.reviewed.current = file;
+            self.indexes.after = file;
         }
         if self.job.is_some()
             || self.scope_job.is_some()
@@ -260,7 +260,7 @@ impl PatchState {
                 pull: self.pull,
                 id,
                 colors,
-                reviewed: std::mem::take(&mut self.reviewed),
+                indexes: std::mem::take(&mut self.indexes),
             });
             self.recent.truncate(3);
         }
@@ -288,17 +288,17 @@ impl PatchState {
         &self,
         path: &'a str,
         change: Option<&'a crate::git::ChangedFile>,
-        base: &'a str,
-        head: &'a str,
-    ) -> composer::Source<'a> {
-        composer::Source {
+        before_oid: &'a str,
+        after_oid: &'a str,
+    ) -> composer::AnnotationSource<'a> {
+        composer::AnnotationSource {
             path,
-            before: change
+            before_path: change
                 .filter(|_| self.chrome != CenterChrome::ReviewFile)
                 .and_then(|file| file.old_path.as_deref())
                 .unwrap_or(path),
-            base,
-            head,
+            before_oid,
+            after_oid,
         }
     }
 
@@ -309,7 +309,7 @@ impl PatchState {
         center: &Center,
         index: Option<usize>,
         change: Option<&crate::git::ChangedFile>,
-        (base, head): (&str, &str),
+        (before_oid, after_oid): (&str, &str),
         avatar: &dyn Fn(&str) -> Option<egui::TextureId>,
     ) -> Option<usize> {
         self.show_with_history(
@@ -317,7 +317,7 @@ impl PatchState {
             &mut crate::ui::tab_bar::HistoryControls::default(),
             (center, change),
             index,
-            (base, head),
+            (before_oid, after_oid),
             avatar,
         )
     }
@@ -328,7 +328,7 @@ impl PatchState {
         history: &mut crate::ui::tab_bar::HistoryControls<'_>,
         (center, change): (&Center, Option<&crate::git::ChangedFile>),
         index: Option<usize>,
-        (base, head): (&str, &str),
+        (before_oid, after_oid): (&str, &str),
         avatar: &dyn Fn(&str) -> Option<egui::TextureId>,
     ) -> Option<usize> {
         let Center::Diff {
@@ -344,7 +344,7 @@ impl PatchState {
         if !self.has_rows(ui, history, parsed, path, change) {
             return None;
         }
-        let source = self.annotation_source(path, change, base, head);
+        let source = self.annotation_source(path, change, before_oid, after_oid);
         let layout = self.complete.map(|_| std::time::Instant::now());
         let jump = self.prepare_document(ui, center, &source);
         let target = self.mode();
@@ -357,7 +357,7 @@ impl PatchState {
         let drag = self
             .pointer(ui)
             .map(|drag| (drag, crate::ui::review::initial_mode(ui.ctx())));
-        let key = (self.pull, base.to_owned(), head.to_owned());
+        let key = (self.pull, before_oid.to_owned(), after_oid.to_owned());
         self.active_book = Some(key.clone());
         let book = self.books.entry(key).or_default();
         book.reveal_comment(path, self.initial_comment.take().as_deref());
@@ -370,17 +370,17 @@ impl PatchState {
             self.zen,
         );
         book.set_delivery(self.access);
-        let marks = self.interactions.marks(&self.reviewed);
+        let marks = self.interactions.marks(&self.indexes);
         let hover = self.interactions.hover.as_ref();
         let washes = crate::ui::app::pin_washes(&self.interactions.pins, path, |pane| {
-            Some(self.reviewed.source(pane, path))
+            Some(self.indexes.source(pane, path))
         });
         let hit = paint_document(
             ui,
             history,
             center,
             self.colors.as_ref(),
-            Some(&self.reviewed),
+            Some(&self.indexes),
             change,
             CenterPaint {
                 session: None,
@@ -403,7 +403,7 @@ impl PatchState {
                 pin_washes: &washes,
                 pins: &self.interactions.pins,
                 gutter_span: visual.or_else(|| book.span(path, self.gutter.as_ref(), mode)),
-                hunk_at: mark.map_or(0, |m| m.line),
+                hunk_at: mark.map_or(0, |m| m.anchor_line),
                 hunk_index: index,
                 search: &mut self.search,
                 find_active,
@@ -441,7 +441,7 @@ impl PatchState {
             let mut first = u32::MAX;
             let mut last = 0;
             for row in &self.code.geoms {
-                let old = mode == DiffMode::Split && row.side == 0;
+                let old = mode == DiffMode::Split && row.display_pane == crate::ui::CodePane::Left;
                 if usize::from(old) == i
                     && row.rect.is_positive()
                     && let Some(n) = row.line_no
@@ -516,7 +516,7 @@ impl PatchState {
         &mut self,
         ui: &egui::Ui,
         center: &Center,
-        source: &composer::Source<'_>,
+        source: &composer::AnnotationSource<'_>,
     ) -> Option<ScrollRequest> {
         let Center::Diff {
             id, parsed, cache, ..
@@ -550,7 +550,7 @@ impl PatchState {
         {
             self.code
                 .minimap
-                .start_minimap_hunk_flash(mark.line, ui.input(|i| i.time));
+                .start_minimap_hunk_flash(mark.anchor_line, ui.input(|i| i.time));
         }
         self.search.sync_view(Some(center), mode);
         self.search
@@ -657,10 +657,10 @@ impl PatchState {
     fn apply_context(&mut self) {
         if let Some(project) = &self.project {
             self.file_index
-                .get_or_insert_with(|| Arc::clone(&self.reviewed.current));
-            self.reviewed.current = Arc::clone(project);
+                .get_or_insert_with(|| Arc::clone(&self.indexes.after));
+            self.indexes.after = Arc::clone(project);
         } else if let Some(file) = self.file_index.take() {
-            self.reviewed.current = file;
+            self.indexes.after = file;
         }
         if let Some((line, span)) = self.initial_line.take()
             && line > 0
@@ -679,8 +679,8 @@ impl PatchState {
         {
             let pane = hit.context_pane.unwrap_or(ContextPane::Current);
             let (symbols, file) = match pane {
-                ContextPane::Current => (self.reviewed.current.as_ref(), path),
-                ContextPane::Before => (&self.reviewed.before, self.reviewed.old_path.as_str()),
+                ContextPane::Current => (self.indexes.after.as_ref(), path),
+                ContextPane::Before => (&self.indexes.before, self.indexes.before_path.as_str()),
             };
             let info =
                 CursorInfo::resolve(symbols, &hit.name, file, hit.line, hit.column, hit.role);
@@ -918,9 +918,9 @@ impl PatchState {
         let props = panel::ContextProps {
             repo: Some(panel::ContextRepo {
                 panes: &self.panes,
-                index: &self.reviewed.current,
+                index: &self.indexes.after,
                 index_ready: self.job.is_none(),
-                before_index: Some(&self.reviewed.before),
+                before_index: Some(&self.indexes.before),
                 indexing: self.job.is_some(),
                 processing_paths: processing_paths.is_on(),
                 diff,
@@ -951,8 +951,8 @@ impl PatchState {
                 } = event
             {
                 let index = match pane {
-                    ContextPane::Before => &self.reviewed.before,
-                    ContextPane::Current => &self.reviewed.current,
+                    ContextPane::Before => &self.indexes.before,
+                    ContextPane::Current => &self.indexes.after,
                 };
                 if let Some(symbol) = index.symbol_by_address(&address) {
                     panel::activate_context_link(
@@ -980,7 +980,7 @@ impl PatchState {
         &mut self,
         ctx: &egui::Context,
         id: u64,
-        source: &composer::Source<'_>,
+        source: &composer::AnnotationSource<'_>,
         parsed: &Arc<crate::diff::ParsedDiff>,
     ) {
         if self.document != Some(id) {
@@ -995,12 +995,12 @@ impl PatchState {
             self.code.deletion_marks.clear();
             self.document = Some(id);
             self.colors = None;
-            self.reviewed = Reviewed::default();
+            self.indexes = ComparisonIndexes::default();
             self.code.type_hover = None;
             self.jump = None;
             self.pulse = None;
             self.job = None;
-            let (path, old_path) = (source.path, source.before);
+            let (path, before_path) = (source.path, source.before_path);
             if let Some(i) = self
                 .recent
                 .iter()
@@ -1010,14 +1010,14 @@ impl PatchState {
                 if let Some(start) = self.complete {
                     crate::timing::record("viewer-hit", start);
                 }
-                self.reviewed = entry.reviewed;
+                self.indexes = entry.indexes;
                 self.colors = Some(entry.colors);
             } else {
                 let input = Input {
                     path: path.into(),
-                    old_path: old_path.into(),
-                    base: source.base.into(),
-                    head: source.head.into(),
+                    before_path: before_path.into(),
+                    before_oid: source.before_oid.into(),
+                    after_oid: source.after_oid.into(),
                     parsed: Arc::clone(parsed),
                 };
                 self.start_colors(ctx, &input);
@@ -1116,12 +1116,12 @@ impl PatchState {
             }
         }
         if let Some(Ok(scopes)) = Worker::poll(&mut self.scope_job) {
-            self.reviewed.scopes = scopes;
+            self.indexes.scopes = scopes;
         }
-        if let Some(Ok(mut reviewed)) = Worker::poll(&mut self.job) {
+        if let Some(Ok(mut indexes)) = Worker::poll(&mut self.job) {
             self.file_index = None;
-            reviewed.scopes = std::mem::take(&mut self.reviewed.scopes);
-            self.reviewed = reviewed;
+            indexes.scopes = std::mem::take(&mut self.indexes.scopes);
+            self.indexes = indexes;
         }
     }
 
@@ -1132,7 +1132,7 @@ impl PatchState {
                 && ui.input(|i| i.events.contains(&egui::Event::Copy)))
             && let Some(sel) = self.code.selection
         {
-            let lines = super::selection::center_lines(center, mode, sel.side);
+            let lines = super::selection::center_lines(center, mode, sel.display_pane.index());
             let refs = lines.iter().map(String::as_str).collect::<Vec<_>>();
             ui.ctx()
                 .copy_text(super::selection::range_text(&refs, sel.anchor, sel.head));
@@ -1143,9 +1143,9 @@ impl PatchState {
 #[derive(Clone)]
 struct Input {
     path: String,
-    old_path: String,
-    head: String,
-    base: String,
+    before_path: String,
+    after_oid: String,
+    before_oid: String,
     parsed: Arc<crate::diff::ParsedDiff>,
 }
 
@@ -1160,7 +1160,7 @@ impl Input {
     }
     fn path(&self, old: ContextPane) -> &str {
         if old == ContextPane::Before {
-            &self.old_path
+            &self.before_path
         } else {
             &self.path
         }
@@ -1258,31 +1258,31 @@ impl Input {
         }
     }
 
-    fn index(&self, cancel: &AtomicBool) -> Reviewed {
+    fn index(&self, cancel: &AtomicBool) -> ComparisonIndexes {
         let _timer = crate::timing::Stage::worker("file-index");
         let side = |old| {
             let path = self.path(old);
             let oid = if old == ContextPane::Before {
-                &self.base
+                &self.before_oid
             } else {
-                &self.head
+                &self.after_oid
             };
             if !cancel.load(Ordering::Relaxed) {
                 if let Some(blob) = self.blob(old) {
-                    return SymbolIndex::reviewed_file(path, blob, oid, cancel);
+                    return SymbolIndex::from_source_file(path, blob, oid, cancel);
                 }
                 if self.parsed.sources.is_none()
                     && let [(1, blob)] = self.fragments(old, cancel).as_slice()
                 {
-                    return SymbolIndex::reviewed_file(path, blob, oid, cancel);
+                    return SymbolIndex::from_source_file(path, blob, oid, cancel);
                 }
             }
             SymbolIndex::default()
         };
-        Reviewed {
-            current: Arc::new(side(ContextPane::Current)),
+        ComparisonIndexes {
+            after: Arc::new(side(ContextPane::Current)),
             before: side(ContextPane::Before),
-            old_path: self.old_path.clone(),
+            before_path: self.before_path.clone(),
             ..Default::default()
         }
     }
@@ -1291,28 +1291,28 @@ impl Input {
 #[cfg(test)]
 fn review_document(
     path: String,
-    old_path: String,
-    base: &str,
-    head: &str,
+    before_path: String,
+    before_oid: &str,
+    after_oid: &str,
     parsed: &crate::diff::ParsedDiff,
     cancel: &AtomicBool,
-) -> (FileHighlights, Reviewed) {
+) -> (FileHighlights, ComparisonIndexes) {
     let input = Input {
         path: path.clone(),
-        old_path,
-        base: base.into(),
-        head: head.into(),
+        before_path,
+        before_oid: before_oid.into(),
+        after_oid: after_oid.into(),
         parsed: Arc::new(parsed.clone()),
     };
-    let mut reviewed = input.index(cancel);
-    reviewed.scopes = input.scopes(cancel);
+    let mut indexes = input.index(cancel);
+    indexes.scopes = input.scopes(cancel);
     (
         FileHighlights {
             path,
             new_side: input.paint(ContextPane::Current, cancel),
             old_side: input.paint(ContextPane::Before, cancel),
         },
-        reviewed,
+        indexes,
     )
 }
 
@@ -1326,7 +1326,13 @@ fn patch_find_and_project_search_read_the_still_visible_split_pane() {
     let mut patch = PatchState::default();
     patch.code.split_reveal.advance(0.0, 1.0);
     patch.code.split_reveal.advance(0.1, 0.0);
-    patch.code.selection = Some(super::span_selection("λ東é!", 1, 3, 0, 0));
+    patch.code.selection = Some(super::span_selection(
+        "λ東é!",
+        1,
+        3,
+        0,
+        crate::ui::CodePane::Single,
+    ));
     patch.open_find(&center);
     let find = &patch.search.find;
     assert_eq!(find.query_on(find.bar_place()), "東é");
@@ -1396,7 +1402,7 @@ impl PatchState {
         let Center::Diff { path, parsed, .. } = center else {
             panic!("expected diff")
         };
-        let (colors, reviewed) = review_document(
+        let (colors, indexes) = review_document(
             path.clone(),
             path.clone(),
             "abc",
@@ -1405,7 +1411,7 @@ impl PatchState {
             &AtomicBool::new(false),
         );
         self.document = Some(center.id());
-        self.reviewed = reviewed;
+        self.indexes = indexes;
         self.colors = Some(colors);
         let ctx = egui::Context::default();
         hover_frame(&ctx, center, self, vec![]);
@@ -1413,7 +1419,7 @@ impl PatchState {
             .code
             .geoms
             .iter()
-            .find(|g| g.side == side && g.line_no == Some(line))
+            .find(|g| g.display_pane.index() == side && g.line_no == Some(line))
             .unwrap();
         let pos = row.origin
             + row
@@ -1449,7 +1455,7 @@ impl PatchState {
 fn pr_context_inspects_both_sides_of_a_renamed_file() {
     let ctx = egui::Context::default();
     let parsed = crate::diff::parse_unified("@@ -1 +1 @@\n-fn earlier() {}\n+fn later() {}");
-    let (colors, reviewed) = review_document(
+    let (colors, indexes) = review_document(
         "current.rs".into(),
         "original.rs".into(),
         "abc",
@@ -1461,7 +1467,7 @@ fn pr_context_inspects_both_sides_of_a_renamed_file() {
     let mut viewer = PatchState {
         split: true,
         document: Some(center.id()),
-        reviewed,
+        indexes,
         colors: Some(colors),
         ..Default::default()
     };
@@ -1495,7 +1501,7 @@ fn pr_context_inspects_both_sides_of_a_renamed_file() {
             .code
             .geoms
             .iter()
-            .find(|g| g.side == side && g.line_no == Some(1))
+            .find(|g| g.display_pane.index() == side && g.line_no == Some(1))
             .unwrap();
         let pos = row.origin + egui::vec2(36., 6.);
         frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
@@ -1676,7 +1682,7 @@ fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
             .code
             .geoms
             .iter()
-            .find(|g| g.side == expected_side && g.line_no == Some(expected_line))
+            .find(|g| g.display_pane.index() == expected_side && g.line_no == Some(expected_line))
             .unwrap();
         let border = egui::Color32::from_rgba_unmultiplied(72, 148, 232, 176);
         let hunk_visible = output.shapes.iter().any(|shape| {
@@ -1719,7 +1725,7 @@ fn pr_rust_self_hover_requests_the_receiver_type() {
     let parsed = crate::diff::parse_unified(
         "@@ -0,0 +1,6 @@\n+impl ViewSnapshot {\n+    fn same_place(&self) {\n+        self.pull_span();\n+        // self.pull_span();\n+    }\n+}",
     );
-    let (colors, mut reviewed) = review_document(
+    let (colors, mut indexes) = review_document(
         path.into(),
         path.into(),
         "abc",
@@ -1728,11 +1734,11 @@ fn pr_rust_self_hover_requests_the_receiver_type() {
         &AtomicBool::new(false),
     );
     let (client, reply) = crate::analysis::hover::fixture();
-    Arc::make_mut(&mut reviewed.current).rust_hover = Some(client);
+    Arc::make_mut(&mut indexes.after).rust_hover = Some(client);
     let center = Center::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
     let mut viewer = PatchState {
         document: Some(center.id()),
-        reviewed,
+        indexes,
         colors: Some(colors),
         ..Default::default()
     };
@@ -1792,7 +1798,7 @@ fn pr_file_binding_keeps_the_type_row_after_a_reply() {
         let parsed = crate::diff::parse_unified(
             "@@ -0,0 +1,3 @@\n+fn open_documents(files: &[(String, String)]) {\n+    for (file, text) in files { drop(file); }\n+}",
         );
-        let (colors, mut reviewed) = review_document(
+        let (colors, mut indexes) = review_document(
             path.into(),
             path.into(),
             "abc",
@@ -1801,11 +1807,11 @@ fn pr_file_binding_keeps_the_type_row_after_a_reply() {
             &AtomicBool::new(false),
         );
         let (client, reply) = crate::analysis::hover::fixture();
-        Arc::make_mut(&mut reviewed.current).rust_hover = Some(client);
+        Arc::make_mut(&mut indexes.after).rust_hover = Some(client);
         let center = Center::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
         let mut viewer = PatchState {
             document: Some(center.id()),
-            reviewed,
+            indexes,
             colors: Some(colors),
             ..Default::default()
         };
@@ -1919,7 +1925,7 @@ fn pr_hover_offers_call_paths_references_and_definition() {
     let parsed = crate::diff::parse_unified(
         "@@ -0,0 +1,2 @@\n+fn helper(value: i32) -> i32 { value }\n+fn caller() { helper(1); missing(); }",
     );
-    let (colors, reviewed) = review_document(
+    let (colors, indexes) = review_document(
         "lib.rs".into(),
         "lib.rs".into(),
         "abc",
@@ -1930,7 +1936,7 @@ fn pr_hover_offers_call_paths_references_and_definition() {
     let center = Center::diff("lib.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
     let mut viewer = PatchState {
         document: Some(center.id()),
-        reviewed,
+        indexes,
         colors: Some(colors),
         ..Default::default()
     };
@@ -1960,7 +1966,7 @@ fn pr_hover_offers_call_paths_references_and_definition() {
     assert!(variable.contains_key("References"));
     assert!(variable.contains_key("Definition"));
     assert!(!variable.contains_key("Call path to here"));
-    assert_eq!(viewer.interactions.marks(&viewer.reviewed).len(), 2);
+    assert_eq!(viewer.interactions.marks(&viewer.indexes).len(), 2);
     frame(&mut viewer, away());
     frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
     let labels = frame(&mut viewer, vec![]);
@@ -2034,7 +2040,11 @@ fn pr_reference_selects_the_exact_occurrence_in_the_before_pane() {
     assert!(viewer.split);
     let selected = viewer.code.selection.unwrap();
     assert_eq!(
-        (selected.side, selected.anchor.col, selected.head.col),
+        (
+            selected.display_pane.index(),
+            selected.anchor.col,
+            selected.head.col
+        ),
         (0, 15, 17)
     );
 }
@@ -2114,7 +2124,7 @@ fn check_pr_gutter(
             .code
             .geoms
             .iter()
-            .find(|g| g.side == side && g.line_no == Some(line))
+            .find(|g| g.display_pane.index() == side && g.line_no == Some(line))
             .unwrap();
         egui::pos2(g.rect.left() + 12., g.rect.center().y)
     };
@@ -2440,7 +2450,7 @@ fn github_sticky_scopes_use_contiguous_source_on_each_side() {
     let parsed = crate::diff::parse_unified(
         "@@ -1,3 +1,3 @@\n-void old_name() {\n+void new_name() {\n     work();\n }",
     );
-    let (_, reviewed) = review_document(
+    let (_, indexes) = review_document(
         "new.cpp".into(),
         "old.cpp".into(),
         "a",
@@ -2449,14 +2459,14 @@ fn github_sticky_scopes_use_contiguous_source_on_each_side() {
         &AtomicBool::new(false),
     );
     assert!(
-        reviewed
+        indexes
             .scopes
             .new
             .iter()
             .any(|s| s.label.contains("new_name"))
     );
     assert!(
-        reviewed
+        indexes
             .scopes
             .old
             .iter()
@@ -2470,12 +2480,12 @@ mod transitions;
 #[test]
 fn a_cached_document_does_not_keep_the_previous_project_index() {
     let mut patch = PatchState::default();
-    let file = Arc::clone(&patch.reviewed.current);
+    let file = Arc::clone(&patch.indexes.after);
     patch.project = Some(Arc::new(SymbolIndex::default()));
     patch.apply_context();
-    assert!(!Arc::ptr_eq(&patch.reviewed.current, &file));
+    assert!(!Arc::ptr_eq(&patch.indexes.after, &file));
     patch.park_review();
-    assert!(Arc::ptr_eq(&patch.reviewed.current, &file));
+    assert!(Arc::ptr_eq(&patch.indexes.after, &file));
 }
 
 #[test]
@@ -2494,7 +2504,7 @@ fn pr_pins_offscreen_functions_in_unified_and_split_views() {
     };
     for split in [false, true] {
         let ctx = egui::Context::default();
-        let (colors, reviewed) = review_document(
+        let (colors, indexes) = review_document(
             "code.rs".into(),
             "code.rs".into(),
             "abc",
@@ -2505,7 +2515,7 @@ fn pr_pins_offscreen_functions_in_unified_and_split_views() {
         let mut viewer = PatchState {
             document: Some(*id),
             colors: Some(colors),
-            reviewed,
+            indexes,
             split,
             initial_line: Some((45, None)),
             ..Default::default()
@@ -2575,7 +2585,7 @@ fn pr_scopes_follow_renames_and_stop_at_patch_gaps_without_highlighting() {
     let parsed = crate::diff::parse_unified(
         "@@ -20,2 +30,2 @@\n-def previous():\n-    work()\n+class First {\n+    work();\n@@ -200,0 +300,3 @@\n+class Second {\n+    work();\n+}",
     );
-    let (colors, reviewed) = review_document(
+    let (colors, indexes) = review_document(
         "new.unknown".into(),
         "old.py".into(),
         "abc",
@@ -2590,19 +2600,19 @@ fn pr_scopes_follow_renames_and_stop_at_patch_gaps_without_highlighting() {
             .map(|s| (s.start_line, s.end_line))
             .collect::<Vec<_>>()
     };
-    assert_eq!(ranges(&reviewed.scopes.old), [(20, 21)]);
-    assert_eq!(ranges(&reviewed.scopes.new), [(30, 31), (300, 302)]);
+    assert_eq!(ranges(&indexes.scopes.old), [(20, 21)]);
+    assert_eq!(ranges(&indexes.scopes.new), [(30, 31), (300, 302)]);
 }
 
 #[test]
 fn rust_colors_arrive_while_symbol_worker_is_blocked() {
     let mut viewer = PatchState::default();
     let ctx = egui::Context::default();
-    let source = composer::Source {
+    let source = composer::AnnotationSource {
         path: "lib.rs",
-        before: "lib.rs",
-        base: "abc",
-        head: "def",
+        before_path: "lib.rs",
+        before_oid: "abc",
+        after_oid: "def",
     };
     let parsed = Arc::new(crate::diff::parse_unified(
         "@@ -1 +1 @@\n-fn old() {}\n+fn new() {}",
@@ -2748,10 +2758,10 @@ fn rust_viewports_route_unified_and_split_source_lines() {
     let center = Center::diff("a.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
     hover_frame(&ctx, &center, &mut viewer, vec![]);
     let mut left = viewer.code.geoms.pop().unwrap();
-    left.side = 0;
+    left.display_pane = crate::ui::CodePane::Left;
     left.line_no = Some(120);
     let mut right = viewer.code.geoms.pop().unwrap();
-    right.side = 1;
+    right.display_pane = crate::ui::CodePane::Right;
     right.line_no = Some(260);
     viewer.code.geoms = vec![left, right];
     let (new, _new_publisher) = Viewport::pair(ctx.clone());
@@ -2793,8 +2803,8 @@ fn menu_select_all_tracks_the_zen_review_pane_without_a_pointer_click() {
         &center,
         &Event::Edit(Edit::SelectAll, None),
     );
-    let selection = viewer.code.selection.expect("selected the review side");
-    assert_eq!(selection.side, 1);
+    let selection = viewer.code.selection.expect("selected the After side");
+    assert_eq!(selection.display_pane.index(), 1);
     assert_eq!(selection.head.col, 5);
 }
 

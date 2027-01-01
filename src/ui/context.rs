@@ -40,7 +40,7 @@ struct Document {
     view: ViewSnapshot,
     blob: Option<String>,
     before_path: Option<String>,
-    original_oid: Option<String>,
+    before_oid: Option<String>,
 }
 impl Document {
     fn matches(&self, other: &Self) -> bool {
@@ -53,8 +53,8 @@ impl Document {
                 ViewKind::File => true,
                 ViewKind::Diff => a.endpoints == b.endpoints,
                 _ => {
-                    a.review == b.review
-                        && a.base == b.base
+                    a.requested_head == b.requested_head
+                        && a.requested_base == b.requested_base
                         && a.pull.as_ref().is_some_and(|p| p.file.is_some())
                             == b.pull.as_ref().is_some_and(|p| p.file.is_some())
                 }
@@ -64,7 +64,7 @@ impl Document {
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 struct Range {
-    base: bool,
+    source_side: Option<crate::diff::SourceSide>,
     start: u32,
     end: u32,
 }
@@ -73,12 +73,18 @@ struct Location {
     document: Document,
     lines: Option<Range>,
 }
+impl Range {
+    fn is_before(&self) -> bool {
+        self.source_side == Some(crate::diff::SourceSide::Before)
+    }
+}
+
 impl Location {
     fn source_label(&self, excerpt: Option<crate::shell::Excerpt>) -> String {
         let Some(lines) = &self.lines else {
             return format!("{} · Whole file", self.document.view.path);
         };
-        let path = if lines.base {
+        let path = if lines.is_before() {
             self.document
                 .before_path
                 .as_ref()
@@ -110,18 +116,18 @@ impl Location {
         v.hunk_index = None;
         v.hunk_at = 0;
         v.line = self.lines.as_ref().map_or(0, |r| r.start);
-        v.highlight_side = self.lines.as_ref().map(|r| u8::from(!r.base));
-        if v.highlight_side == Some(0) {
+        v.highlight_source = self.lines.as_ref().and_then(|r| r.source_side);
+        if v.highlight_source == Some(crate::diff::SourceSide::Before) {
             v.split = true;
         }
         let end = self.lines.as_ref().map_or(0, |r| r.end);
         if v.pull.is_none() {
-            let base = v.highlight_side == Some(0);
+            let base = v.highlight_source == Some(crate::diff::SourceSide::Before);
             let oid = v.endpoints.as_ref().map(|e| {
                 if base {
-                    e.before.as_str()
+                    e.before_oid.as_str()
                 } else {
-                    e.review.as_str()
+                    e.after_oid.as_str()
                 }
             });
             let path = if base {
@@ -180,6 +186,14 @@ enum Intent {
     Explain(HoverContext),
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum SourceScope {
+    QuestionOnly,
+    VisiblePatchOnly,
+    Side(crate::diff::SourceSide),
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 struct Message {
     // Preserve the exact prefix in memory without persisting extra source.
@@ -209,7 +223,8 @@ struct Message {
     id: u64,
     thread: Option<u64>,
     question: String,
-    label: String,
+    model_display_name: String,
+    source_scope: Option<SourceScope>,
     repo: Option<String>,
     error: String,
     #[serde(skip)]
@@ -341,7 +356,8 @@ impl Book {
             repo: None,
             error: String::new(),
             retry_notice: None,
-            label: self.models.label(model).to_owned(),
+            model_display_name: self.models.label(model).to_owned(),
+            source_scope: None,
             model,
             status: Status::Pending,
             thinking: String::new(),
@@ -386,7 +402,7 @@ pub(super) struct SourceFlash {
 impl SourceFlash {
     pub(super) fn start(&self, side: u8) -> Option<(u32, usize)> {
         let column = self.excerpt?.start;
-        (side == u8::from(!self.lines.base)).then_some((self.lines.start, column))
+        (side == u8::from(!self.lines.is_before())).then_some((self.lines.start, column))
     }
 
     pub(super) fn columns(
@@ -396,7 +412,7 @@ impl SourceFlash {
         len: usize,
     ) -> Option<std::ops::Range<usize>> {
         let r = &self.lines;
-        if side != u8::from(!r.base) || !(r.start..=r.end).contains(&line) {
+        if side != u8::from(!r.is_before()) || !(r.start..=r.end).contains(&line) {
             return None;
         }
         let mut cols = 0..len;
@@ -658,7 +674,7 @@ impl super::ReviewApp {
                     .unwrap_or_default(),
                 view,
                 blob: None,
-                original_oid: self.pulls.original_oid().map(str::to_owned),
+                before_oid: self.pulls.before_oid().map(str::to_owned),
                 before_path: self.pulls.original_path().map(str::to_owned),
             });
         let document = if self.internal_page().is_some() {
@@ -686,7 +702,7 @@ impl super::ReviewApp {
                     view: self.capture(),
                     // The editor normally supplies this while painting. Expanded
                     // Context hides that column but must keep the same citation scope.
-                    original_oid: None,
+                    before_oid: None,
                     before_path: if self.context_ui.expanded {
                         super::text_view::before_path(session).map(str::to_owned)
                     } else {
@@ -701,7 +717,7 @@ impl super::ReviewApp {
             // arrives. Only GitHub line links follow that change in presentation.
             if let Some((target, flash)) = &mut s.source_flash
                 && flash.github
-                && !flash.lines.base
+                && !flash.lines.is_before()
                 && let Some(pull) = target.view.pull.as_mut()
                 && pull.file.is_some()
                 && document
@@ -730,9 +746,9 @@ impl super::ReviewApp {
                 .as_ref()
                 .filter(|d| {
                     matches!(d.view.kind, ViewKind::PullDiff(_))
-                        && self.pulls.reviewed_oid() == Some(d.view.review.as_str())
+                        && self.pulls.snapshot_oid() == Some(d.view.requested_head.as_str())
                 })
-                .and_then(|_| self.pulls.reviewed_tree().cloned());
+                .and_then(|_| self.pulls.snapshot_tree().cloned());
             s.page = page.filter(|p| !matches!(p.view.kind, ViewKind::PullDiff(_)));
             s.preview_y = None;
             s.document = document;
@@ -751,10 +767,10 @@ impl super::ReviewApp {
                             view: view.clone(),
                             blob: None,
                             before_path: None,
-                            original_oid: None,
+                            before_oid: None,
                         };
                         let lines = Range {
-                            base: view.highlight_side == Some(0),
+                            source_side: view.highlight_source,
                             start: view.line,
                             end,
                         };
@@ -797,13 +813,14 @@ impl super::ReviewApp {
                     .filter(|doc| doc.matches(&location.document))
                     .map(|doc| doc.view.clone())
             }) {
-                dest.split = dest.highlight_side == Some(0) || view.split;
+                dest.split =
+                    dest.highlight_source == Some(crate::diff::SourceSide::Before) || view.split;
                 dest.split_ratio = view.split_ratio;
             } else if let Some(endpoints) = &dest.endpoints {
                 // A saved branch may now point elsewhere. Restore the immutable comparison.
                 dest.compare = crate::git::CompareKind::Commits;
-                dest.base.clone_from(&endpoints.before);
-                dest.review.clone_from(&endpoints.review);
+                dest.requested_base.clone_from(&endpoints.before_oid);
+                dest.requested_head.clone_from(&endpoints.after_oid);
             }
             let same_repo = if let Some(pull) = &dest.pull {
                 pull.repository == self.pulls.repository()
@@ -856,7 +873,13 @@ pub(super) fn explain(
             return;
         };
         let lines = Some(Range {
-            base: hover.context_pane == Some(panel::ContextPane::Before),
+            source_side: document.view.comparison_side(
+                if hover.context_pane == Some(panel::ContextPane::Before) {
+                    crate::diff::SourceSide::Before
+                } else {
+                    crate::diff::SourceSide::After
+                },
+            ),
             start: line,
             end: line,
         });
@@ -889,7 +912,7 @@ pub(super) fn explain(
 pub(super) fn deleted(ctx: &Context, start: u32, end: u32) {
     with(ctx, |s| {
         s.compose(Some(Range {
-            base: true,
+            source_side: Some(crate::diff::SourceSide::Before),
             start,
             end,
         }));

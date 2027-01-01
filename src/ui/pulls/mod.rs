@@ -1,6 +1,5 @@
 //! Pull request workspace. Its remote patches never replace the local Git session.
 mod analysis;
-mod context;
 mod diff_nav;
 mod document;
 mod file_comment;
@@ -16,6 +15,7 @@ mod ranges;
 mod refresh;
 mod reviews;
 mod snapshot;
+mod source_index;
 pub(super) mod tree;
 mod view;
 mod visit;
@@ -88,10 +88,10 @@ struct Pull {
     avatar_url: Option<String>,
     identity: Option<crate::settings::PrAuthor>,
     trusted: bool,
-    base: String,
+    base_branch: String,
     base_oid: String,
-    branch: String,
-    head: String,
+    head_branch: String,
+    head_oid: String,
     status: PullStatus,
     commit_total: usize,
     commits: Vec<(String, String)>,
@@ -104,8 +104,8 @@ impl Pull {
         }
         let title = self.title.to_lowercase();
         let author = self.author.to_lowercase();
-        let branch = self.branch.to_lowercase();
-        let base = self.base.to_lowercase();
+        let branch = self.head_branch.to_lowercase();
+        let base = self.base_branch.to_lowercase();
         let number = self.number.to_string();
         filter.split_whitespace().all(|word| {
             let word = word.to_lowercase();
@@ -126,8 +126,8 @@ impl Pull {
 
 #[derive(Clone, Default)]
 struct Revisions {
-    base: String,
-    head: String,
+    before_oid: String,
+    after_oid: String,
     store: Option<Arc<crate::git::review::Store>>,
 }
 
@@ -254,7 +254,7 @@ struct MergeChoice {
     notice: Option<CleanupNotice>,
 }
 
-pub(super) struct Checkout {
+pub(super) struct WorkingTreeSummary {
     pub(super) branch: String,
     pub(super) tree: crate::worktree::TreeNode,
     pub(super) truncated: bool,
@@ -275,9 +275,9 @@ struct MergeDefaults {
 pub(super) struct State {
     refresh: ListRefresh,
     git_root: std::path::PathBuf,
-    context: context::Context,
-    parked: Option<Box<context::Parked>>,
-    browser: context::Browser,
+    source_index: source_index::PrSourceIndexState,
+    parked: Option<Box<source_index::Parked>>,
+    browser: source_index::Browser,
     predicted: Option<usize>,
     document: document::Load,
     warming: document::Warming,
@@ -325,7 +325,7 @@ pub(super) struct State {
     custom_page_width: u16,
     github_review_attribution: crate::settings::GithubReviewAttribution,
     defaults: MergeDefaults,
-    pub(super) checkout: Option<Checkout>,
+    pub(super) checkout: Option<WorkingTreeSummary>,
     pub(super) refreshed_branches: Option<crate::git::BranchCatalog>,
     choices: HashMap<u64, MergeChoice>,
     repositories: Option<Arc<crate::github::Repositories>>,
@@ -554,9 +554,9 @@ impl State {
     }
 
     // Available before the asynchronously prepared symbol index.
-    pub(super) fn original_oid(&self) -> Option<&str> {
+    pub(super) fn before_oid(&self) -> Option<&str> {
         self.original_path()?;
-        Some(&self.changes()?.revisions.base)
+        Some(&self.changes()?.revisions.before_oid)
     }
 
     pub(super) fn original_path(&self) -> Option<&str> {
@@ -607,7 +607,7 @@ impl State {
         let start = std::time::Instant::now();
         self.document
             .measure_selection(i, self.changes(), self.predicted);
-        self.browser = context::Browser::default();
+        self.browser = source_index::Browser::default();
         self.visit.requested_hunk = None;
         if self.file != Some(i) {
             self.viewer.get_mut().switch_file();
@@ -656,7 +656,7 @@ impl State {
             && !self.approved_once
             && self.pending_review.is_none()
         {
-            self.context = context::Context::default();
+            self.source_index = source_index::PrSourceIndexState::default();
             self.save_draft();
             if !self.writes.is_empty() {
                 self.writes.clear();
@@ -682,7 +682,7 @@ impl State {
             self.git_root.clone_from(root);
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut checkout = snapshot::Checkout {
+        let mut checkout = snapshot::PrComparisonLoader {
             parent: Arc::default(),
             progress: crate::timing::Progress(Some(tx)),
             root: self.git_root.clone(),
@@ -1024,7 +1024,7 @@ impl State {
             }
             Ok(Response::Closed) => {
                 self.end_visit();
-                self.context = context::Context::default();
+                self.source_index = source_index::PrSourceIndexState::default();
                 if let Some(i) = self.selected {
                     self.list[i].status = PullStatus::Unavailable;
                     self.list_revision = self.list_revision.wrapping_add(1);
@@ -1103,13 +1103,13 @@ impl State {
         let row_changed = prior.status != pull.status
             || prior.title != pull.title
             || prior.author != pull.author
-            || prior.branch != pull.branch
-            || prior.base != pull.base;
+            || prior.head_branch != pull.head_branch
+            || prior.base_branch != pull.base_branch;
         if prior.status != pull.status
-            || prior.head != pull.head
-            || prior.base != pull.base
+            || prior.head_oid != pull.head_oid
+            || prior.base_branch != pull.base_branch
             || prior.title != pull.title
-            || prior.branch != pull.branch
+            || prior.head_branch != pull.head_branch
             || self.details.as_ref().is_some_and(|old| {
                 old.rules != details.rules
                     || old.queue_enabled != details.queue_enabled
@@ -1122,12 +1122,12 @@ impl State {
         {
             self.confirm = None;
         }
-        if prior.head != pull.head
+        if prior.head_oid != pull.head_oid
             || prior.base_oid != pull.base_oid
-            || prior.base != pull.base
+            || prior.base_branch != pull.base_branch
             || self.preview.changes.as_ref().is_some_and(|c| {
-                c.revisions.base != details.changes.revisions.base
-                    || c.revisions.head != details.changes.revisions.head
+                c.revisions.before_oid != details.changes.revisions.before_oid
+                    || c.revisions.after_oid != details.changes.revisions.after_oid
             })
         {
             // A force-push or retarget can reorder files, hunks and commit rows.
@@ -1137,7 +1137,7 @@ impl State {
                 .map(|f| f.path.clone());
             self.visit.changed = true;
             self.reset_page();
-            self.context = context::Context::default();
+            self.source_index = source_index::PrSourceIndexState::default();
             self.file = path.and_then(|p| details.changes.files.iter().position(|f| f.path == p));
             self.cursor = 0;
             self.anchor = None;
@@ -1175,7 +1175,7 @@ impl State {
     fn details_request(&self, index: usize) -> Request {
         let pull = &self.list[index];
         let cached = self.details.as_ref().map(|details| github::CachedDiff {
-            head: pull.head.clone(),
+            head: pull.head_oid.clone(),
             base: pull.base_oid.clone(),
             changes: Arc::clone(&details.changes),
         });
@@ -1195,7 +1195,7 @@ impl State {
     fn end_visit(&mut self) {
         self.end_image_access();
         if self.approved_once {
-            self.context = context::Context::default();
+            self.source_index = source_index::PrSourceIndexState::default();
             if let Some(n) = self.number() {
                 self.viewer.get_mut().forget_reviews(n);
             }
@@ -1273,8 +1273,8 @@ impl State {
     fn reset_page(&mut self) {
         self.confirm_close = None;
         self.preview = preview::Preview::default();
-        self.browser = context::Browser::default();
-        self.context.catalog = Arc::default();
+        self.browser = source_index::Browser::default();
+        self.source_index.catalog = Arc::default();
         self.predicted = None;
         self.document = document::Load::default();
         self.warming = document::Warming::default();
@@ -1367,10 +1367,8 @@ impl State {
             CommitSelection::None => self.details_request(index),
             CommitSelection::One { oid } => Request::Commit(self.repo.clone(), oid.clone()),
             CommitSelection::Pair {
-                base_oid,
-                review_oid,
-                ..
-            } => Request::Compare(self.repo.clone(), base_oid.clone(), review_oid.clone()),
+                base_oid, head_oid, ..
+            } => Request::Compare(self.repo.clone(), base_oid.clone(), head_oid.clone()),
         }
     }
 
@@ -1674,7 +1672,7 @@ impl State {
             Event::RetryReview => self.retry_review(ctx),
             Event::ReloadReview => self.refresh_after_review(ctx),
             Event::CancelChanges(generation) => self.cancel_changes(generation),
-            Event::RetryTree => self.context = context::Context::default(),
+            Event::RetryTree => self.source_index = source_index::PrSourceIndexState::default(),
             Event::Browse(file, _) => self.browse(file),
             Event::Filter(query) => self.set_filter(query),
             Event::Refresh => self.refresh_list(ctx, root),
@@ -1798,7 +1796,7 @@ impl State {
                 Request::Comment(
                     self.repo.clone(),
                     p.number,
-                    p.head.clone(),
+                    p.head_oid.clone(),
                     self.draft.clone(),
                 ),
             );
@@ -1806,7 +1804,7 @@ impl State {
     }
 
     fn close_review(&mut self) {
-        self.context = context::Context::default();
+        self.source_index = source_index::PrSourceIndexState::default();
         self.save_draft();
         self.worker = None;
         self.park_commit();
@@ -1931,7 +1929,7 @@ impl State {
             &mut state.details.as_mut().expect("fixture details").plan
         {
             pulls[0].status = PullStatus::Merged;
-            state.list[0].base.clone_from(base);
+            state.list[0].base_branch.clone_from(base);
         }
         state
     }
@@ -1944,7 +1942,7 @@ impl State {
             head: format!("head{number}"),
             status: PullStatus::Open,
         };
-        state.list[0].base = "nav-core".into();
+        state.list[0].base_branch = "nav-core".into();
         state.details.as_mut().expect("fixture details").plan = github::MergePlan::Stack {
             id: "fixture".into(),
             base: "main".into(),
@@ -2067,8 +2065,8 @@ impl State {
             number,
             title: title.into(),
             author: "fangpenlin".into(),
-            branch: format!("feature/pr-{number}"),
-            base: "main".into(),
+            head_branch: format!("feature/pr-{number}"),
+            base_branch: "main".into(),
             commit_total,
             pending_count,
             status: if number == 152 {
@@ -2210,8 +2208,8 @@ impl State {
             d.deletable = Some(github::Branch {
                 repository_id: "fixture".into(),
                 default: "master".into(),
-                name: p.branch.clone(),
-                head: p.head.clone(),
+                name: p.head_branch.clone(),
+                head: p.head_oid.clone(),
             });
         }
         state
@@ -2248,7 +2246,7 @@ impl State {
 
     pub(super) fn long_branch_sample() -> Self {
         let mut state = Self::sample();
-        state.list[0].branch =
+        state.list[0].head_branch =
             "feature/keyboard-shortcuts-for-navigating-between-changed-files-and-diff-hunks".into();
         state
     }
@@ -2284,8 +2282,8 @@ impl State {
                 title: "Add keyboard shortcuts for diff navigation".into(),
                 author: "Maya Chen".into(),
                 trusted: true,
-                base: "main".into(),
-                branch: "diff-shortcuts".into(),
+                base_branch: "main".into(),
+                head_branch: "diff-shortcuts".into(),
                 commits: vec![
                     ("f0f0abc".into(), "Bind navigation keys".into()),
                     ("2a042aa".into(), "Continue across files".into()),
@@ -2455,7 +2453,7 @@ mod tests {
             let expected = CommitSelection::Pair {
                 anchor_oid: s.list[0].commits[a].0.clone(),
                 base_oid: "f0f0abc".into(),
-                review_oid: "807a981".into(),
+                head_oid: "807a981".into(),
             };
             assert_eq!(
                 s.pick(0, b, CommitClick::RangeCompare),
@@ -2780,7 +2778,7 @@ mod tests {
         let mut new = State::sample();
         let mut changed = new.list.remove(0);
         changed.title = "New title".into();
-        changed.head = "new head".into();
+        changed.head_oid = "new head".into();
         let mut details = new.details.unwrap();
         details.comments.clear();
         state.install_details(&ctx, changed, details);
@@ -2863,7 +2861,7 @@ mod tests {
         press(&mut app, egui::Key::J);
         press(&mut app, egui::Key::L);
         assert!(
-            matches!(app.pulls.commit,Some((super::CommitSelection::Pair{ref base_oid,ref review_oid,..},_)) if base_oid=="f0f0abc" && review_oid=="2a042aa")
+            matches!(app.pulls.commit,Some((super::CommitSelection::Pair{ref base_oid,ref head_oid,..},_)) if base_oid=="f0f0abc" && head_oid=="2a042aa")
         );
     }
     #[test]

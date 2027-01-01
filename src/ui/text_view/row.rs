@@ -63,8 +63,7 @@ pub(super) enum LineHighlight {
 struct SpanContext<'a> {
     file: &'a str,
     row: usize,
-    side: u8,
-    split: bool,
+    display_pane: crate::ui::CodePane,
     span_rect: egui::Rect,
     text_left: f32,
     text_pos: egui::Pos2,
@@ -118,7 +117,7 @@ fn handle_span_pointer(
         && let Some(pos) = env.pointer.pos
     {
         let col = char_at(ctx.galley, ctx.text_pos, pos);
-        if let Some(selection) = word_selection(span.text, col, ctx.row, ctx.side) {
+        if let Some(selection) = word_selection(span.text, col, ctx.row, ctx.display_pane) {
             env.code.selection = Some(selection);
             env.code.focused = true;
             env.code.frame.pressed_inside = true;
@@ -138,7 +137,7 @@ fn handle_span_pointer(
                     row: ctx.row,
                     col: char_at(ctx.galley, ctx.text_pos, pos),
                 },
-                side: ctx.side,
+                display_pane: ctx.display_pane,
             },
             extend,
         );
@@ -163,7 +162,8 @@ fn paint_nav_line_pulse(
     };
     if intensity <= 0.005
         || pane_line != Some(pulse_line)
-        || (ctx.split && pulse_side.is_some_and(|target| target != ctx.side))
+        || (ctx.display_pane.is_split()
+            && pulse_side.is_some_and(|target| target != ctx.display_pane.index()))
     {
         return false;
     }
@@ -246,13 +246,19 @@ fn span_line_highlight(
     span: &Span<'_>,
     env: &PaintEnv<'_>,
 ) -> LineHighlight {
-    let layout = if ctx.split {
+    let layout = if ctx.display_pane.is_split() {
         crate::diff::DiffLayout::Split
     } else {
         crate::diff::DiffLayout::Unified
     };
     // The outline follows the number drawn in this pane.
-    if line_highlight_matches(layout, ctx.side, env.line, env.line_side, span.no) {
+    if line_highlight_matches(
+        layout,
+        ctx.display_pane.index(),
+        env.line,
+        env.line_side,
+        span.no,
+    ) {
         LineHighlight::Active { pulse: env.pulse }
     } else {
         LineHighlight::Normal
@@ -268,12 +274,12 @@ fn span_column(span_count: usize, index: usize) -> super::wrap::WrapSpan {
 }
 
 fn span_pane(ctx: &SpanContext<'_>, span: &Span<'_>) -> Option<ContextPane> {
-    let layout = if ctx.split {
+    let layout = if ctx.display_pane.is_split() {
         crate::diff::DiffLayout::Split
     } else {
         crate::diff::DiffLayout::Unified
     };
-    crate::ui::context::panel::context_pane_for_span(layout, ctx.side, span.kind)
+    crate::ui::context::panel::context_pane_for_span(layout, ctx.display_pane.index(), span.kind)
 }
 
 impl<'a> PaintEnv<'a> {
@@ -347,7 +353,8 @@ fn paint_span_visuals(
     let flashed = paint_nav_line_pulse(painter, ctx, span.no, env.nav_line_pulse);
     if let Some(cursor) = env.zen_cursor {
         if let Some(line) = span.no
-            && (!ctx.split || env.nav_split_focus.unwrap_or(1) == ctx.side)
+            && (!ctx.display_pane.is_split()
+                || env.nav_split_focus.unwrap_or(1) == ctx.display_pane.index())
         {
             super::cursor::Row {
                 line,
@@ -363,7 +370,7 @@ fn paint_span_visuals(
                     &code
                 },
                 cursor,
-                ui.make_persistent_id(("zen-cursor", env.tab_id, ctx.side)),
+                ui.make_persistent_id(("zen-cursor", env.tab_id, ctx.display_pane.index())),
             );
         }
     } else if !flashed
@@ -375,7 +382,7 @@ fn paint_span_visuals(
     if !env.zen_cursor.is_some_and(|c| {
         matches!(c.mode, crate::ui::nav::LineMode::Free { .. }) && c.anchor.is_some()
     }) && let Some((marked_side, start, end)) = env.gutter_span
-        && marked_side == ctx.side
+        && marked_side == ctx.display_pane.index()
         && let Some(line_no) = span.no
         && (start..=end).contains(&line_no)
     {
@@ -386,7 +393,7 @@ fn paint_span_visuals(
         );
     }
     let span_extra = env.wrap.text_inset(
-        span_column(spans.len(), usize::from(ctx.side)),
+        span_column(spans.len(), usize::from(ctx.display_pane.index())),
         env.gutter_extra,
     );
     paint_gutter_label(
@@ -411,7 +418,7 @@ fn paint_span_visuals(
             ctx.span_rect,
             env.find_hits,
             env.find_active,
-            (ctx.row, ctx.side),
+            (ctx.row, ctx.display_pane.index()),
         );
     }
     painter.galley(ctx.text_pos, Arc::clone(galley), fg);
@@ -423,7 +430,7 @@ fn paint_span_visuals(
             row_rect: ctx.span_rect,
             text: span.text,
             row: ctx.row,
-            side: ctx.side,
+            display_pane: ctx.display_pane,
             selection: env.code.selection,
             focused: env.code.focused && env.zen_cursor.is_none(),
         },
@@ -444,8 +451,8 @@ fn paint_source_flash(
     span: &Span<'_>,
     env: &PaintEnv<'_>,
 ) {
-    let side = if ctx.split {
-        ctx.side
+    let side = if ctx.display_pane.is_split() {
+        ctx.display_pane.index()
     } else {
         u8::from(span.kind != Some(LineKind::Removed))
     };
@@ -453,7 +460,9 @@ fn paint_source_flash(
         && let Some(line) = span.no
         && let Some(cols) = flash.columns(line, side, ctx.galley.end().index.0)
     {
-        if (!ctx.split || env.wrap.is_wrap()) && flash.start(side) == Some((line, cols.start)) {
+        if (!ctx.display_pane.is_split() || env.wrap.is_wrap())
+            && flash.start(side) == Some((line, cols.start))
+        {
             let mut target = super::cursor::Row {
                 line,
                 rect: ctx.span_rect,
@@ -670,7 +679,7 @@ fn inspect_span_ident(
         column,
         start,
         end,
-        side: ctx.side,
+        side: ctx.display_pane.index(),
         token,
         role,
         context_pane,
@@ -916,7 +925,7 @@ pub(super) fn paint_row(
         let span_painter = ui
             .painter()
             .with_clip_rect(span_rect.intersect(ui.clip_rect()));
-        // Scroll mode keeps the deletion gutter on the review pane while the
+        // Scroll mode keeps the deletion gutter on the After pane while the
         // split moves. Wrap mode is measured without it, so the glyphs stay put.
         let span_extra = env
             .wrap
@@ -942,8 +951,11 @@ pub(super) fn paint_row(
         let ctx = SpanContext {
             file,
             row,
-            side,
-            split,
+            display_pane: if split {
+                crate::ui::CodePane::split(side)
+            } else {
+                crate::ui::CodePane::Single
+            },
             span_rect,
             text_left,
             text_pos,
@@ -961,7 +973,7 @@ pub(super) fn paint_row(
         env.code.geoms.push(RowGeom {
             id: response.id,
             row,
-            side,
+            display_pane: ctx.display_pane,
             text_left,
             origin: text_pos,
             rect: span_rect,
@@ -1721,7 +1733,7 @@ fn dark_line_colors(kind: Option<LineKind>) -> (egui::Color32, egui::Color32) {
             egui::Color32::from_rgb(59, 23, 31),
             egui::Color32::from_rgb(255, 206, 206),
         ),
-        Some(LineKind::Hunk) => (
+        Some(LineKind::HunkHeader) => (
             egui::Color32::from_rgb(32, 40, 56),
             egui::Color32::from_rgb(186, 204, 232),
         ),
@@ -1739,7 +1751,7 @@ fn light_line_colors(kind: Option<LineKind>) -> (egui::Color32, egui::Color32) {
             egui::Color32::from_rgb(255, 242, 241),
             egui::Color32::from_rgb(122, 32, 40),
         ),
-        Some(LineKind::Hunk) => (
+        Some(LineKind::HunkHeader) => (
             egui::Color32::from_rgb(226, 236, 252),
             egui::Color32::from_rgb(36, 56, 104),
         ),
@@ -1788,7 +1800,7 @@ pub(super) fn gutter_label(kind: Option<LineKind>, no: Option<u32>) -> String {
     match (kind, no) {
         (Some(LineKind::Added), Some(number)) => format!("+{number:>4}"),
         (Some(LineKind::Removed), Some(number)) => format!("-{number:>4}"),
-        (Some(LineKind::Hunk), _) => "  @@".to_owned(),
+        (Some(LineKind::HunkHeader), _) => "  @@".to_owned(),
         (_, Some(number)) => format!(" {number:>4}"),
         (Some(LineKind::Added), None) => "+".to_owned(),
         (Some(LineKind::Removed), None) => "-".to_owned(),

@@ -105,9 +105,9 @@ impl crate::ui::ReviewApp {
                 .as_ref()
                 .is_some_and(|session| matches!(session.center, crate::ui::Center::Diff { .. }));
         let origin = if split && drag.side == 0 {
-            crate::shell::LineOrigin::Base
+            crate::diff::SourceSide::Before
         } else {
-            crate::shell::LineOrigin::Review
+            crate::diff::SourceSide::After
         };
         if self
             .draft
@@ -119,7 +119,7 @@ impl crate::ui::ReviewApp {
             return;
         }
         let mut draft =
-            crate::shell::ReviewDraft::from_lines(&path, drag.anchor, drag.head, drag.side, origin);
+            crate::shell::ReviewDraft::from_lines(&path, drag.anchor, drag.head, origin);
         draft.mode = action.unwrap_or_else(|| crate::ui::review::initial_mode(ctx));
         self.pin_review_address(&mut draft);
         if self.nav_mode == crate::ui::NavMode::Zen {
@@ -258,8 +258,10 @@ impl crate::ui::ReviewApp {
             Center::File { lines, .. } => {
                 let row = crate::idx(jump.line.saturating_sub(1));
                 lines.get(row).map(|text| match jump.span {
-                    Some((start, end)) => span_selection(text, start, end, row, 0),
-                    None => caret_on(text, &jump.name, row, 0),
+                    Some((start, end)) => {
+                        span_selection(text, start, end, row, crate::ui::CodePane::Single)
+                    }
+                    None => caret_on(text, &jump.name, row, crate::ui::CodePane::Single),
                 })
             }
             Center::Diff { parsed, cache, .. } => {
@@ -467,7 +469,10 @@ impl SelectionInput<'_> {
             }
             PointerIntent::DragText => {
                 if let Some(pos) = input.pos {
-                    let side = self.code.selection.map(|selection| selection.side);
+                    let side = self
+                        .code
+                        .selection
+                        .map(|selection| selection.display_pane.index());
                     if let Some(side) = side
                         && let Some(loc) = loc_on_side(&self.code.geoms, pos, side)
                         && let Some(selection) = &mut self.code.selection

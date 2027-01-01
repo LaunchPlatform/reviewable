@@ -496,8 +496,8 @@ fn row_menu(ui: &mut Ui, s: &State, i: usize, p: &Pull) -> Option<Event> {
         ui.ctx().open_url(egui::OpenUrl::new_tab(profile));
     }
     ui.separator();
-    if !p.branch.is_empty() && kit::menu_item(ui, "git-branch", "Copy branch name") {
-        ui.ctx().copy_text(p.branch.clone());
+    if !p.head_branch.is_empty() && kit::menu_item(ui, "git-branch", "Copy branch name") {
+        ui.ctx().copy_text(p.head_branch.clone());
     }
     if kit::menu_item(ui, "copy", "Copy PR link") {
         ui.ctx().copy_text(url);
@@ -835,14 +835,14 @@ mod tests {
             number: 145,
             title: "Link GitHub review timestamps and show per-file comment counts".into(),
             author: "fangpenlin".into(),
-            branch: "codex/review-timestamps".into(),
-            base: "release/2026".into(),
+            head_branch: "codex/review-timestamps".into(),
+            base_branch: "release/2026".into(),
             ..Default::default()
         };
         let other = super::Pull {
             number: 146,
-            branch: "codex/review-comments".into(),
-            base: "release/2026".into(),
+            head_branch: "codex/review-comments".into(),
+            base_branch: "release/2026".into(),
             ..Default::default()
         };
         let mut state = State {
@@ -965,7 +965,7 @@ mod tests {
         s.set_filter("#158".into());
         s.list[2].pending_count = 3;
         s.list[2].author = "octo-cat".into();
-        s.list[2].branch = "fix/shortcuts".into();
+        s.list[2].head_branch = "fix/shortcuts".into();
         for (pos, label, event, commands) in [
             (
                 pos2(120., 86.),

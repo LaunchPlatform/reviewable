@@ -11,15 +11,15 @@ use std::sync::atomic::AtomicBool;
 pub(super) fn document() -> Document {
     let mut view = fixtures::view("cache.rs", ViewKind::Diff, 17, "previous");
     view.endpoints = Some(crate::shell::DiffEndpoints {
-        before: "a".repeat(40),
-        review: "new".into(),
+        before_oid: "a".repeat(40),
+        after_oid: "new".into(),
     });
     Document {
         repo: "/repo".into(),
         view,
         blob: None,
         before_path: None,
-        original_oid: None,
+        before_oid: None,
     }
 }
 fn cli_question() -> ComposerDraft {
@@ -110,7 +110,7 @@ fn file_and_range_cards_use_distinct_rows_and_diff_sides() {
         let loc = Location {
             document: document(),
             lines: Some(Range {
-                base,
+                source_side: Some(crate::ui::CodePane::split_source(side)),
                 start: 1,
                 end: 2,
             }),
@@ -118,7 +118,10 @@ fn file_and_range_cards_use_distinct_rows_and_diff_sides() {
         assert_eq!(loc.source_label(None), "cache.rs:1–2");
         let dest = loc.destination();
         assert_eq!(dest.line, 1);
-        assert_eq!(dest.highlight_side, Some(side));
+        assert_eq!(
+            dest.highlight_source,
+            Some(crate::ui::CodePane::split_source(side))
+        );
         assert_eq!(dest.split, base);
         let key = s.book.note(loc);
         for rows in [&split, &unified] {
@@ -178,7 +181,7 @@ fn a_dismissed_location_can_be_visited_without_reviving_it_or_crossing_revisions
             .endpoints
             .as_mut()
             .unwrap()
-            .before = "different".into();
+            .before_oid = "different".into();
         assert!(
             s.attachments("cache.rs").is_empty(),
             "card crossed revisions"
@@ -215,7 +218,7 @@ fn reopening_a_closed_chat_preserves_models_drafts_and_thread_identity() {
     let key = book.note(Location {
         document: document(),
         lines: Some(Range {
-            base: false,
+            source_side: Some(crate::diff::SourceSide::After),
             start: 3,
             end: 3,
         }),
@@ -267,7 +270,7 @@ fn source_link_replaces_an_unrelated_symbol_address() {
     let loc = Location {
         document: doc,
         lines: Some(Range {
-            base: true,
+            source_side: Some(crate::diff::SourceSide::Before),
             start: 3,
             end: 3,
         }),
@@ -286,8 +289,10 @@ fn unified_deletion_question_uses_the_base_range_when_the_layout_changes() {
     super::with(&ctx, |s| {
         let cards = s.attachments("cache.rs");
         assert_eq!(cards.len(), 1);
-        assert_eq!((cards[0].side, cards[0].end_line), (0, 8));
-        assert!(cards[0].lines.is_base());
+        assert_eq!(
+            (cards[0].source_side, cards[0].end_line),
+            (crate::diff::SourceSide::Before, 8)
+        );
         let jump = s.book.notes[0].location.destination();
         assert_eq!(jump.line, 6);
         assert!(jump.split);
@@ -393,8 +398,9 @@ fn disabled_models_only_force_a_temporary_comment_fallback() {
 }
 
 #[test]
-fn annotation_enter_sends_the_shared_multiline_draft_on_original_lines() {
-    use crate::shell::{ComposerMode, Delivery, LineOrigin, ReviewDraft};
+fn annotation_enter_sends_the_shared_multiline_draft_on_before_lines() {
+    use crate::diff::SourceSide;
+    use crate::shell::{ComposerMode, Delivery, ReviewDraft};
     use crate::ui::{review, viewer::DRAFT_KEY};
     use egui::{Event, Key, Modifiers};
     let ctx = egui::Context::default();
@@ -406,7 +412,7 @@ fn annotation_enter_sends_the_shared_multiline_draft_on_original_lines() {
         s.book.models.default_api_model_id = id;
     });
     let selection = || {
-        let mut draft = ReviewDraft::from_lines("cache.rs", 164, 175, 0, LineOrigin::Base);
+        let mut draft = ReviewDraft::from_lines("cache.rs", 164, 175, SourceSide::Before);
         draft.delivery = Delivery::Ready;
         draft
     };
@@ -454,7 +460,10 @@ fn annotation_enter_sends_the_shared_multiline_draft_on_original_lines() {
     super::with(&ctx, |s| {
         let cards = s.attachments("cache.rs");
         assert_eq!(cards.len(), 1);
-        assert_eq!((cards[0].side, cards[0].end_line), (0, 175));
+        assert_eq!(
+            (cards[0].source_side, cards[0].end_line),
+            (crate::diff::SourceSide::Before, 175)
+        );
         assert_eq!(s.book.sessions.chats[0].messages.len(), 1);
         let message = &s.book.sessions.chats[0].messages[0];
         assert_eq!(message.status, Status::Pending);
@@ -638,7 +647,7 @@ fn annotation_collapse_tracks_the_card_edge_across_reply_states() {
     let (thread, whole_file) = super::with(&ctx, |s| {
         s.document = Some(document());
         s.compose(Some(Range {
-            base: false,
+            source_side: Some(crate::diff::SourceSide::After),
             start: 103,
             end: 114,
         }));
@@ -1082,10 +1091,10 @@ fn whole_diff_preserves_removed_and_added_lines_and_the_annotation_side() {
         new: Some(Blob::new("cache.rs", "new".into(), Session)),
     });
     let prompt = ask_whole(Some(super::live::Source::Diff(diff.into())));
-    assert!(prompt.contains("reviewed line count 1") && prompt.contains("-old\n+new"));
+    assert!(prompt.contains("after line count 1") && prompt.contains("-old\n+new"));
     let deleted = crate::diff::parse_unified("@@ -1 +0,0 @@\n-old\n");
     let prompt = ask_whole(Some(super::live::Source::Diff(deleted.into())));
-    assert!(prompt.contains("original line count 1") && prompt.contains("-old"));
+    assert!(prompt.contains("before line count 1") && prompt.contains("-old"));
 }
 
 #[test]
@@ -1188,7 +1197,7 @@ fn click_at(ctx: &egui::Context, label: &str, min_y: f32) {
 }
 
 #[test]
-fn answer_links_respect_the_shared_original_lines_and_active_revision() {
+fn answer_links_respect_the_shared_before_lines_and_active_revision() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
     let mut doc = document();
@@ -1196,7 +1205,7 @@ fn answer_links_respect_the_shared_original_lines_and_active_revision() {
     let location = Location {
         document: doc.clone(),
         lines: Some(Range {
-            base: true,
+            source_side: Some(crate::diff::SourceSide::Before),
             start: 5,
             end: 7,
         }),
@@ -1242,7 +1251,7 @@ fn answer_links_respect_the_shared_original_lines_and_active_revision() {
             dest.address,
             format!("reviewable://commit/{}/old%20file.rs#L6", "a".repeat(40))
         );
-        assert_eq!(dest.highlight_side, Some(0));
+        assert_eq!(dest.highlight_source, Some(crate::diff::SourceSide::Before));
         assert_eq!(dest.path, "cache.rs");
         let md = s.book.sessions.chats[0].messages[0]
             .rendered
@@ -1259,7 +1268,7 @@ fn answer_links_respect_the_shared_original_lines_and_active_revision() {
             .endpoints
             .as_mut()
             .unwrap()
-            .before = "b".repeat(40);
+            .before_oid = "b".repeat(40);
     });
     click(&ctx, "caller");
     super::with(&ctx, |s| {
@@ -1306,7 +1315,7 @@ fn whole_file_citations_preserve_a_selected_trailing_blank_line() {
     let body = super::live::render_answer(
         "[blank](cache.rs#L2) [past](cache.rs#L3)",
         Some(&location),
-        Some(crate::diff::DiffSide::Left),
+        Some(crate::diff::SourceSide::Before),
         Some("a\n"),
         &AtomicBool::new(false),
     );
@@ -1455,7 +1464,7 @@ pub(super) fn ask_selection(
         let key = s.book.note(Location {
             document: doc,
             lines: Some(Range {
-                base: true,
+                source_side: Some(crate::diff::SourceSide::Before),
                 start: 5,
                 end: 5,
             }),
@@ -1645,7 +1654,10 @@ fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
         s.pin(id, 0);
         assert_eq!(s.book.notes.len(), 2);
         let pinned = s.attachments("cache.rs").pop().unwrap();
-        assert_eq!((pinned.side, pinned.end_line), (0, 5));
+        assert_eq!(
+            (pinned.source_side, pinned.end_line),
+            (crate::diff::SourceSide::Before, 5)
+        );
         assert_eq!(s.reveal_code, Some(pinned.key));
         assert_eq!(s.book.sessions.chats[0].messages.len(), 1);
         let model = s.book.models.api_models[0].id;
@@ -1692,7 +1704,7 @@ fn start_revision(ctx: &egui::Context, root: String) -> (u64, u64) {
         );
         let model = s.book.models.api_models[0].id;
         let lines = Range {
-            base: true,
+            source_side: Some(crate::diff::SourceSide::Before),
             start: 5,
             end: 5,
         };
@@ -1810,7 +1822,7 @@ fn converging_revisions_do_not_steal_another_notes_restore_link() {
         None,
     );
     let lines = Range {
-        base: false,
+        source_side: Some(crate::diff::SourceSide::After),
         start: 2,
         end: 2,
     };
@@ -2136,7 +2148,7 @@ fn inline_question_links_back_to_its_original_columns() {
         let key = s.book.note(Location {
             document: document(),
             lines: Some(Range {
-                base: true,
+                source_side: Some(crate::diff::SourceSide::Before),
                 start: 9,
                 end: 10,
             }),
@@ -2199,7 +2211,7 @@ fn inline_question_links_back_to_its_original_columns() {
     super::with(&ctx, |s| {
         let dest = s.jump.take().unwrap().destination();
         assert_eq!(dest.line, 9);
-        assert_eq!(dest.highlight_side, Some(0));
+        assert_eq!(dest.highlight_source, Some(crate::diff::SourceSide::Before));
         assert!(
             s.reveal_code.is_none(),
             "scroll to the source, not the reply"
@@ -2237,7 +2249,7 @@ fn blank_line_selections_do_not_link_to_column_zero() {
     let mut location = Location {
         document: document(),
         lines: Some(Range {
-            base: false,
+            source_side: Some(crate::diff::SourceSide::After),
             start: 9,
             end: 9,
         }),
@@ -2284,7 +2296,7 @@ fn a_source_link_reveals_distant_columns_in_a_split_pane() {
                     super::SourceFlash {
                         github: false,
                         lines: Range {
-                            base: true,
+                            source_side: Some(crate::diff::SourceSide::Before),
                             start: 1,
                             end: 1,
                         },
@@ -2302,7 +2314,7 @@ fn a_source_link_reveals_distant_columns_in_a_split_pane() {
         .code
         .geoms
         .iter()
-        .find(|g| g.line_no == Some(1) && g.side == 0)
+        .find(|g| g.line_no == Some(1) && g.display_pane.index() == 0)
         .unwrap();
     for column in [180, 185] {
         let x = geom.origin.x
@@ -2327,7 +2339,7 @@ fn a_failed_navigation_cannot_highlight_a_later_visit() {
             super::SourceFlash {
                 github: false,
                 lines: Range {
-                    base: false,
+                    source_side: Some(crate::diff::SourceSide::After),
                     start: 5,
                     end: 5,
                 },
@@ -2362,7 +2374,7 @@ fn mouse_quote_preserves_draft_and_reversed_unicode_selection() {
             CodeSelection {
                 anchor: TextLoc { row: 1, col: 1 },
                 head: TextLoc { row: 0, col: 4 },
-                side: 0,
+                display_pane: crate::ui::CodePane::Single,
                 dragging: false,
             },
             super::quotes::Action::Add,
@@ -2437,7 +2449,8 @@ fn inline_links_show_each_turns_display_name_only() {
         let message = s.book.message(id).unwrap();
         message.status = Status::Complete;
         message.thinking = "Finished reading".into();
-        message.label = "Local · Work · Original file".into();
+        message.model_display_name = "Local · Work".into();
+        message.source_scope = Some(super::SourceScope::Side(crate::diff::SourceSide::Before));
         key
     });
     let state = review::ReviewUi {
@@ -2662,10 +2675,10 @@ fn quoted_sources_survive_history_and_retry_without_sending_navigation_state() {
     let request = receive_question(&ctx, &listener);
     assert!(request.contains("why?"));
     assert!(
-        request.contains("cache.rs:4 (original)\n> old 東京"),
+        request.contains("cache.rs:4 (before)\n> old 東京"),
         "{request}"
     );
-    assert!(request.contains("next.rs:7–8 (reviewed)\n> new value"));
+    assert!(request.contains("next.rs:7–8 (after)\n> new value"));
     assert!(!request.contains("/repo") && !request.contains("reviewable://"));
     super::with(&ctx, |s| {
         let chat = &s.book.sessions.chats[0];
@@ -2704,7 +2717,7 @@ fn only_the_explain_action_groups_the_question_source_and_selection() {
         let mut bounds = egui::Rect::NOTHING;
         for label in [
             "Explain this selection.",
-            "cache.rs:9 (original)",
+            "cache.rs:9 (before)",
             "return previous;",
         ] {
             let mut matches = out.shapes.iter().filter_map(|s| match &s.shape {
@@ -2724,7 +2737,7 @@ fn only_the_explain_action_groups_the_question_source_and_selection() {
 }
 
 #[test]
-fn explain_selection_keeps_the_unsent_draft_and_jumps_to_the_original_side() {
+fn explain_selection_keeps_the_unsent_draft_and_jumps_to_the_before_side() {
     use super::quotes::{Action, code};
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
@@ -2749,12 +2762,12 @@ fn explain_selection_keeps_the_unsent_draft_and_jumps_to_the_original_side() {
         assert!(chat.messages[0].hover.is_some());
         s.document.as_mut().unwrap().view.path = "other.rs".into();
     });
-    click(&ctx, "cache.rs:9 (original)");
+    click(&ctx, "cache.rs:9 (before)");
     super::with(&ctx, |s| {
         let dest = s.jump.take().unwrap().destination();
         assert_eq!(dest.path, "cache.rs");
         assert_eq!(dest.line, 9);
-        assert_eq!(dest.highlight_side, Some(0));
+        assert_eq!(dest.highlight_source, Some(crate::diff::SourceSide::Before));
     });
 }
 
@@ -2839,7 +2852,7 @@ fn api_shortcut_inspects_method_body_and_offers_read_only_tools() {
         s.compose(Some(Range {
             start: 1,
             end: 1,
-            base: false,
+            source_side: Some(crate::diff::SourceSide::After),
         }));
         let mut input = question(s.book.models.api_models[0].id);
         input.text = "?".into();
@@ -2869,7 +2882,8 @@ fn chat_annotation_hides_answer_until_expanded() {
         let key = s.focus.take().unwrap();
         let id = s.book.submit(Some(key), question(0));
         let m = s.book.message(id).unwrap();
-        m.label = "Example model · Reviewed side".into();
+        m.model_display_name = "Example model".into();
+        m.source_scope = Some(super::SourceScope::Side(crate::diff::SourceSide::After));
         m.thinking = "Looked up the source".into();
         m.status = Status::Complete;
         m.answer = "Hidden answer".into();
@@ -2906,7 +2920,7 @@ fn chat_annotation_hides_answer_until_expanded() {
     let before = labels();
     assert!(
         !before.contains("Example model")
-            && before.contains("Reviewed side")
+            && before.contains("After")
             && before.contains(&dots)
             && !before.contains(&caret)
             && !before.contains("Response hidden")
@@ -3286,4 +3300,53 @@ fn effort_can_return_to_automatic_when_the_provider_omits_its_default() {
     click(&ctx, "high");
     click(&ctx, "Auto");
     assert!(super::surface::effort(&ctx, model, &registry).is_none());
+}
+
+#[test]
+fn saved_locations_keep_the_source_when_the_display_changes() {
+    use crate::diff::SourceSide::{After, Before};
+
+    for (side, path, label) in [
+        (Some(Before), "prior.rs", "prior.rs:4 (before)"),
+        (Some(After), "cache.rs", "cache.rs:4 (after)"),
+        (None, "cache.rs", "cache.rs:4"),
+    ] {
+        let mut doc = document();
+        doc.before_path = Some("prior.rs".into());
+        if side.is_none() {
+            doc.view.kind = ViewKind::File;
+            doc.view.endpoints = None;
+            doc.before_path = None;
+        }
+        let loc = Location {
+            document: doc,
+            lines: Some(Range {
+                source_side: side,
+                start: 4,
+                end: 4,
+            }),
+        };
+        let saved = serde_json::to_value(&loc).unwrap();
+        assert_eq!(
+            saved["lines"]["source_side"],
+            serde_json::json!(match side {
+                Some(Before) => Some("before"),
+                Some(After) => Some("after"),
+                None => None,
+            })
+        );
+        let reopened: Location = serde_json::from_value(saved).unwrap();
+        assert_eq!(super::quotes::citation(&reopened, None), label);
+        let destination = reopened.destination();
+        assert_eq!(destination.highlight_source, side);
+        assert!(
+            destination.address.contains(path),
+            "{}",
+            destination.address
+        );
+        if side == Some(Before) {
+            assert!(destination.split);
+            assert!(destination.address.contains(&"a".repeat(40)));
+        }
+    }
 }

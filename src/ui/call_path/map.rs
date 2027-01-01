@@ -960,7 +960,7 @@ mod tests {
 
     #[test]
     fn clicking_the_call_row_opens_the_call_instead_of_recentering() {
-        let index = crate::symbols::SymbolIndex::reviewed_tree(
+        let index = crate::symbols::SymbolIndex::from_source_tree(
             &[(
                 "src/lib.rs".to_owned(),
                 "fn target() {}\nfn caller() {\n    target();\n}\n".to_owned(),

@@ -199,9 +199,9 @@ pub(in crate::ui) fn relocated_token(
     geoms: &[crate::ui::RowGeom],
     viewport: egui::Rect,
 ) -> Option<egui::Rect> {
-    let geom = geoms
-        .iter()
-        .find(|geom| geom.line_no == Some(anchor.line) && geom.side == anchor.side)?;
+    let geom = geoms.iter().find(|geom| {
+        geom.line_no == Some(anchor.line) && geom.display_pane.index() == anchor.side
+    })?;
     let visible = super::row::code_clip(geom.rect, geom.text_left).intersect(viewport);
     token_fragments(&geom.galley, geom.origin, anchor.start, anchor.end)
         .into_iter()

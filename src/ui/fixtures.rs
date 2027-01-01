@@ -42,8 +42,8 @@ pub(in crate::ui) fn view(path: &str, kind: ViewKind, line: u32, name: &str) -> 
         kind,
         line,
         name: name.to_owned(),
-        review: "feature/tabs".to_owned(),
-        base: "main".to_owned(),
+        requested_head: "feature/tabs".to_owned(),
+        requested_base: "main".to_owned(),
         ..ViewSnapshot::blank()
     }
 }
@@ -355,11 +355,11 @@ pub(in crate::ui) fn file_session(
         default_branch: String::new(),
         review_branch: String::new(),
         base_branch: String::new(),
-        diff_review: String::new(),
-        diff_base: String::new(),
-        review_oid: String::new(),
+        requested_head: String::new(),
+        requested_base: String::new(),
+        head_oid: String::new(),
         base_oid: String::new(),
-        branch_review_oid: None,
+        branch_head_oid: None,
         branch_merge_base_oid: None,
         three_dot: false,
         compare_note: String::new(),
@@ -427,8 +427,7 @@ pub(in crate::ui) fn note(
         reply_to: None,
         submitted: false,
         address: format!("reviewable://worktree/{path}#L{start}-{end}"),
-        side: 0,
-        lines: crate::shell::LineOrigin::Review,
+        source_side: crate::diff::SourceSide::After,
     }
 }
 

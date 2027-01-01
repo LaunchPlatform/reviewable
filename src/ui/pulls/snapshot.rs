@@ -3,7 +3,7 @@ mod cache;
 use super::{Changes, Failure, Pull, Revisions, github};
 use crate::git::{
     self,
-    review::{Store, Target},
+    review::{PrFetchTarget, Store},
 };
 use crate::timing::{Phase, Progress};
 use std::{
@@ -11,24 +11,24 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-impl From<&Pull> for Target {
+impl From<&Pull> for PrFetchTarget {
     fn from(p: &Pull) -> Self {
         Self {
             number: p.number,
-            branch: p.base.clone(),
-            base: p.base_oid.clone(),
-            head: p.head.clone(),
+            base_branch: p.base_branch.clone(),
+            base_oid: p.base_oid.clone(),
+            head_oid: p.head_oid.clone(),
         }
     }
 }
 
 #[derive(Default)]
-pub(super) struct Checkout {
+pub(super) struct PrComparisonLoader {
     pub parent: Arc<AtomicBool>,
     pub progress: Progress,
     pub root: PathBuf,
     pub retention: crate::git::review::Retention,
-    pub target: Option<Target>,
+    pub target: Option<PrFetchTarget>,
     pub store: Option<Arc<Store>>,
 }
 
@@ -36,11 +36,11 @@ fn error(s: &str) -> Failure {
     Failure::Message(s.to_owned())
 }
 
-impl Checkout {
+impl PrComparisonLoader {
     pub(super) fn changes(
         &self,
         repo: &str,
-        target: &Target,
+        target: &PrFetchTarget,
         selection: Option<(Option<&str>, &str)>,
         cancel: &AtomicBool,
     ) -> Result<Changes, Failure> {
@@ -54,7 +54,7 @@ impl Checkout {
         store
             .ensure(&url, target, cancel, &self.progress)
             .map_err(error)?;
-        let (base, head) = selection.unwrap_or((Some(&target.base), &target.head));
+        let (base, head) = selection.unwrap_or((Some(&target.base_oid), &target.head_oid));
         compare(store, &url, base, head, cancel, &self.progress)
     }
 }
@@ -107,11 +107,11 @@ pub(super) fn compare(
 pub(super) fn cached(
     root: &std::path::Path,
     repo: &str,
-    target: &Target,
+    target: &PrFetchTarget,
     cancel: &AtomicBool,
 ) -> Option<Changes> {
-    let base = &target.base;
-    let head = &target.head;
+    let base = &target.base_oid;
+    let head = &target.head_oid;
     gix::ObjectId::from_hex(base.as_bytes()).ok()?;
     gix::ObjectId::from_hex(head.as_bytes()).ok()?;
     github::fetch_url(root, repo)?;
@@ -138,8 +138,8 @@ fn assemble(
         .collect();
     Changes {
         revisions: Revisions {
-            base: before,
-            head: head.into(),
+            before_oid: before,
+            after_oid: head.into(),
             store: Some(store),
         },
         patches: vec![super::Center::None; files.len()],
@@ -165,18 +165,18 @@ fn local_target_prepares_and_paints_with_no_api_or_checkout_reads() {
         &["remote", "add", "origin", "git@github.com:org/main.git"],
     );
     dir.write("lib.rs", "fn dirty() {}\n");
-    let target = Target {
+    let target = PrFetchTarget {
         number: 3,
-        branch: "main".into(),
-        base,
-        head,
+        base_branch: "main".into(),
+        base_oid: base,
+        head_oid: head,
     };
     for retention in [
         git::review::Retention::Persistent,
         git::review::Retention::Session,
     ] {
         let (tx, rx) = std::sync::mpsc::channel();
-        let checkout = Checkout {
+        let checkout = PrComparisonLoader {
             progress: Progress(Some(tx)),
             root: dir.to_path_buf(),
             retention,
@@ -199,7 +199,7 @@ fn local_target_prepares_and_paints_with_no_api_or_checkout_reads() {
         assert_eq!(changes.files.len(), 1);
         let (center, base) =
             super::document::document(changes.revisions, &changes.files[0], &cancel).unwrap();
-        assert_eq!(base, target.base);
+        assert_eq!(base, target.base_oid);
         let super::Center::Diff { parsed, .. } = center else {
             panic!("missing document")
         };

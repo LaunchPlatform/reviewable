@@ -11,7 +11,7 @@ fn measure_pr() {
     let start = Instant::now();
     let tree = tree::load(&oid, &root, &cancel).unwrap();
     let read = start.elapsed();
-    let index = SymbolIndex::reviewed_tree(
+    let index = SymbolIndex::from_source_tree(
         &tree.sources,
         &oid,
         crate::git::review::Retention::Persistent,

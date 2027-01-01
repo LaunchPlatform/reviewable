@@ -1,5 +1,5 @@
 //! Request-local reads of the displayed document and its immutable revision.
-use super::{AtomicBool, DiffSide, Ordering, Result, Source, parts};
+use super::{AtomicBool, Ordering, Result, Source, SourceSide, parts};
 use crate::ui::pulls::tree::Tree;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -10,7 +10,7 @@ pub(in crate::ui::context) struct ReviewFiles {
     pub tree: Option<Arc<Tree>>,
     pub commit: Option<(std::path::PathBuf, String)>,
     pub local: std::sync::OnceLock<Option<Tree>>,
-    pub side: DiffSide,
+    pub side: SourceSide,
     pub path: String,
     pub line: u32,
 }
@@ -24,15 +24,9 @@ impl ReviewFiles {
     ) -> Self {
         let side = range.map_or_else(
             || source.whole_side(),
-            |r| {
-                if r.base {
-                    DiffSide::Left
-                } else {
-                    DiffSide::Right
-                }
-            },
+            |r| r.source_side.unwrap_or(SourceSide::After),
         );
-        let path = if side == DiffSide::Left {
+        let path = if side == SourceSide::Before {
             doc.before_path.unwrap_or(doc.view.path)
         } else {
             doc.view.path
@@ -45,10 +39,10 @@ impl ReviewFiles {
             .map(|ends| {
                 (
                     std::path::PathBuf::from(&doc.repo),
-                    if side == DiffSide::Left {
-                        ends.before.clone()
+                    if side == SourceSide::Before {
+                        ends.before_oid.clone()
                     } else {
-                        ends.review.clone()
+                        ends.after_oid.clone()
                     },
                 )
             });
@@ -57,10 +51,10 @@ impl ReviewFiles {
             .pull
             .as_ref()
             .map_or(doc.repo.as_str(), |p| &p.repository);
-        let (label, revision) = if side == DiffSide::Left {
-            ("original", doc.original_oid.as_deref().unwrap_or_default())
+        let (label, revision) = if side == SourceSide::Before {
+            ("before", doc.before_oid.as_deref().unwrap_or_default())
         } else {
-            ("reviewed", doc.view.review.as_str())
+            ("after", doc.view.requested_head.as_str())
         };
         let oid = commit.as_ref().map_or(revision, |(_, oid)| oid.as_str());
         Self {
@@ -76,8 +70,8 @@ impl ReviewFiles {
     }
 
     fn snapshot(&self, cancel: &AtomicBool) -> Option<&Tree> {
-        // PR trees always belong to the reviewed head. Local diffs use the exact endpoint below.
-        if self.side == DiffSide::Right
+        // PR trees always belong to the After tree. Local diffs use the exact endpoint below.
+        if self.side == SourceSide::After
             && let Some(tree) = self.tree.as_deref()
         {
             return Some(tree);
@@ -113,7 +107,7 @@ impl ReviewFiles {
         {
             file
         } else {
-            return Ok("File unavailable in the reviewed revision.".into());
+            return Ok("File unavailable in the selected revision.".into());
         };
         let mut out = String::new();
         for (line, n) in value

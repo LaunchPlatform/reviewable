@@ -281,7 +281,7 @@ pub(in crate::ui) fn context_pane_for_span(
     match kind {
         Some(LineKind::Added | LineKind::Context) => Some(ContextPane::Current),
         Some(LineKind::Removed) => Some(ContextPane::Before),
-        Some(LineKind::Hunk) | None => None,
+        Some(LineKind::HunkHeader) | None => None,
     }
 }
 
@@ -641,7 +641,7 @@ fn span_stats(lines: &[DiffLine], start: u32, end: u32) -> SpanStats {
     let mut seen_end = false;
     for line in lines {
         match line.kind {
-            LineKind::Hunk => {}
+            LineKind::HunkHeader => {}
             LineKind::Removed => {
                 if in_span && !seen_end {
                     stats.removed_inside += 1;
@@ -688,7 +688,7 @@ fn replaced_same_definition(lines: &[DiffLine], name: &str, start: u32) -> bool 
                     return true;
                 }
             }
-            LineKind::Hunk | LineKind::Added | LineKind::Context => break,
+            LineKind::HunkHeader | LineKind::Added | LineKind::Context => break,
         }
     }
     false
@@ -705,7 +705,7 @@ fn symbol_was_deleted(lines: &[DiffLine], name: &str) -> bool {
             LineKind::Removed => removed = true,
             LineKind::Added => added = true,
             LineKind::Context => return false,
-            LineKind::Hunk => {}
+            LineKind::HunkHeader => {}
         }
     }
     removed && !added
@@ -719,11 +719,11 @@ fn defines_fn(line: &str, name: &str) -> bool {
     preceded_by(line, name, |word| matches!(word, "fn" | "function"))
 }
 
-/// A removed line can name a callable the review index no longer has.
+/// A removed line can name a callable the After index no longer has.
 ///
 /// The hovered line is enough when it is the definition. A call on another
 /// removed line still counts when the base text of this diff defines that
-/// function once. A name the review index can resolve does not need the old
+/// function once. A name the After index can resolve does not need the old
 /// line number, which is not a byte in the review file.
 pub(in crate::ui) fn removed_line_offers_toolbar(
     index: &crate::symbols::SymbolIndex,
@@ -2127,7 +2127,7 @@ mod tests {
                 Some(3),
                 crate::symbols::NameRole::Value
             ),
-            "the review index does not contain the deleted function"
+            "the After index does not contain the deleted function"
         );
         assert!(super::removed_line_offers_toolbar(
             &index,

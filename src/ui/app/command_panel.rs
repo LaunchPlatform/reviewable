@@ -155,10 +155,10 @@ impl crate::ui::ReviewApp {
             .filter(|t| {
                 if self.in_review() {
                     t.view.pull.is_some()
-                        && t.view.review == self.tabs.active().view.review
+                        && t.view.requested_head == self.tabs.active().view.requested_head
                         && self
                             .pulls
-                            .reviewed_tree()
+                            .snapshot_tree()
                             .is_some_and(|tree| tree.sources.contains_key(&t.view.path))
                 } else {
                     t.view.pull.is_none()
@@ -171,7 +171,7 @@ impl crate::ui::ReviewApp {
         Input {
             paths: if self.in_review() {
                 self.pulls
-                    .reviewed_tree()
+                    .snapshot_tree()
                     .map(|t| Arc::clone(&t.paths))
                     .unwrap_or_default()
             } else {
@@ -562,12 +562,13 @@ mod tests {
 
     #[test]
     fn opening_the_panel_keeps_command_enter_out_of_the_review_draft() {
-        use crate::shell::{Delivery, LineOrigin, ReviewDraft};
+        use crate::diff::SourceSide;
+        use crate::shell::{Delivery, ReviewDraft};
         use crate::ui::review::{self, RangeStatus};
 
         let ctx = egui::Context::default();
         let mut app = ReviewApp::new(None);
-        let mut draft = ReviewDraft::from_lines("f", 1, 1, 0, LineOrigin::Review);
+        let mut draft = ReviewDraft::from_lines("f", 1, 1, SourceSide::After);
         draft.delivery = Delivery::Ready;
         draft.body = "Unfinished".into();
         let mut focus = true;

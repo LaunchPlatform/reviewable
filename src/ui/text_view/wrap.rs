@@ -419,7 +419,7 @@ fn split_visual(row: Option<&SplitRow>, plan: WrapPlan) -> u32 {
     let Some(row) = row else {
         return 1;
     };
-    if matches!(row.left_kind, Some(LineKind::Hunk)) {
+    if matches!(row.left_kind, Some(LineKind::HunkHeader)) {
         return visual_rows(row.left_text.as_deref().unwrap_or(""), plan.full_cols);
     }
     let left = visual_rows(row.left_text.as_deref().unwrap_or(""), plan.left_cols);

@@ -17,8 +17,8 @@ struct DocumentJob {
     generation: u64,
     root: std::path::PathBuf,
     path: String,
-    base: String,
-    review: String,
+    before_oid: String,
+    after_oid: String,
     old_path: String,
     file_lines: Option<Arc<[String]>>,
 }
@@ -38,8 +38,8 @@ impl DocumentJob {
             generation,
             root: session.root.clone(),
             path: path.clone(),
-            base: session.before_oid().unwrap_or_default().to_owned(),
-            review: session.review_oid.clone(),
+            before_oid: session.before_oid().unwrap_or_default().to_owned(),
+            after_oid: session.head_oid.clone(),
             old_path: session
                 .source_path(crate::ui::context::panel::ContextPane::Before, path)
                 .to_owned(),
@@ -75,8 +75,8 @@ fn run_highlight(job: DocumentJob, cancel: &AtomicBool) -> Option<HighlightDone>
         return Some(HighlightDone {
             generation: job.generation,
             path: job.path,
-            base: job.base,
-            review: job.review,
+            before_oid: job.before_oid,
+            after_oid: job.after_oid,
             file_lines: Some(lines),
             new_side,
             old_side: None,
@@ -86,7 +86,7 @@ fn run_highlight(job: DocumentJob, cancel: &AtomicBool) -> Option<HighlightDone>
         || {
             crate::git::document::read_blob(
                 &job.root,
-                &job.review,
+                &job.after_oid,
                 &job.path,
                 crate::git::review::Retention::Persistent,
             )
@@ -103,7 +103,7 @@ fn run_highlight(job: DocumentJob, cancel: &AtomicBool) -> Option<HighlightDone>
         || {
             crate::git::document::read_blob(
                 &job.root,
-                &job.base,
+                &job.before_oid,
                 &job.old_path,
                 crate::git::review::Retention::Persistent,
             )
@@ -119,8 +119,8 @@ fn run_highlight(job: DocumentJob, cancel: &AtomicBool) -> Option<HighlightDone>
     Some(HighlightDone {
         generation: job.generation,
         path: job.path,
-        base: job.base,
-        review: job.review,
+        before_oid: job.before_oid,
+        after_oid: job.after_oid,
         file_lines: None,
         new_side,
         old_side,
@@ -137,8 +137,8 @@ fn run_scopes(job: DocumentJob, cancel: &AtomicBool) -> Option<ScopeDone> {
         return Some(ScopeDone {
             generation: job.generation,
             path: job.path,
-            base: job.base,
-            review: job.review,
+            before_oid: job.before_oid,
+            after_oid: job.after_oid,
             file_lines: Some(lines),
             scopes: crate::scope_headers::SideScopes {
                 file,
@@ -150,7 +150,7 @@ fn run_scopes(job: DocumentJob, cancel: &AtomicBool) -> Option<ScopeDone> {
         || {
             crate::git::document::read_blob(
                 &job.root,
-                &job.review,
+                &job.after_oid,
                 &job.path,
                 crate::git::review::Retention::Persistent,
             )
@@ -171,7 +171,7 @@ fn run_scopes(job: DocumentJob, cancel: &AtomicBool) -> Option<ScopeDone> {
         || {
             crate::git::document::read_blob(
                 &job.root,
-                &job.base,
+                &job.before_oid,
                 &job.old_path,
                 crate::git::review::Retention::Persistent,
             )
@@ -191,8 +191,8 @@ fn run_scopes(job: DocumentJob, cancel: &AtomicBool) -> Option<ScopeDone> {
     Some(ScopeDone {
         generation: job.generation,
         path: job.path,
-        base: job.base,
-        review: job.review,
+        before_oid: job.before_oid,
+        after_oid: job.after_oid,
         file_lines: None,
         scopes: crate::scope_headers::SideScopes {
             new: new_scopes,
@@ -234,8 +234,8 @@ impl crate::ui::ReviewApp {
             }
             (None, Center::Diff { path, .. }) => {
                 path == &done.path
-                    && session.before_oid().unwrap_or_default() == done.base
-                    && session.review_oid == done.review
+                    && session.before_oid().unwrap_or_default() == done.before_oid
+                    && session.head_oid == done.after_oid
             }
             _ => false,
         };
@@ -311,8 +311,8 @@ impl crate::ui::ReviewApp {
             }
             (None, Center::Diff { path, .. }) => {
                 path == &done.path
-                    && session.before_oid().unwrap_or_default() == done.base
-                    && session.review_oid == done.review
+                    && session.before_oid().unwrap_or_default() == done.before_oid
+                    && session.head_oid == done.after_oid
             }
             _ => false,
         };
@@ -418,13 +418,13 @@ mod tests {
             generation: 7,
             root: root.to_path_buf(),
             path: "lib.rs".to_owned(),
-            base: match range {
+            before_oid: match range {
                 DiffRange::ThreeDot => {
                     crate::git::merge_base_commit(root, "main", "feature").unwrap()
                 }
                 DiffRange::TwoDot => crate::git::commit_id(root, "main").unwrap(),
             },
-            review: crate::git::commit_id(root, "feature").unwrap(),
+            after_oid: crate::git::commit_id(root, "feature").unwrap(),
             old_path: "lib.rs".to_owned(),
             file_lines,
         }
@@ -663,8 +663,8 @@ mod tests {
         app.store_highlight(HighlightDone {
             generation: 3,
             path: "src/lib.rs".to_owned(),
-            base: String::new(),
-            review: String::new(),
+            before_oid: String::new(),
+            after_oid: String::new(),
             file_lines: Some(Arc::clone(&lines_v1)),
             new_side: highlighted.as_ref().map(Arc::clone),
             old_side: None,
@@ -678,8 +678,8 @@ mod tests {
         app.store_highlight(HighlightDone {
             generation: 4,
             path: "src/lib.rs".to_owned(),
-            base: String::new(),
-            review: String::new(),
+            before_oid: String::new(),
+            after_oid: String::new(),
             file_lines: Some(Arc::clone(&lines_v1)),
             new_side: highlighted.as_ref().map(Arc::clone),
             old_side: None,
@@ -700,8 +700,8 @@ mod tests {
         app.store_highlight(HighlightDone {
             generation: 4,
             path: "src/lib.rs".to_owned(),
-            base: String::new(),
-            review: String::new(),
+            before_oid: String::new(),
+            after_oid: String::new(),
             file_lines: Some(lines_v1),
             new_side: highlighted,
             old_side: None,

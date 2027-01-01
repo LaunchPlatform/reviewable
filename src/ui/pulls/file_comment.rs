@@ -1,7 +1,8 @@
 //! GitHub file threads for expanded context. See LaunchPlatform/reviewable#140.
 use super::{Center, Changes, Failure};
 use crate::diff::ParsedDiff;
-use crate::shell::{Delivery, LineOrigin, ReviewDraft};
+use crate::diff::SourceSide;
+use crate::shell::{Delivery, ReviewDraft};
 use reviewable_model::address::encode_path;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ pub(super) enum Policy {
 }
 
 const NOTE: &str = "_[Reviewable](https://github.com/LaunchPlatform/reviewable) used a file comment as a [temporary workaround](https://github.com/LaunchPlatform/reviewable/issues/140) for lines outside the diff._";
-const MARK: &str = "\n\n<!-- reviewable-range-v1 ";
+const MARK: &str = "\n\n<!-- reviewable-range-v2 ";
 pub(super) struct Source {
     parsed: Arc<ParsedDiff>,
     revision: String,
@@ -28,13 +29,13 @@ impl Source {
                 "Reopen the diff to quote the selected lines.".into(),
             ));
         };
-        let (revision, path) = if draft.lines.is_base() {
+        let (revision, path) = if draft.source_side.is_before() {
             (
-                &changes.revisions.base,
+                &changes.revisions.before_oid,
                 changes.files[i].old_path.as_ref().unwrap_or(&draft.path),
             )
         } else {
-            (&changes.revisions.head, &draft.path)
+            (&changes.revisions.after_oid, &draft.path)
         };
         Ok(Self {
             parsed: Arc::clone(parsed),
@@ -51,9 +52,9 @@ impl Source {
         head: &str,
         base: &str,
     ) -> Result<String, Failure> {
-        let original = draft.lines.is_base();
+        let before = draft.source_side.is_before();
         let (start, end) = (draft.start_line, draft.end_line);
-        let side = if original { "Original" } else { "Current" };
+        let side = if before { "Before" } else { "After" };
         let path = encode_path(&self.path);
         let revision = &self.revision;
         let range = if start == end {
@@ -68,7 +69,7 @@ impl Source {
         );
         let mut next = start;
         for line in &self.parsed.lines {
-            let number = if original { line.old_no } else { line.new_no };
+            let number = if before { line.old_no } else { line.new_no };
             if number != Some(next) {
                 continue;
             }
@@ -92,7 +93,7 @@ impl Source {
 }
 
 pub(super) struct Anchor<'a> {
-    pub origin: LineOrigin,
+    pub origin: SourceSide,
     pub start: u32,
     pub end: u32,
     pub text: &'a str,
@@ -130,8 +131,8 @@ pub(super) fn anchor<'a>(
     let base = fields.next()?;
     let side = fields.next()?;
     let origin = match side {
-        "Original" => LineOrigin::Base,
-        "Current" => LineOrigin::Review,
+        "Before" => SourceSide::Before,
+        "After" => SourceSide::After,
         _ => return None,
     };
     let start = fields.next()?.parse::<u32>().ok()?;
@@ -156,10 +157,10 @@ pub(super) fn anchor<'a>(
     {
         return None;
     }
-    let (revision, source_path) = if origin.is_base() {
-        (&changes.revisions.base, file.diff_paths().before)
+    let (revision, source_path) = if origin.is_before() {
+        (&changes.revisions.before_oid, file.diff_paths().before)
     } else {
-        (&changes.revisions.head, path)
+        (&changes.revisions.after_oid, path)
     };
     let range = if start == end {
         format!("L{start}")
@@ -174,13 +175,13 @@ pub(super) fn anchor<'a>(
         return None;
     }
     let (oid, target) = blob.strip_prefix("/blob/")?.split_once('/')?;
-    let link_path = if origin.is_base() {
+    let link_path = if origin.is_before() {
         encode_path(source_path)
     } else {
         recorded.to_owned()
     };
     if (!is_oid(oid) && oid != revision)
-        || (!origin.is_base() && oid != head)
+        || (!origin.is_before() && oid != head)
         || target != format!("{link_path}#{range})")
     {
         return None;
@@ -193,7 +194,7 @@ pub(super) fn anchor<'a>(
         return None;
     }
     let same = pr["headRefOid"] == head
-        && (!origin.is_base() || pr["baseRefOid"] == base)
+        && (!origin.is_before() || pr["baseRefOid"] == base)
         && oid == revision;
     let source = pinned_source(changes, index, origin, revision, source_path);
     let found = source.as_deref().and_then(|s| {
@@ -215,7 +216,7 @@ pub(super) fn anchor<'a>(
             text,
         },
         None => Anchor {
-            origin: LineOrigin::Review,
+            origin: SourceSide::After,
             start: 0,
             end: 0,
             text: body,
@@ -226,7 +227,7 @@ pub(super) fn anchor<'a>(
 fn pinned_source<'a>(
     changes: &'a Changes,
     index: usize,
-    origin: LineOrigin,
+    origin: SourceSide,
     revision: &str,
     path: &str,
 ) -> Option<std::borrow::Cow<'a, str>> {
@@ -234,7 +235,7 @@ fn pinned_source<'a>(
     if let Some(Center::Diff { parsed, .. }) = changes.patches.get(index)
         && let Some(sources) = &parsed.sources
     {
-        let blob = if origin.is_base() {
+        let blob = if origin.is_before() {
             &sources.old
         } else {
             &sources.new

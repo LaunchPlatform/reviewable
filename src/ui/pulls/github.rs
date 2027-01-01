@@ -1,5 +1,5 @@
 //! Pull requests for repositories selected in the desktop GitHub App.
-use super::snapshot::Checkout;
+use super::snapshot::PrComparisonLoader;
 use super::{Changes, Markdown, Pull, PullStatus};
 use crate::github::{Error, MergeMethod, MergeRules, Operation, Repositories};
 use crate::shell::ReviewTime;
@@ -192,8 +192,8 @@ impl Revision {
             plan,
             gate: SubmissionGate::default(),
             number: p.number,
-            base: p.base.clone(),
-            head: p.head.clone(),
+            base: p.base_branch.clone(),
+            head: p.head_oid.clone(),
             draft: p.status == PullStatus::Draft,
             method,
             cleanup,
@@ -256,7 +256,7 @@ pub(super) enum Response {
     MergeWaiting(MergeWait),
     Merged(Option<CleanupReport>),
     BranchDeleted(Option<CleanupReport>),
-    Switched(super::Checkout, Option<CleanupReport>),
+    Switched(super::WorkingTreeSummary, Option<CleanupReport>),
     Reviewed,
     Closed,
     Commented(String, Option<ReviewTime>, Markdown),
@@ -455,10 +455,10 @@ fn pull(p: &Value) -> Option<Pull> {
         avatar_url: avatar_url(&p["author"]),
         identity: author_identity(p),
         trusted: false,
-        base: string(&p["baseRefName"]),
+        base_branch: string(&p["baseRefName"]),
         base_oid: string(&p["baseRefOid"]),
-        branch: string(&p["headRefName"]),
-        head: p["headRefOid"].as_str()?.to_owned(),
+        head_branch: string(&p["headRefName"]),
+        head_oid: p["headRefOid"].as_str()?.to_owned(),
         // The open-only list omits state. Details and lookup require it.
         status: match PullStatus::from_state(p["state"].as_str().unwrap_or("OPEN")) {
             PullStatus::Open if p["isDraft"] == true => PullStatus::Draft,
@@ -523,13 +523,13 @@ pub(super) fn execute(
     req: Request,
     cancel: &AtomicBool,
 ) -> Result<Response, Failure> {
-    execute_with(api, req, &Checkout::default(), cancel)
+    execute_with(api, req, &PrComparisonLoader::default(), cancel)
 }
 
 pub(super) fn execute_with(
     api: Option<&Arc<Repositories>>,
     req: Request,
-    checkout: &Checkout,
+    checkout: &PrComparisonLoader,
     cancel: &AtomicBool,
 ) -> Result<Response, Failure> {
     use crate::diagnostics::{Level, event, scope};
@@ -628,7 +628,7 @@ pub(super) enum MergeWait {
 fn execute_request(
     api: Option<&Arc<Repositories>>,
     req: Request,
-    checkout: &Checkout,
+    checkout: &PrComparisonLoader,
     cancel: &AtomicBool,
 ) -> Result<Response, Failure> {
     let api = api.ok_or(Failure::SignIn)?;
@@ -888,7 +888,7 @@ fn retry_local(
         }
         let (tree, truncated) = crate::worktree::working_tree(root);
         return Ok(Response::Switched(
-            super::Checkout {
+            super::WorkingTreeSummary {
                 branch: branch.default,
                 tree,
                 truncated,
@@ -1111,8 +1111,8 @@ fn manual_cleanup(api: &Repositories, repo: &str, p: &Pull, cancel: &AtomicBool)
     // Optional cleanup permissions must never prevent reading the review.
     if p.status == PullStatus::Merged
         && let BranchState::Present(branch) =
-            check_branch(api, repo, p.number, &p.branch, cancel).ok()?
-        && branch.head == p.head
+            check_branch(api, repo, p.number, &p.head_branch, cancel).ok()?
+        && branch.head == p.head_oid
     {
         return Some(branch);
     }
@@ -1212,7 +1212,8 @@ pub(super) fn inline_comments(
     cancel: &AtomicBool,
     budget: &mut DiagramBudget,
 ) -> Vec<(String, crate::shell::ReviewComment)> {
-    use crate::shell::{LineOrigin, ReviewDraft};
+    use crate::diff::SourceSide;
+    use crate::shell::ReviewDraft;
     let mut comments = Vec::new();
     let line = |v: &Value| {
         v.as_u64()
@@ -1243,25 +1244,24 @@ pub(super) fn inline_comments(
         let (origin, start, end) = if let Some(a) = &anchor {
             (a.origin, a.start, a.end)
         } else if thread["subjectType"] == "FILE" {
-            (LineOrigin::Review, 0, 0)
+            (SourceSide::After, 0, 0)
         } else {
             let Some(end) = line(&thread["line"]) else {
                 continue;
             };
             let origin = match thread["diffSide"].as_str() {
-                Some("LEFT") => LineOrigin::Base,
-                Some("RIGHT") => LineOrigin::Review,
+                Some("LEFT") => SourceSide::Before,
+                Some("RIGHT") => SourceSide::After,
                 _ => continue,
             };
             (origin, line(&thread["startLine"]).unwrap_or(end), end)
         };
-        let oid = if origin.is_base() {
+        let oid = if origin.is_before() {
             &pr["baseRefOid"]
         } else {
             &pr["headRefOid"]
         };
-        let mut draft =
-            ReviewDraft::from_lines(path, start, end, u8::from(!origin.is_base()), origin);
+        let mut draft = ReviewDraft::from_lines(path, start, end, origin);
         draft.address = crate::symbols::line_note_address(oid.as_str(), path, start, end);
         let root = comments.len();
         for node in items(&thread["comments"]["nodes"]) {
@@ -1403,7 +1403,7 @@ fn with_download(
 pub(super) fn validate_ranges(
     api: &Repositories,
     repo: &str,
-    target: &crate::git::review::Target,
+    target: &crate::git::review::PrFetchTarget,
     download: Option<super::ranges::Job>,
     cancel: &AtomicBool,
 ) -> Result<super::ranges::Map, Failure> {
@@ -1420,8 +1420,8 @@ pub(super) fn validate_ranges(
         repository(owner:$owner,name:$name){pullRequest(number:$number){state headRefOid baseRefOid}}}";
     let check = api.request(repo, Operation::Graph(query, Some(target.number)), cancel)?;
     let current = &check.data["data"]["repository"]["pullRequest"];
-    if current["headRefOid"] != target.head
-        || current["baseRefOid"] != target.base
+    if current["headRefOid"] != target.head_oid
+        || current["baseRefOid"] != target.base_oid
         || PullStatus::from_state(current["state"].as_str().unwrap_or_default())
             == PullStatus::Unavailable
     {
@@ -1438,7 +1438,7 @@ fn details(
     n: u64,
     cached: Option<CachedDiff>,
     author: Option<&crate::settings::PrAuthor>,
-    checkout: &Checkout,
+    checkout: &PrComparisonLoader,
     cancel: &AtomicBool,
 ) -> Result<Response, Failure> {
     let metadata = checkout.progress.enter(crate::timing::Phase::Metadata);
@@ -1460,7 +1460,7 @@ fn details(
     let mut ranges = super::ranges::Load::default();
     let changes = match cached {
         Some(diff)
-            if diff.head == current.head
+            if diff.head == current.head_oid
                 && diff.base == current.base_oid
                 && !diff.base.is_empty() =>
         {
@@ -2477,8 +2477,8 @@ mod tests {
             .unwrap()
         };
         let range = compare(Some(&tip));
-        assert_eq!(range.revisions.base, merge);
-        assert_eq!(compare(None).revisions.base, merge);
+        assert_eq!(range.revisions.before_oid, merge);
+        assert_eq!(compare(None).revisions.before_oid, merge);
         assert_eq!(range.files[0].old_path.as_deref(), Some("old.rs"));
         assert_eq!(range.files[0].path, "changed.rs");
         assert_eq!(range.hunks.len(), 1);
@@ -2487,18 +2487,18 @@ mod tests {
 
     #[test]
     fn file_discussion_follows_pinned_source_across_a_rename() {
-        use crate::shell::LineOrigin;
+        use crate::diff::SourceSide;
         let (_dir, changes) = local_comparison();
         let head = "a".repeat(40);
         let base = "b".repeat(40);
         for (side, path, rev, code, origin) in [
-            ("Original", "old.rs", &base, "before", LineOrigin::Base),
-            ("Current", "changed.rs", &head, "after", LineOrigin::Review),
+            ("Before", "old.rs", &base, "before", SourceSide::Before),
+            ("After", "changed.rs", &head, "after", SourceSide::After),
         ] {
             let body = format!(
-                "test\n\n<!-- reviewable-range-v1 {head} {base} {side} 1 2 changed.rs -->\n[{side} L1-L2](https://github.com/org/main/blob/{rev}/{path}#L1-L2)\n\n    context\n    {code}\n\n_[Reviewable](https://github.com/LaunchPlatform/reviewable) used a file comment as a [temporary workaround](https://github.com/LaunchPlatform/reviewable/issues/140) for lines outside the diff._"
+                "test\n\n<!-- reviewable-range-v2 {head} {base} {side} 1 2 changed.rs -->\n[{side} L1-L2](https://github.com/org/main/blob/{rev}/{path}#L1-L2)\n\n    context\n    {code}\n\n_[Reviewable](https://github.com/LaunchPlatform/reviewable) used a file comment as a [temporary workaround](https://github.com/LaunchPlatform/reviewable/issues/140) for lines outside the diff._"
             );
-            let pr = serde_json::json!({"headRefOid":changes.revisions.head,"baseRefOid":changes.revisions.base,
+            let pr = serde_json::json!({"headRefOid":changes.revisions.after_oid,"baseRefOid":changes.revisions.before_oid,
                 "reviewThreads":{"nodes":[{"path":"changed.rs","subjectType":"FILE","line":1,"diffSide":"RIGHT",
                 "comments":{"nodes":[{"id":"a","body":body},{"id":"b","body":"abc"}]}}]}});
             let comments = super::inline_comments(
@@ -2509,13 +2509,24 @@ mod tests {
                 &mut super::DiagramBudget::default(),
             );
             let root = &comments[0].1;
-            assert_eq!((root.start_line, root.end_line, root.lines), (2, 3, origin));
+            assert_eq!(
+                (root.start_line, root.end_line, root.source_side),
+                (2, 3, origin)
+            );
             assert_eq!(root.body, "test");
             assert_eq!(root.github_body.as_ref(), Some(&body));
             assert_eq!(comments[1].1.reply_to, Some(0));
             assert_eq!(comments[1].1.end_line, 3);
             let mut edited = pr.clone();
             for (replacement, expected) in [
+                (
+                    body.replace("reviewable-range-v2", "reviewable-range-v1"),
+                    crate::shell::ReviewSubject::File,
+                ),
+                (
+                    body.replace(&format!("[{side} L1"), "[Original L1"),
+                    crate::shell::ReviewSubject::File,
+                ),
                 (
                     body.replace(code, "missing"),
                     crate::shell::ReviewSubject::OutdatedFile,
@@ -2639,7 +2650,7 @@ mod tests {
                 );
                 assert_eq!(parsed.rows.len(), 4);
                 assert_eq!(parsed.rows[2].left_text.as_deref(), Some("before"));
-                assert_eq!(cache.hunk_marks[0].line, 3);
+                assert_eq!(cache.hunk_marks[0].anchor_line, 3);
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -2724,8 +2735,8 @@ mod tests {
         state.repo = "org/main".into();
         state.git_root = root.to_path_buf();
         state.repositories = Some(Arc::new(super::Repositories::fixture(Stalled {
-            base: changes.revisions.base,
-            head: changes.revisions.head,
+            base: changes.revisions.before_oid,
+            head: changes.revisions.after_oid,
             started,
             resume: Mutex::new(resume),
         })));
@@ -2777,7 +2788,7 @@ mod tests {
             std::sync::Arc::default();
         state.list[0].number = 7;
         state.list[0].base_oid = "base".into();
-        state.list[0].head = "abc".into();
+        state.list[0].head_oid = "abc".into();
         state.repositories = Some(Arc::new(super::Repositories::fixture(OfflineGitHub)));
         let (tx, rx) = mpsc::channel();
         let details = state.details.as_mut().unwrap();
@@ -2923,14 +2934,13 @@ mod tests {
             "changed.rs",
             2,
             4,
-            1,
-            crate::shell::LineOrigin::Review,
+            crate::diff::SourceSide::After,
         );
         assert_eq!(
             ranges[&changes.files[0].path].suggestion(&draft),
             Some((3, 3))
         );
-        pull.head = "different".into();
+        pull.head_oid = "different".into();
         assert!(super::validate_ranges(&api, "org/main", &(&pull).into(), None, &cancel).is_err());
     }
 
@@ -3298,7 +3308,7 @@ fn inline_threads_keep_the_root_and_skip_outdated_ranges() {
     assert_eq!(time.created.to_string(), "2026-02-03T14:15:16Z");
     assert_eq!(time.url, "https://github.com/o/r/pull/1#discussion_r2");
     assert_eq!((reply.start_line, reply.end_line), (5, 8));
-    assert!(reply.lines.is_base());
+    assert!(reply.source_side.is_before());
     assert_eq!(
         reply.address,
         crate::symbols::line_note_address(Some("base"), "f", 5, 8)

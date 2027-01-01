@@ -141,7 +141,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
             event = super::pulls::review_git(ui, pulls, props.git_split_ratio).or(event);
         }
         SideTab::Files if props.review => {
-            if let Some(tree) = pulls.reviewed_tree() {
+            if let Some(tree) = pulls.snapshot_tree() {
                 egui::ScrollArea::both()
                     .id_salt("review-files")
                     .show(ui, |ui| {

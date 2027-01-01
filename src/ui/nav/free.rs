@@ -1,6 +1,6 @@
 //! Preferred columns count grapheme clusters. egui and the copy machinery use
 //! Unicode scalar offsets, so convert only at the rendering and text boundaries.
-use super::{FileView, NavKey};
+use super::{NavKey, ZenDiffView};
 use crate::ui::Center;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -99,16 +99,16 @@ pub(super) fn horizontal(text: &str, col: usize, key: NavKey) -> usize {
     }
 }
 
-pub(in crate::ui) fn source_line(center: &Center, view: FileView, line: u32) -> Option<&str> {
+pub(in crate::ui) fn source_line(center: &Center, view: ZenDiffView, line: u32) -> Option<&str> {
     match center {
         Center::None => None,
         Center::File { lines, .. } => lines
             .get(usize::try_from(line.checked_sub(1)?).ok()?)
             .map(String::as_str),
         Center::Diff { parsed, .. } => {
-            let side = crate::ui::app::nav::diff_side_for_view(view);
+            let side = crate::ui::app::nav::source_side_for_view(view);
             let row = parsed.rows.iter().find(|r| r.line_no(side) == Some(line))?;
-            if view == FileView::SplitLeft {
+            if view == ZenDiffView::SplitBefore {
                 row.left_text.as_deref()
             } else {
                 row.right_text.as_deref()
@@ -118,7 +118,11 @@ pub(in crate::ui) fn source_line(center: &Center, view: FileView, line: u32) -> 
 }
 
 impl Cursor {
-    pub(super) fn excerpt(self, center: &Center, view: FileView) -> Option<crate::shell::Excerpt> {
+    pub(super) fn excerpt(
+        self,
+        center: &Center,
+        view: ZenDiffView,
+    ) -> Option<crate::shell::Excerpt> {
         if self.mode == LineMode::Lines {
             return None;
         }

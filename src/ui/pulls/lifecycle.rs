@@ -152,8 +152,8 @@ impl Change {
                 gate: super::github::SubmissionGate::default(),
                 number: p.number,
                 id: details.review.pull_id.clone(),
-                head: p.head.clone(),
-                base: p.base.clone(),
+                head: p.head_oid.clone(),
+                base: p.base_branch.clone(),
                 status: p.status,
             })
     }
@@ -287,7 +287,7 @@ mod tests {
         ] {
             let mut state = State::sample();
             state.repo = "org/main".into();
-            state.list[0].head = "abc".into();
+            state.list[0].head_oid = "abc".into();
             state.list[0].status = before;
             let mut other = state.list[0].clone();
             other.number = 249;
@@ -369,7 +369,7 @@ mod tests {
         use crate::ui::pulls::Event;
         let mut state = State::sample();
         state.repo = "org/main".into();
-        state.list[0].head = "abc".into();
+        state.list[0].head_oid = "abc".into();
         state.draft = "Unsent comment".into();
         state.repositories = Some(std::sync::Arc::new(Repositories::fixture(GitHub {
             current: open(),

@@ -109,7 +109,9 @@ impl super::CodeState {
     ) -> Option<(&crate::ui::RowGeom, f32)> {
         self.geoms
             .iter()
-            .filter(|g| g.side == side && g.line_no.is_some() && g.rect.intersects(viewport))
+            .filter(|g| {
+                g.display_pane.index() == side && g.line_no.is_some() && g.rect.intersects(viewport)
+            })
             .map(|g| (g, g.galley.rect.width() - (g.rect.right() - g.text_left)))
             .max_by(|a, b| a.1.total_cmp(&b.1))
     }

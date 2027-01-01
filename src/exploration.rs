@@ -50,7 +50,7 @@ impl LineLink {
 const MISSING: &str = "The exact review snapshot is unavailable. Use the selection only.";
 
 /// Materialize just the explicitly selected regular files at the displayed
-/// commit. Run on a worker. Use the pre-rename path for the original side.
+/// commit. Run on a worker. Use the pre-rename path for the Before side.
 ///
 /// # Errors
 /// Fails closed on unavailable revisions, unsafe paths, ignored or missing

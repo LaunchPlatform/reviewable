@@ -14,11 +14,11 @@ pub(crate) enum Retention {
 }
 
 #[derive(Clone)]
-pub(crate) struct Target {
+pub(crate) struct PrFetchTarget {
     pub number: u64,
-    pub branch: String,
-    pub head: String,
-    pub base: String,
+    pub base_branch: String,
+    pub head_oid: String,
+    pub base_oid: String,
 }
 
 pub(crate) struct Store {
@@ -92,7 +92,7 @@ impl Store {
     pub(crate) fn ensure(
         &self,
         url: &str,
-        t: &Target,
+        t: &PrFetchTarget,
         cancel: &AtomicBool,
         progress: &Progress,
     ) -> Result<(), &'static str> {
@@ -100,11 +100,13 @@ impl Store {
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled");
         }
-        if [&t.base, &t.head]
+        if [&t.base_oid, &t.head_oid]
             .iter()
             .any(|id| id.len() != 40 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
-            || gix::validate::reference::name(format!("refs/heads/{}", t.branch).as_str().into())
-                .is_err()
+            || gix::validate::reference::name(
+                format!("refs/heads/{}", t.base_branch).as_str().into(),
+            )
+            .is_err()
         {
             return Err("Invalid PR revision.");
         }
@@ -113,12 +115,12 @@ impl Store {
         let prefix = format!("refs/reviewable/pulls/{}", t.number);
         let specs = [
             format!("+refs/pull/{}/head:{prefix}/head", t.number),
-            format!("+refs/heads/{}:{prefix}/base", t.branch),
+            format!("+refs/heads/{}:{prefix}/base", t.base_branch),
         ];
         let shallow = repo.is_shallow().map_err(|_| HISTORY)?;
-        let complete = available(&t.head) && available(&t.base);
+        let complete = available(&t.head_oid) && available(&t.base_oid);
         if !complete
-            || (shallow && super::merge_base_commit(&self.root, &t.base, &t.head).is_none())
+            || (shallow && super::merge_base_commit(&self.root, &t.base_oid, &t.head_oid).is_none())
         {
             drop(check);
             let _timer = progress.enter(Phase::Fetch);
@@ -143,7 +145,7 @@ impl Store {
             }
             if ["head", "base"]
                 .into_iter()
-                .zip([&t.head, &t.base])
+                .zip([&t.head_oid, &t.base_oid])
                 .any(|(name, id)| {
                     super::commit_id(&self.root, &format!("{prefix}/{name}")).as_ref() != Some(id)
                 })
@@ -348,11 +350,11 @@ mod tests {
         git(&remote, &["update-ref", "refs/pull/5/head", &head]);
         git(&remote, &["update-ref", "refs/heads/main", &base]);
         let cancel = AtomicBool::default();
-        let target = Target {
+        let target = PrFetchTarget {
             number: 5,
-            branch: "main".into(),
-            base: base.clone(),
-            head: head.clone(),
+            base_branch: "main".into(),
+            base_oid: base.clone(),
+            head_oid: head.clone(),
         };
         for retention in [Retention::Session, Retention::Persistent] {
             let store = Store::open(&local, retention).unwrap();
@@ -362,7 +364,7 @@ mod tests {
                     .is_err()
             );
             let mut moved = target.clone();
-            moved.head = "1".repeat(40);
+            moved.head_oid = "1".repeat(40);
             let (tx, rx) = std::sync::mpsc::channel();
             assert_eq!(
                 store.ensure(url, &moved, &cancel, &Progress(Some(tx))),

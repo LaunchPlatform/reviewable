@@ -114,10 +114,10 @@ impl State {
                 p.number == old.number
                     && p.identity == old.identity
                     && p.author == old.author
-                    && p.head == old.head
+                    && p.head_oid == old.head_oid
                     && p.base_oid == old.base_oid
-                    && p.base == old.base
-                    && p.branch == old.branch
+                    && p.base_branch == old.base_branch
+                    && p.head_branch == old.head_branch
                     && (old.status == p.status || (old.status.is_open() && p.status.is_open()))
             })
         });
@@ -466,7 +466,7 @@ mod tests {
         state.select_file(1);
         let mut rows = State::sample().list;
         rows[0].identity = Some(author.clone());
-        rows[0].head = "force-pushed".into();
+        rows[0].head_oid = "force-pushed".into();
 
         state.apply_response(
             &ctx,

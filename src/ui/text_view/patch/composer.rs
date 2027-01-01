@@ -1,6 +1,7 @@
 //! GitHub comments belong to the PR and exact comparison that supplied the lines.
 use super::{DiffMode, PatchState};
-use crate::shell::{LineOrigin, ReviewComment, ReviewDraft};
+use crate::diff::SourceSide;
+use crate::shell::{ReviewComment, ReviewDraft};
 use crate::ui::{GutterDrag, ReviewFlags, review::ReviewUi};
 
 #[derive(Default)]
@@ -14,12 +15,11 @@ pub(super) struct Book {
     flags: ReviewFlags,
 }
 
-pub(super) struct Source<'a> {
+pub(super) struct AnnotationSource<'a> {
     pub path: &'a str,
-    pub before: &'a str,
-    pub base: &'a str,
-
-    pub head: &'a str,
+    pub before_path: &'a str,
+    pub before_oid: &'a str,
+    pub after_oid: &'a str,
 }
 
 impl Book {
@@ -37,7 +37,7 @@ impl Book {
     pub(super) fn annotation_jump(&mut self) -> Option<super::Jump> {
         let comment = self.comments.get(self.threads.jump.take()?)?;
         Some(super::Jump {
-            pane: if comment.lines.is_base() {
+            pane: if comment.source_side.is_before() {
                 super::ContextPane::Before
             } else {
                 super::ContextPane::Current
@@ -138,7 +138,7 @@ impl Book {
                 .get(self.threads.highlight?)
                 .filter(|c| c.path == path)?;
             return Some((
-                if mode == DiffMode::Unified { 0 } else { c.side },
+                crate::ui::CodePane::for_source(mode, c.source_side).index(),
                 c.start_line,
                 c.end_line,
             ));
@@ -148,14 +148,10 @@ impl Book {
         {
             return None;
         }
-        if mode == DiffMode::Unified && draft.lines.is_base() {
+        if mode == DiffMode::Unified && draft.source_side.is_before() {
             return None;
         }
-        let side = if mode == DiffMode::Unified {
-            0
-        } else {
-            draft.side
-        };
+        let side = crate::ui::CodePane::for_source(mode, draft.source_side).index();
         Some((side, draft.start_line, draft.end_line))
     }
     pub(super) fn select_navigation(
@@ -163,7 +159,7 @@ impl Book {
         nav: &mut crate::ui::nav::NavState,
         compose: &mut Option<(crate::shell::ComposerMode, Option<crate::shell::Excerpt>)>,
         drag: Option<(GutterDrag, crate::shell::ComposerMode)>,
-        source: &Source<'_>,
+        source: &AnnotationSource<'_>,
         mode: DiffMode,
         zen: crate::ui::NavMode,
     ) -> Option<(u8, u32, u32)> {
@@ -214,7 +210,7 @@ impl Book {
         &mut self,
         nav: &mut crate::ui::nav::NavState,
         (drag, action): (GutterDrag, crate::shell::ComposerMode),
-        source: &Source<'_>,
+        source: &AnnotationSource<'_>,
         mode: DiffMode,
         zen: crate::ui::NavMode,
     ) {
@@ -259,7 +255,7 @@ impl Book {
     pub(super) fn select(
         &mut self,
         drag: Option<GutterDrag>,
-        source: &Source<'_>,
+        source: &AnnotationSource<'_>,
         mode: DiffMode,
         nav: crate::ui::NavMode,
     ) -> Option<GutterDrag> {
@@ -307,18 +303,12 @@ impl Book {
                 return None;
             }
             let origin = if mode == DiffMode::Split && drag.side == 0 {
-                LineOrigin::Base
+                SourceSide::Before
             } else {
-                LineOrigin::Review
+                SourceSide::After
             };
             self.open(
-                ReviewDraft::from_lines(
-                    source.path,
-                    drag.anchor,
-                    drag.head,
-                    u8::from(!origin.is_base()),
-                    origin,
-                ),
+                ReviewDraft::from_lines(source.path, drag.anchor, drag.head, origin),
                 source,
             );
             let fresh = retry.is_none();
@@ -337,11 +327,11 @@ impl Book {
         None
     }
 
-    fn open(&mut self, mut draft: ReviewDraft, source: &Source<'_>) {
-        let (oid, path) = if draft.lines.is_base() {
-            (source.base, source.before)
+    fn open(&mut self, mut draft: ReviewDraft, source: &AnnotationSource<'_>) {
+        let (oid, path) = if draft.source_side.is_before() {
+            (source.before_oid, source.before_path)
         } else {
-            (source.head, source.path)
+            (source.after_oid, source.path)
         };
         draft.address =
             crate::symbols::line_note_address(Some(oid), path, draft.start_line, draft.end_line);
@@ -357,14 +347,14 @@ impl PatchState {
     pub(in crate::ui) fn update_threads(
         &mut self,
         pull: u64,
-        base: &str,
-        head: &str,
+        before_oid: &str,
+        after_oid: &str,
         viewer_handle: Option<String>,
         incoming: Vec<(String, ReviewComment)>,
     ) {
         let book = self
             .books
-            .entry((pull, base.into(), head.into()))
+            .entry((pull, before_oid.into(), after_oid.into()))
             .or_default();
         book.threads.viewer_handle = viewer_handle;
         let mut positions = Vec::with_capacity(incoming.len());
@@ -450,11 +440,11 @@ impl PatchState {
             book.threads.suggestion = None;
             book.open(
                 draft,
-                &Source {
+                &AnnotationSource {
                     path,
-                    before: before.unwrap_or(path),
-                    base: &key.1,
-                    head: &key.2,
+                    before_path: before.unwrap_or(path),
+                    before_oid: &key.1,
+                    after_oid: &key.2,
                 },
             );
             ctx.request_repaint();
@@ -598,7 +588,7 @@ impl PatchState {
             .books
             .entry((248, String::new(), String::new()))
             .or_default();
-        let mut draft = ReviewDraft::from_lines("src/nav.rs", 1, 1, 1, LineOrigin::Review);
+        let mut draft = ReviewDraft::from_lines("src/nav.rs", 1, 1, SourceSide::After);
         draft.body = "Can we keep the previous shortcut as an alias?".into();
         draft.delivery = crate::shell::Delivery::Sending;
         book.draft = Some(draft);
@@ -614,8 +604,7 @@ impl PatchState {
             "src/nav.rs",
             1,
             2,
-            1,
-            LineOrigin::Review,
+            SourceSide::After,
         ));
         book.start_visual();
     }
@@ -696,17 +685,17 @@ impl PatchState {
 #[test]
 fn review_drafts_follow_the_file_and_revision() {
     let mut book = Book::default();
-    let a = Source {
+    let a = AnnotationSource {
         path: "a.rs",
-        before: "old.rs",
-        base: "abc",
-        head: "def",
+        before_path: "old.rs",
+        before_oid: "abc",
+        after_oid: "def",
     };
-    let b = Source {
+    let b = AnnotationSource {
         path: "b.rs",
-        before: "b.rs",
-        base: "abc",
-        head: "def",
+        before_path: "b.rs",
+        before_oid: "abc",
+        after_oid: "def",
     };
     let drag = || {
         Some(GutterDrag {
@@ -717,11 +706,13 @@ fn review_drafts_follow_the_file_and_revision() {
     };
     book.select(drag(), &a, DiffMode::Unified, crate::ui::NavMode::Off);
     let draft = book.draft.as_mut().unwrap();
-    assert_eq!(draft.side, 1);
+    assert_eq!(draft.source_side, SourceSide::After);
     draft.body = "unfinished".into();
     book.select(drag(), &b, DiffMode::Split, crate::ui::NavMode::Off);
     book.select(None, &a, DiffMode::Split, crate::ui::NavMode::Off);
     assert_eq!(book.draft.as_ref().unwrap().body, "unfinished");
+    assert_eq!(book.span(a.path, None, DiffMode::Split), Some((1, 1, 2)));
+    assert_eq!(book.span(a.path, None, DiffMode::Unified), Some((0, 1, 2)));
 }
 
 #[cfg(test)]
@@ -729,11 +720,11 @@ impl PatchState {
     pub(in crate::ui) fn review_root(
         &self,
         pull: u64,
-        base: &str,
-        head: &str,
+        before_oid: &str,
+        after_oid: &str,
     ) -> Option<&ReviewComment> {
         self.books
-            .get(&(pull, base.into(), head.into()))?
+            .get(&(pull, before_oid.into(), after_oid.into()))?
             .comments
             .first()
     }
@@ -743,11 +734,11 @@ impl PatchState {
 fn zen_hunk_actions_target_review_while_split_is_closing() {
     use crate::ui::{NavMode, nav::NavState};
     let mut book = Book::default();
-    let source = Source {
+    let source = AnnotationSource {
         path: "a.rs",
-        before: "old.rs",
-        base: "base",
-        head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        before_path: "old.rs",
+        before_oid: "base",
+        after_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     };
     let mut nav = NavState::default();
     nav.adopt_line_selection(5, 7);
@@ -760,7 +751,7 @@ fn zen_hunk_actions_target_review_while_split_is_closing() {
         NavMode::Zen,
     );
     let draft = book.draft.unwrap();
-    assert_eq!(draft.lines, LineOrigin::Review);
+    assert_eq!(draft.source_side, SourceSide::After);
     assert!(
         draft
             .address
@@ -773,11 +764,11 @@ fn zen_gutter_keeps_navigation_on_a_typed_draft() {
     use crate::ui::{NavMode, nav::NavState};
     let mut book = Book::default();
     let mut nav = NavState::default();
-    let source = Source {
+    let source = AnnotationSource {
         path: "a.rs",
-        before: "old.rs",
-        base: "base",
-        head: "head",
+        before_path: "old.rs",
+        before_oid: "base",
+        after_oid: "head",
     };
     let select = |book: &mut Book, nav: &mut NavState, side, anchor, head| {
         book.select_navigation(
@@ -796,11 +787,11 @@ fn zen_gutter_keeps_navigation_on_a_typed_draft() {
     select(&mut book, &mut nav, 0, 2, 2);
     assert_eq!(
         nav.line_target(),
-        Some((crate::ui::nav::FileView::SplitLeft, 2, 2))
+        Some((crate::ui::nav::ZenDiffView::SplitBefore, 2, 2))
     );
     let draft = book.draft.as_ref().expect("click opens the line editor");
     assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
-    assert_eq!(draft.lines, LineOrigin::Base);
+    assert_eq!(draft.source_side, SourceSide::Before);
     assert_eq!((draft.start_line, draft.end_line), (2, 2));
     assert!(book.flags.draft_focus);
     // An empty selection outside a review hunk can be replaced by another drag.
@@ -831,11 +822,11 @@ fn zen_tabs_never_hide_a_typed_pr_draft() {
     use crate::shell::ComposerMode;
     use crate::ui::{NavMode, nav::NavKey};
     let mut book = Book::default();
-    let source = Source {
+    let source = AnnotationSource {
         path: "a.rs",
-        before: "a.rs",
-        base: "base",
-        head: "head",
+        before_path: "a.rs",
+        before_oid: "base",
+        after_oid: "head",
     };
     let drag = GutterDrag {
         anchor: 5,
@@ -860,11 +851,11 @@ fn zen_tabs_never_hide_a_typed_pr_draft() {
 #[test]
 fn reselect_after_failed_line_comment_preserves_the_review_draft() {
     let mut book = Book::default();
-    let source = Source {
+    let source = AnnotationSource {
         path: "nav.rs",
-        before: "nav.rs",
-        base: "base",
-        head: "head",
+        before_path: "nav.rs",
+        before_oid: "base",
+        after_oid: "head",
     };
     let select = |book: &mut Book, anchor, head| {
         book.select(
@@ -912,7 +903,7 @@ fn accepting_a_suggestion_reanchors_the_text_without_sending_it() {
     let key = (122, "base".to_string(), "head".to_string());
     let path = "src/ui/app/nav.rs";
     viewer.active_book = Some(key.clone());
-    let mut draft = ReviewDraft::from_lines(path, 1943, 1955, 1, LineOrigin::Review);
+    let mut draft = ReviewDraft::from_lines(path, 1943, 1955, SourceSide::After);
     draft.body = "abc".into();
     draft.delivery = crate::shell::Delivery::Failed("could not be resolved".into());
     viewer.books.entry(key.clone()).or_default().draft = Some(draft);
@@ -944,11 +935,11 @@ fn second_selection_while_sending_keeps_both_drafts_on_failure() {
     use crate::shell::Delivery;
     let mut viewer = PatchState::default();
     let key = (248, "base".into(), "head".into());
-    let source = Source {
+    let source = AnnotationSource {
         path: "lib.rs",
-        before: "lib.rs",
-        base: "base",
-        head: "head",
+        before_path: "lib.rs",
+        before_oid: "base",
+        after_oid: "head",
     };
     let book = viewer.books.entry(key.clone()).or_default();
     let select = |book: &mut Book, line| {

@@ -264,9 +264,9 @@ struct PreparedRepo {
     compare_note: String,
     compare_error: Option<String>,
     history: CommitHistory,
-    review_oid: String,
+    head_oid: String,
     base_oid: String,
-    branch_review_oid: Option<String>,
+    branch_head_oid: Option<String>,
     branch_merge_base_oid: Option<String>,
     trust: crate::analysis::TrustChoice,
     swift_package: trust::SwiftPackage,
@@ -325,8 +325,8 @@ enum CompareCenterResult {
 }
 
 struct PreparedCompareData {
-    diff_base: String,
-    diff_review: String,
+    requested_base: String,
+    requested_head: String,
     compare_kind: crate::git::CompareKind,
     review_branch: String,
     base_branch: String,
@@ -334,7 +334,7 @@ struct PreparedCompareData {
     changes: std::sync::Arc<[ChangedFile]>,
     three_dot: bool,
     compare_note: String,
-    review_oid: String,
+    head_oid: String,
     base_oid: String,
     branch_endpoints: Option<(Option<String>, Option<String>)>,
     commit_stream: Option<Result<crate::git::CommitStream, String>>,
@@ -691,8 +691,8 @@ type HighlightWait = worker::Worker<Option<HighlightDone>>;
 struct HighlightDone {
     generation: u64,
     path: String,
-    base: String,
-    review: String,
+    before_oid: String,
+    after_oid: String,
     file_lines: Option<std::sync::Arc<[String]>>,
     new_side: Option<std::sync::Arc<Highlighted>>,
     old_side: Option<std::sync::Arc<Highlighted>>,
@@ -709,8 +709,8 @@ type ScopeWait = worker::Worker<Option<ScopeDone>>;
 struct ScopeDone {
     generation: u64,
     path: String,
-    base: String,
-    review: String,
+    before_oid: String,
+    after_oid: String,
     file_lines: Option<std::sync::Arc<[String]>>,
     scopes: crate::scope_headers::SideScopes,
 }
@@ -957,11 +957,11 @@ struct Session {
     default_branch: String,
     review_branch: String,
     base_branch: String,
-    diff_review: String,
-    diff_base: String,
-    review_oid: String,
+    requested_head: String,
+    requested_base: String,
+    head_oid: String,
     base_oid: String,
-    branch_review_oid: Option<String>,
+    branch_head_oid: Option<String>,
     branch_merge_base_oid: Option<String>,
     three_dot: bool,
     compare_note: String,
@@ -983,8 +983,8 @@ struct Session {
     highlights: Option<FileHighlights>,
     scope_cache: Option<ScopeCache>,
     highlight_line: Option<u32>,
-    /// Active split-diff pane (`Some(0)` left/base, `Some(1)` right/review) for `highlight_line`.
-    /// `None` defaults to the review pane in split mode and the single pane in unified/file view.
+    /// Active split-diff pane (`Some(0)` left/Before, `Some(1)` right/After) for `highlight_line`.
+    /// `None` defaults to the After pane in split mode and the single pane in unified/file view.
     highlight_side: Option<u8>,
     scroll_line: Option<u32>,
     /// 1-based inclusive viewport row span `(start, end)`. Set by hunk navigation so a
@@ -1080,7 +1080,7 @@ struct DiffCache {
     unified: crate::diff::UnifiedModel,
     mapped_unified: viewer::MappedRows,
     mapped_split: viewer::MappedRows,
-    /// Ordered split indices of rows retained by the unified review side.
+    /// Ordered split indices of rows retained by the unified After side.
     unified_to_split: Vec<usize>,
 }
 
@@ -1089,7 +1089,7 @@ impl DiffCache {
         let marks = &self.hunk_marks;
         index
             .filter(|idx| *idx < marks.len())
-            .or_else(|| marks.iter().position(|mark| mark.line == line))
+            .or_else(|| marks.iter().position(|mark| mark.anchor_line == line))
             .or_else(|| (!marks.is_empty()).then_some(0))
     }
 
@@ -1317,26 +1317,73 @@ struct TextLoc {
     col: usize,
 }
 
+/// Physical placement in the painted layout. Single can show After in
+/// Unified, a standalone file or Before in a deleted-lines popup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CodePane {
+    Single,
+    Left,
+    Right,
+}
+
+impl CodePane {
+    const fn split(index: u8) -> Self {
+        if index == 0 { Self::Left } else { Self::Right }
+    }
+
+    const fn is_split(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
+    /// The navigation cursor encodes split focus, even while changing layout.
+    const fn split_source(index: u8) -> crate::diff::SourceSide {
+        if index == 0 {
+            crate::diff::SourceSide::Before
+        } else {
+            crate::diff::SourceSide::After
+        }
+    }
+
+    fn split_index(side: crate::diff::SourceSide) -> u8 {
+        Self::for_source(DiffMode::Split, side).index()
+    }
+
+    fn for_source(mode: DiffMode, side: crate::diff::SourceSide) -> Self {
+        match (mode, side) {
+            (DiffMode::Unified, _) => Self::Single,
+            (DiffMode::Split, crate::diff::SourceSide::Before) => Self::Left,
+            (DiffMode::Split, crate::diff::SourceSide::After) => Self::Right,
+        }
+    }
+
+    /// Index into the row's spans or the find bar's per-pane state.
+    const fn index(self) -> u8 {
+        match self {
+            Self::Single | Self::Left => 0,
+            Self::Right => 1,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CodeSelection {
     anchor: TextLoc,
     head: TextLoc,
-    /// 0 is the unified view, the file view, or the left side of a split diff.
-    side: u8,
+    display_pane: CodePane,
     dragging: bool,
 }
 
 #[derive(Clone, Copy)]
 struct LocHit {
     loc: TextLoc,
-    side: u8,
+    display_pane: CodePane,
 }
 
 struct RowGeom {
     text_left: f32,
     id: egui::Id,
     row: usize,
-    side: u8,
+    display_pane: CodePane,
     origin: egui::Pos2,
     rect: egui::Rect,
     galley: std::sync::Arc<egui::Galley>,
@@ -1606,7 +1653,7 @@ struct TabSyncKey {
 
 struct TabSyncCache {
     key: TabSyncKey,
-    review_oid: String,
+    head_oid: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

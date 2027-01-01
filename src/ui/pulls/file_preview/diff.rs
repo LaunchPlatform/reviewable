@@ -35,7 +35,7 @@ struct SourceRun {
 
 impl Row {
     fn push_line(&mut self, line: &DiffLine, intraline: &Intraline) {
-        if line.kind == LineKind::Hunk {
+        if line.kind == LineKind::HunkHeader {
             return;
         }
         if self.source.last().is_none_or(|run| run.kind != line.kind) {

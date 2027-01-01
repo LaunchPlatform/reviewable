@@ -50,8 +50,9 @@ impl State {
     fn can_analyze(&self, trust: TrustChoice) -> bool {
         self.trusted_review(trust)
             && self.current().is_some_and(|p| {
-                self.reviewed_oid()
-                    .is_some_and(|oid| oid == p.head || p.commits.iter().any(|(id, _)| id == oid))
+                self.snapshot_oid().is_some_and(|oid| {
+                    oid == p.head_oid || p.commits.iter().any(|(id, _)| id == oid)
+                })
             })
     }
 
@@ -62,17 +63,17 @@ impl State {
         trust: TrustChoice,
     ) {
         if !self.can_analyze(trust) {
-            if self.context.analysis.eligible || self.context.analysis.result.is_some() {
+            if self.source_index.analysis.eligible || self.source_index.analysis.result.is_some() {
                 let viewer = self.viewer.get_mut();
-                if matches!(self.context.analysis.result, Some(Ok(_))) {
+                if matches!(self.source_index.analysis.result, Some(Ok(_))) {
                     viewer.discard_semantic_inspection();
                 }
                 viewer.restore_syntax();
             }
-            self.context.analysis = Analysis::default();
+            self.source_index.analysis = Analysis::default();
             return;
         }
-        if let Some(client) = &self.context.analysis.interactive {
+        if let Some(client) = &self.source_index.analysis.interactive {
             let file = self
                 .browsed_path()
                 .or_else(|| {
@@ -90,7 +91,7 @@ impl State {
                 .map_or("", |view| view.path.target.as_str());
             client.focus.update(file, target);
         }
-        let analysis = &mut self.context.analysis;
+        let analysis = &mut self.source_index.analysis;
         let had_partial = matches!(analysis.result, Some(Ok(_)));
         let mut changed = false;
         analysis.eligible = true;
@@ -135,19 +136,19 @@ impl State {
         if analysis.worker.is_some() || analysis.result.is_some() {
             return;
         }
-        let Some(index) = self.context.index.clone() else {
+        let Some(index) = self.source_index.index.clone() else {
             return;
         };
         let Some(analyzer) = Provider::first(&index, SwiftBuildDescription::Present) else {
             analysis.result = Some(Err("No supported language server for this revision.".into()));
             return;
         };
-        let Some(tree) = self.reviewed_tree().cloned() else {
+        let Some(tree) = self.snapshot_tree().cloned() else {
             return;
         };
-        let oid = self.reviewed_oid().unwrap_or_default().to_owned();
+        let oid = self.snapshot_oid().unwrap_or_default().to_owned();
         let root = root.to_owned();
-        let analysis = &mut self.context.analysis;
+        let analysis = &mut self.source_index.analysis;
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = ctx.clone();
         match Worker::start("review-analysis", ctx.clone(), move |cancel| {
@@ -168,21 +169,21 @@ impl State {
     }
 
     pub(super) fn project_index(&self) -> Option<Arc<SymbolIndex>> {
-        self.reviewed_tree()?;
-        match &self.context.analysis.result {
+        self.snapshot_tree()?;
+        match &self.source_index.analysis.result {
             Some(Ok(index)) => Some(Arc::clone(index)),
-            _ => self.context.index.clone(),
+            _ => self.source_index.index.clone(),
         }
     }
 
     pub(super) fn analysis_status(&self) -> (&'static str, &str) {
-        match &self.context.analysis.result {
-            Some(Ok(_)) if self.context.analysis.worker.is_some() => {
+        match &self.source_index.analysis.result {
+            Some(Ok(_)) if self.source_index.analysis.worker.is_some() => {
                 ("Trusted", "Resolving names for this PR revision")
             }
             Some(Ok(_)) => ("Analyzed", "Language server results for this PR revision"),
             Some(Err(message)) => ("Syntax only", message),
-            None if self.context.analysis.eligible && self.context.error.is_none() => {
+            None if self.source_index.analysis.eligible && self.source_index.error.is_none() => {
                 ("Trusted", "Resolving names for this PR revision")
             }
             None => (
@@ -197,7 +198,7 @@ impl State {
         phase: crate::ui::type_hover::Phase,
     ) -> (&str, Option<f32>) {
         if matches!(phase, crate::ui::type_hover::Phase::Analyzing(_)) {
-            let (detail, fraction) = &self.context.analysis.progress;
+            let (detail, fraction) = &self.source_index.analysis.progress;
             (detail, *fraction)
         } else {
             ("", None)
@@ -205,13 +206,13 @@ impl State {
     }
 
     pub(super) fn active_analyzer(&self) -> Option<AnalyzerKind> {
-        let analysis = &self.context.analysis;
+        let analysis = &self.source_index.analysis;
         analysis.worker.as_ref()?;
         analysis.analyzer
     }
 
     pub(in crate::ui) fn cancel_review_analysis(&mut self) {
-        let analysis = &mut self.context.analysis;
+        let analysis = &mut self.source_index.analysis;
         if analysis.worker.take().is_some() {
             analysis.stages = None;
             analysis.interactive = None;
@@ -365,7 +366,7 @@ mod tests {
             handle: "maya".into(),
         };
         s.list[0].identity = Some(author.clone());
-        s.list[0].head = "a".repeat(40);
+        s.list[0].head_oid = "a".repeat(40);
         s.sync_trust(&[author]);
         s
     }
@@ -375,7 +376,7 @@ mod tests {
         for cancel in [true, false] {
             let mut s = trusted();
             let (tx, rx) = std::sync::mpsc::channel();
-            s.context.analysis.worker = Some(Worker::fixture(Arc::default(), rx));
+            s.source_index.analysis.worker = Some(Worker::fixture(Arc::default(), rx));
             s.viewer.get_mut().inspection_mut().current_path = Some(
                 crate::ui::fixtures::call_path_view("target", &[&["caller"]]),
             );
@@ -396,7 +397,7 @@ mod tests {
     #[test]
     fn revocation_clears_the_partially_enriched_inspection() {
         let mut s = trusted();
-        s.context.analysis.result = Some(Ok(Arc::default()));
+        s.source_index.analysis.result = Some(Ok(Arc::default()));
         s.viewer.get_mut().inspection_mut().current_path = Some(
             crate::ui::fixtures::call_path_view("target", &[&["caller"]]),
         );
@@ -432,7 +433,7 @@ mod tests {
         s.commit = None;
         s.approved_once = true;
         s.sync_trust(&[]);
-        assert!(s.reviewed_oid().is_some());
+        assert!(s.snapshot_oid().is_some());
         assert!(!s.can_analyze(TrustChoice::Trusted));
     }
 
@@ -473,15 +474,15 @@ mod tests {
         session.center = crate::ui::Center::None;
         session.trust = TrustChoice::Trusted;
         app.session = Some(session);
-        let mut s = super::super::context::tests::ready();
+        let mut s = super::super::source_index::tests::ready();
         s.generation = 1;
         s.list[0].identity = Some(s.sample_identity());
         let (client, _reply) = fixture();
         let weak = Arc::downgrade(&client);
         let mut index = SymbolIndex::default();
         index.rust_hover = Some(client);
-        s.context.analysis.result = Some(Ok(Arc::new(index)));
-        s.context.analysis.eligible = true;
+        s.source_index.analysis.result = Some(Ok(Arc::new(index)));
+        s.source_index.analysis.eligible = true;
         s.select_file(0);
         s.remember(app.tabs.active().id);
         app.tabs.active_mut().view = s.snapshot().unwrap();
@@ -520,7 +521,7 @@ mod tests {
             index.rust_hover.as_ref().unwrap(),
             &client.upgrade().unwrap()
         ));
-        assert!(app.pulls.context.analysis.worker.is_none());
+        assert!(app.pulls.source_index.analysis.worker.is_none());
     }
 
     #[test]
@@ -547,7 +548,7 @@ mod tests {
     #[test]
     fn returning_to_a_changed_revision_discards_the_old_analyzer() {
         let (mut app, client) = dependency_tab();
-        app.pulls.list[0].head = "b".repeat(40);
+        app.pulls.list[0].head_oid = "b".repeat(40);
         app.select_tab(0);
         app.poll_background(&egui::Context::default());
         assert!(client.upgrade().is_none());
@@ -560,10 +561,10 @@ mod tests {
         let mut s = trusted();
         let (_result, rx) = std::sync::mpsc::channel();
         let (tx, stages) = std::sync::mpsc::channel();
-        s.context.started = Some(Instant::now());
-        s.context.analysis.worker = Some(Worker::fixture(Arc::default(), rx));
-        s.context.analysis.stages = Some(stages);
-        s.context.analysis.analyzer = Some(AnalyzerKind::Rust);
+        s.source_index.started = Some(Instant::now());
+        s.source_index.analysis.worker = Some(Worker::fixture(Arc::default(), rx));
+        s.source_index.analysis.stages = Some(stages);
+        s.source_index.analysis.analyzer = Some(AnalyzerKind::Rust);
         assert!(tx.send(Update::Stage(AnalyzerKind::Swift)).is_ok());
         s.poll_review_analysis(
             &egui::Context::default(),
@@ -585,13 +586,13 @@ mod tests {
             let mut s = trusted();
             let flag = Arc::new(AtomicBool::default());
             let (tx, rx) = std::sync::mpsc::channel();
-            s.context.analysis.worker = Some(Worker::fixture(Arc::clone(&flag), rx));
-            s.context.started = Some(Instant::now());
-            s.context.analysis.analyzer = Some(AnalyzerKind::Rust);
-            s.context.analysis.eligible = true;
+            s.source_index.analysis.worker = Some(Worker::fixture(Arc::clone(&flag), rx));
+            s.source_index.started = Some(Instant::now());
+            s.source_index.analysis.analyzer = Some(AnalyzerKind::Rust);
+            s.source_index.analysis.eligible = true;
             let (client, _reply) = crate::analysis::hover::fixture();
             let early = Arc::downgrade(&client);
-            s.context.analysis.interactive = Some(client);
+            s.source_index.analysis.interactive = Some(client);
             assert_eq!(
                 s.hover_phase(TrustChoice::Trusted, Duration::ZERO),
                 Some(Phase::Analyzing(AnalyzerKind::Rust))
@@ -682,7 +683,7 @@ mod tests {
         files.insert("src/lib.rs".into(), "mod other;\npub fn caller() { other::make().helper(); }\nfn local() { let number = 42u32; }\nfn make_review() { let item = other::make(); }\n".into());
         let cancel = AtomicBool::default();
         let oid = "a".repeat(40);
-        let index = Arc::new(SymbolIndex::reviewed_tree(
+        let index = Arc::new(SymbolIndex::from_source_tree(
             &files,
             &oid,
             crate::git::review::Retention::Session,
@@ -749,7 +750,7 @@ mod tests {
             "fn demo() { let count = 42usize; }".into(),
         );
         let cancel = AtomicBool::default();
-        let index = SymbolIndex::reviewed_tree(
+        let index = SymbolIndex::from_source_tree(
             &files,
             &"b".repeat(40),
             crate::git::review::Retention::Session,
@@ -796,7 +797,7 @@ mod tests {
         ]);
         let cancel = AtomicBool::default();
         let oid = "a".repeat(40);
-        let index = SymbolIndex::reviewed_tree(
+        let index = SymbolIndex::from_source_tree(
             &files,
             &oid,
             crate::git::review::Retention::Session,
@@ -842,7 +843,7 @@ mod tests {
         );
         let cancel = AtomicBool::default();
         let oid = "a".repeat(40);
-        let index = SymbolIndex::reviewed_tree(
+        let index = SymbolIndex::from_source_tree(
             &files,
             &oid,
             crate::git::review::Retention::Session,

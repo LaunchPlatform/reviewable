@@ -3,8 +3,8 @@ use super::{revision, session};
 
 #[derive(Default)]
 pub(in crate::ui) struct LocalReviews {
-    current: Option<revision::Sources>,
-    comparisons: std::collections::HashMap<revision::Sources, Drafts>,
+    current: Option<revision::IndexRevisions>,
+    comparisons: std::collections::HashMap<revision::IndexRevisions, Drafts>,
     parked: std::collections::HashMap<String, crate::shell::ReviewDraft>,
 }
 

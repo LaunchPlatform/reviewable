@@ -120,7 +120,7 @@ mod tests {
         let changes = Arc::make_mut(&mut details.changes);
         changes.files.reverse();
         changes.patches.clear();
-        fresh.list[0].head = "moved".into();
+        fresh.list[0].head_oid = "moved".into();
         state.install_details(&egui::Context::default(), fresh.list.remove(0), details);
         assert_eq!(state.file, Some(1));
         assert!(state.preview.changes.is_none());

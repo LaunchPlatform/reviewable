@@ -65,8 +65,8 @@ fn build_diff(old: &str, new: &str, context: u32) -> Result<String, GitError> {
         .hunks()
         .map(|hunk| (hunk.before.clone(), hunk.after))
         .collect();
-    let before = side_lines(&input, DiffSide::Before);
-    let after = side_lines(&input, DiffSide::After);
+    let before = side_lines(&input, SourceSide::Before);
+    let after = side_lines(&input, SourceSide::After);
     let text = emit_unified(&before, &after, &changes, context);
     // An empty body is a failed gitoxide diff, not "no changes". The caller
     // falls back to the git binary instead of painting a blank pane.
@@ -84,19 +84,15 @@ fn unified_has_text_line(text: &str) -> bool {
         .any(|line| matches!(line.chars().next(), Some('+' | '-' | ' ')))
 }
 
-#[derive(Clone, Copy)]
-enum DiffSide {
-    Before,
-    After,
-}
+use crate::diff::SourceSide;
 
 fn side_lines<'a>(
     input: &'a gix::diff::blob::InternedInput<&'a str>,
-    side: DiffSide,
+    side: SourceSide,
 ) -> Vec<&'a str> {
     let tokens = match side {
-        DiffSide::Before => &input.before,
-        DiffSide::After => &input.after,
+        SourceSide::Before => &input.before,
+        SourceSide::After => &input.after,
     };
     tokens
         .iter()

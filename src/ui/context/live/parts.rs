@@ -58,10 +58,10 @@ pub(super) fn patch(diff: &ParsedDiff, cancel: &AtomicBool) -> Result<String> {
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled");
         }
-        if line.hunk_break || line.kind == LineKind::Hunk {
+        if line.hunk_break || line.kind == LineKind::HunkHeader {
             in_hunk = false;
         }
-        if line.kind == LineKind::Hunk {
+        if line.kind == LineKind::HunkHeader {
             continue;
         }
         if !changed(line.kind)
@@ -78,10 +78,9 @@ pub(super) fn patch(diff: &ParsedDiff, cancel: &AtomicBool) -> Result<String> {
             return Err(STALE);
         }
         if !in_hunk {
-            let mut rows = diff.lines[i..]
-                .iter()
-                .enumerate()
-                .take_while(|(n, row)| (*n == 0 || !row.hunk_break) && row.kind != LineKind::Hunk);
+            let mut rows = diff.lines[i..].iter().enumerate().take_while(|(n, row)| {
+                (*n == 0 || !row.hunk_break) && row.kind != LineKind::HunkHeader
+            });
             let old = rows.clone().find_map(|(_, l)| l.old_no).unwrap_or(0);
             let new = rows.find_map(|(_, l)| l.new_no).unwrap_or(0);
             let _ = writeln!(out, "@@ -{old} +{new} @@");
@@ -191,10 +190,10 @@ impl PreparedRequest {
         if let Some(path) = &self.path {
             let count = source.split('\n').count();
             if let Some(patch) = self.patch.as_deref().filter(|s| !s.is_empty()) {
-                let side = if self.side == Some(crate::diff::DiffSide::Left) {
-                    "original"
+                let side = if self.side == Some(crate::diff::SourceSide::Before) {
+                    "before"
                 } else {
-                    "reviewed"
+                    "after"
                 };
                 let _ = write!(
                     intro,
@@ -386,7 +385,7 @@ mod tests {
             lines: Some(Range {
                 start: 1,
                 end: 1,
-                base: false,
+                source_side: Some(crate::diff::SourceSide::After),
             }),
         };
         let mut req = request("");

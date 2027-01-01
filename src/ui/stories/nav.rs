@@ -8,7 +8,6 @@ use crate::ui::nav::CommitItem;
 use crate::ui::nav::DEFAULT_PAGE_LINES;
 use crate::ui::nav::FileItem;
 use crate::ui::nav::FileLanding;
-use crate::ui::nav::FileView;
 use crate::ui::nav::HunkItem;
 use crate::ui::nav::NavContext;
 use crate::ui::nav::NavEffect;
@@ -19,6 +18,7 @@ use crate::ui::nav::NavMapEvent;
 use crate::ui::nav::NavState;
 use crate::ui::nav::SelectionAction;
 use crate::ui::nav::TargetView;
+use crate::ui::nav::ZenDiffView;
 use crate::ui::nav::show;
 
 const STORY_BRANCHES: [BranchItem<'static>; 3] = [
@@ -71,7 +71,7 @@ fn cursor_story(keys: &[NavKey]) -> Box<dyn StoryState> {
     let mut fixture = Fixture::new(
         NavLevel::Hunk,
         TargetView::Branches,
-        FileView::Unified,
+        ZenDiffView::Unified,
         SelectionAction::Idle,
     );
     for &key in keys {
@@ -115,7 +115,7 @@ fn cursor_stories() -> Vec<Story> {
                 Box::new(Fixture::new(
                     NavLevel::File,
                     TargetView::Branches,
-                    FileView::Unified,
+                    ZenDiffView::Unified,
                     SelectionAction::Review,
                 ))
             },
@@ -155,7 +155,7 @@ fn diff_and_history() -> Vec<Story> {
                 Box::new(Fixture::new(
                     NavLevel::Hunk,
                     TargetView::Branches,
-                    FileView::Unified,
+                    ZenDiffView::Unified,
                     SelectionAction::Review,
                 ))
             },
@@ -169,7 +169,7 @@ fn diff_and_history() -> Vec<Story> {
                 Box::new(Fixture::new(
                     NavLevel::Hunk,
                     TargetView::Branches,
-                    FileView::SplitRight,
+                    ZenDiffView::SplitAfter,
                     SelectionAction::Review,
                 ))
             },
@@ -183,7 +183,7 @@ fn diff_and_history() -> Vec<Story> {
                 let mut fixture = Fixture::new(
                     NavLevel::Line,
                     TargetView::Branches,
-                    FileView::SplitLeft,
+                    ZenDiffView::SplitBefore,
                     SelectionAction::Idle,
                 );
                 fixture.nav.set_visual_range_for_story(12, 18);
@@ -199,7 +199,7 @@ fn diff_and_history() -> Vec<Story> {
                 let mut fixture = Fixture::new(
                     NavLevel::Selection,
                     TargetView::Branches,
-                    FileView::SplitRight,
+                    ZenDiffView::SplitAfter,
                     SelectionAction::Ask,
                 );
                 fixture.nav.set_visual_range_for_story(12, 18);
@@ -215,7 +215,7 @@ fn diff_and_history() -> Vec<Story> {
                 Box::new(Fixture::new(
                     NavLevel::Target,
                     TargetView::Commits,
-                    FileView::Unified,
+                    ZenDiffView::Unified,
                     SelectionAction::Review,
                 ))
             },
@@ -238,7 +238,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn composer_target(&self) -> Option<(FileView, u32, u32)> {
+    fn composer_target(&self) -> Option<(ZenDiffView, u32, u32)> {
         if self.nav.level() != NavLevel::Hunk {
             return self.nav.line_target();
         }
@@ -249,7 +249,7 @@ impl Fixture {
     fn new(
         level: NavLevel,
         target_view: TargetView,
-        file_view: FileView,
+        file_view: ZenDiffView,
         selection_action: SelectionAction,
     ) -> Self {
         let mut nav = NavState::new();
@@ -408,7 +408,7 @@ impl Fixture {
                     FileLanding::Keep => {}
                 }
             }
-            NavEffect::SetFileView {
+            NavEffect::SetZenDiffView {
                 anchor_line,
                 focus_hunk,
                 ..

@@ -93,10 +93,10 @@ fn tab_menu(
         ui.ctx().copy_text(view.path.clone());
     }
     if view.pull.is_some()
-        && !view.review.is_empty()
+        && !view.requested_head.is_empty()
         && menu_item(ui, "git-commit", "Copy revision")
     {
-        ui.ctx().copy_text(view.review.clone());
+        ui.ctx().copy_text(view.requested_head.clone());
     }
     if menu_item(ui, "tabs", "Duplicate tab") {
         return Some(TabAction::Duplicate);
@@ -397,8 +397,8 @@ fn collect_tab_hits(
                 {
                     ui.strong(format!("PR #{n} · {}", pull.title));
                     ui.label(format!("{} · {}", pull.repository, pull.branch));
-                    if !view.review.is_empty() {
-                        ui.monospace(&view.review);
+                    if !view.requested_head.is_empty() {
+                        ui.monospace(&view.requested_head);
                     }
                 }
                 if view.path.is_empty() || view.pull.is_none() {

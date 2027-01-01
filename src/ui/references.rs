@@ -543,7 +543,7 @@ pub(super) fn line_target(
         super::Center::Diff { .. } => {
             let oid = match pane {
                 ContextPane::Before => session.before_oid()?,
-                ContextPane::Current => &session.review_oid,
+                ContextPane::Current => &session.head_oid,
             };
             crate::shell::ReferenceSource::Commit(oid.to_owned())
         }

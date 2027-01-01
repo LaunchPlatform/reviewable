@@ -102,7 +102,7 @@ pub(in crate::ui) enum HunkColorKind {
     /// Pure deletion. Split mode paints this as removed rows on the left bar.
     /// Unified mode keeps `row_span` at 0 and paints a margin square instead.
     Delete,
-    /// Unified replacement. The band covers the added rows the review column shows.
+    /// Unified replacement. The band covers the added rows the After pane shows.
     /// `removed` is a square just outside the top-left of that bar.
     Modified { added: usize, removed: usize },
     /// Context-only `@@` section with no added or removed lines.
@@ -128,7 +128,7 @@ pub(in crate::ui) struct MinimapHunk {
     pub(in crate::ui) removed_lines: usize,
     /// Color category reflecting add/delete/mixed state.
     pub(in crate::ui) kind: HunkColorKind,
-    /// Source line identifier matching [`crate::diff::HunkMark::line`] / `hunk_at`.
+    /// Source line identifier matching [`crate::diff::HunkMark::anchor_line`] / `hunk_at`.
     pub(in crate::ui) target_line: u32,
     /// Source line shown in this bar's hover tooltip (side-specific in split mode).
     pub(in crate::ui) display_line: u32,
@@ -273,7 +273,7 @@ fn build_unified<T: FnMut()>(
             let row = &model.rows[row_idx];
             let tokens = match row.kind {
                 LineKind::Added | LineKind::Context => line_tokens(new_side, row.new_no),
-                LineKind::Hunk | LineKind::Removed => &[],
+                LineKind::HunkHeader | LineKind::Removed => &[],
             };
             RowVisual {
                 kind: Some(row.kind),
@@ -336,10 +336,10 @@ fn build_split<T: FnMut()>(
         on_tick,
         |row_idx| {
             let row = &parsed.rows[row_idx];
-            let is_hunk = matches!(row.left_kind, Some(LineKind::Hunk));
+            let is_hunk = matches!(row.left_kind, Some(LineKind::HunkHeader));
             RowVisual {
                 kind: if is_hunk {
-                    Some(LineKind::Hunk)
+                    Some(LineKind::HunkHeader)
                 } else {
                     row.right_kind
                 },
@@ -442,8 +442,8 @@ fn unified_hunks(regions: &[HunkRegion], model: &UnifiedModel) -> Vec<MinimapHun
                 added_lines: region.added_lines,
                 removed_lines: region.removed_lines,
                 kind,
-                target_line: region.mark.line,
-                display_line: region.mark.line,
+                target_line: region.mark.anchor_line,
+                display_line: region.mark.anchor_line,
                 target_row: hunk_scroll_row(&region.mark, DiffLayout::Unified),
                 target_nav,
             }
@@ -457,7 +457,7 @@ fn split_hunks(regions: &[HunkRegion]) -> (Vec<MinimapHunk>, Vec<MinimapHunk>) {
     let mut right = Vec::new();
     for (index, region) in regions.iter().enumerate() {
         let target_row = hunk_scroll_row(&region.mark, DiffLayout::Split);
-        let target_nav = Some(region.mark.line);
+        let target_nav = Some(region.mark.anchor_line);
         if region.removed_lines > 0
             && let Some(start_row) = region.split_left_start
         {
@@ -471,8 +471,8 @@ fn split_hunks(regions: &[HunkRegion]) -> (Vec<MinimapHunk>, Vec<MinimapHunk>) {
                 added_lines: region.added_lines,
                 removed_lines: region.removed_lines,
                 kind: HunkColorKind::Delete,
-                target_line: region.mark.line,
-                display_line: region.split_left_line.unwrap_or(region.mark.line),
+                target_line: region.mark.anchor_line,
+                display_line: region.split_left_line.unwrap_or(region.mark.anchor_line),
                 target_row,
                 target_nav,
             });
@@ -490,8 +490,8 @@ fn split_hunks(regions: &[HunkRegion]) -> (Vec<MinimapHunk>, Vec<MinimapHunk>) {
                 added_lines: region.added_lines,
                 removed_lines: region.removed_lines,
                 kind: HunkColorKind::Add,
-                target_line: region.mark.line,
-                display_line: region.split_right_line.unwrap_or(region.mark.line),
+                target_line: region.mark.anchor_line,
+                display_line: region.split_right_line.unwrap_or(region.mark.anchor_line),
                 target_row,
                 target_nav,
             });
@@ -506,8 +506,8 @@ fn split_hunks(regions: &[HunkRegion]) -> (Vec<MinimapHunk>, Vec<MinimapHunk>) {
                 added_lines: 0,
                 removed_lines: 0,
                 kind: HunkColorKind::Context,
-                target_line: region.mark.line,
-                display_line: region.mark.line,
+                target_line: region.mark.anchor_line,
+                display_line: region.mark.anchor_line,
                 target_row,
                 target_nav,
             };
@@ -680,14 +680,14 @@ fn row_bg_color(kind: Option<LineKind>, shade: Shade) -> egui::Color32 {
         Shade::Dark => match kind {
             Some(LineKind::Added) => BG_ADDED,
             Some(LineKind::Removed) => BG_REMOVED,
-            Some(LineKind::Hunk) => BG_HUNK_HEADER,
+            Some(LineKind::HunkHeader) => BG_HUNK_HEADER,
             Some(LineKind::Context) => BG_SURFACE,
             None => BG_SPLIT_PAD,
         },
         Shade::Light => match kind {
             Some(LineKind::Added) => egui::Color32::from_rgb(220, 248, 228),
             Some(LineKind::Removed) => egui::Color32::from_rgb(255, 232, 230),
-            Some(LineKind::Hunk) => egui::Color32::from_rgb(226, 236, 252),
+            Some(LineKind::HunkHeader) => egui::Color32::from_rgb(226, 236, 252),
             Some(LineKind::Context) => bitmap_ground(shade),
             None => egui::Color32::from_rgb(236, 238, 242),
         },
@@ -704,13 +704,13 @@ fn row_fallback_fg(kind: Option<LineKind>, shade: Shade) -> egui::Color32 {
         Shade::Dark => match kind {
             Some(LineKind::Added) => FG_ADDED,
             Some(LineKind::Removed) => FG_REMOVED,
-            Some(LineKind::Hunk) => FG_HUNK_HEADER,
+            Some(LineKind::HunkHeader) => FG_HUNK_HEADER,
             Some(LineKind::Context) | None => FG_CONTEXT,
         },
         Shade::Light => match kind {
             Some(LineKind::Added) => egui::Color32::from_rgb(20, 90, 48),
             Some(LineKind::Removed) => egui::Color32::from_rgb(140, 40, 48),
-            Some(LineKind::Hunk) => egui::Color32::from_rgb(40, 64, 120),
+            Some(LineKind::HunkHeader) => egui::Color32::from_rgb(40, 64, 120),
             Some(LineKind::Context) | None => egui::Color32::from_rgb(36, 41, 46),
         },
     }
@@ -1749,7 +1749,7 @@ mod tests {
         assert_eq!(hunks[0].row_span, 0);
         let img = &data.bars[0].image;
         let width = img.size[0];
-        // The review line that carries the deletion square stays a context row.
+        // The After line that carries the deletion square stays a context row.
         assert_eq!(img.pixels[width - 1], BG_SURFACE);
         assert_ne!(img.pixels[0], BG_REMOVED);
     }

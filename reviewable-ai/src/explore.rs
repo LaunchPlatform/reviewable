@@ -18,10 +18,10 @@ pub const MAX_SOURCE: usize = 256 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Side {
-    /// Original lines.
+    /// Before lines.
     Before,
-    /// Reviewed lines.
-    Review,
+    /// After lines.
+    After,
 }
 
 /// Revision captured by the host at the time the user opened the review.

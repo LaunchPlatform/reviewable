@@ -809,7 +809,7 @@ fn paint_bar(
 enum MarginDeletion {
     /// Square at the top-left of the added-line bar, outside that bar.
     Replacement,
-    /// No added rows. The square sits on the review line that follows the gap.
+    /// No added rows. The square sits on the After line that follows the gap.
     Pure,
 }
 

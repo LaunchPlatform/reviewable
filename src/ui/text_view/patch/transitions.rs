@@ -223,7 +223,10 @@ fn header_switch_keeps_the_scrolled_review_row_across_a_deletion() {
             .code
             .geoms
             .iter()
-            .find(|g| g.side == right && g.rect.bottom() > viewer.code.viewport.unwrap().top())
+            .find(|g| {
+                g.display_pane.index() == right
+                    && g.rect.bottom() > viewer.code.viewport.unwrap().top()
+            })
             .unwrap()
             .line_no
     };

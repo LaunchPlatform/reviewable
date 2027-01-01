@@ -320,21 +320,40 @@ fn greet() {
 fn double_click_inside_show_cursor_selects_that_word_only() {
     let text = "self.show_cursor(";
     let inside = text.find("show_cursor").unwrap() + 2;
-    let selection = super::selection::word_selection(text, inside, 0, 0).unwrap();
+    let selection =
+        super::selection::word_selection(text, inside, 0, crate::ui::CodePane::Single).unwrap();
     assert!(!selection.dragging);
     assert_eq!(
         super::selection::range_text(&[text], selection.anchor, selection.head),
         "show_cursor"
     );
-    let self_word = super::selection::word_selection(text, 1, 0, 0).unwrap();
+    let self_word =
+        super::selection::word_selection(text, 1, 0, crate::ui::CodePane::Single).unwrap();
     assert_eq!(
         super::selection::range_text(&[text], self_word.anchor, self_word.head),
         "self"
     );
-    assert!(super::selection::word_selection(text, text.find('.').unwrap(), 0, 0).is_none());
-    assert!(super::selection::word_selection(text, text.find('(').unwrap(), 0, 0).is_none());
+    assert!(
+        super::selection::word_selection(
+            text,
+            text.find('.').unwrap(),
+            0,
+            crate::ui::CodePane::Single
+        )
+        .is_none()
+    );
+    assert!(
+        super::selection::word_selection(
+            text,
+            text.find('(').unwrap(),
+            0,
+            crate::ui::CodePane::Single
+        )
+        .is_none()
+    );
     let unicode = "名前_2";
-    let wide = super::selection::word_selection(unicode, 1, 0, 0).unwrap();
+    let wide =
+        super::selection::word_selection(unicode, 1, 0, crate::ui::CodePane::Single).unwrap();
     assert_eq!(
         super::selection::range_text(&[unicode], wide.anchor, wide.head),
         "名前_2"
@@ -434,7 +453,7 @@ fn hover_geom(
         text_left: origin.x,
         id: egui::Id::NULL,
         row: 0,
-        side,
+        display_pane: crate::ui::CodePane::split(side),
         origin,
         rect: egui::Rect::from_min_size(
             egui::pos2(0.0, origin.y - 1.0),
@@ -590,7 +609,7 @@ fn hunk_reveal_scrolls_to_the_mapped_row() {
     let mut marks = crate::diff::hunk_marks(&parsed.lines);
     let oid = "0123456789abcdef0123456789abcdef01234567";
     for mark in &mut marks {
-        mark.address = reviewable_model::line_address(Some(oid), "src/a.rs", mark.line);
+        mark.address = reviewable_model::line_address(Some(oid), "src/a.rs", mark.anchor_line);
     }
     let unified = crate::diff::unified_model(&parsed.lines);
     let rows = unified.rows.len();
@@ -601,19 +620,19 @@ fn hunk_reveal_scrolls_to_the_mapped_row() {
             break;
         };
         let address = reviewable_model::address::parse(&mark.address).unwrap();
-        assert_eq!(address.line(), Some(mark.line));
+        assert_eq!(address.line(), Some(mark.anchor_line));
         assert!(mark.address.starts_with("reviewable://commit/"));
         let cmd = crate::ui::app::events::hunk_reveal(
             &parsed,
             mark,
             None,
-            crate::ui::nav::FileView::Unified,
+            crate::ui::nav::ZenDiffView::Unified,
             Some(&unified),
         );
         let crate::ui::Cmd::RevealHunk { line, row, nav, .. } = cmd else {
             panic!("hunk buttons reveal a viewport row");
         };
-        assert_eq!(line, mark.line);
+        assert_eq!(line, mark.anchor_line);
         assert_eq!(nav, unified.rows[mark.unified_row].new_no);
         let index = super::document::scrolled_row(row, rows).unwrap();
         assert_eq!(index, mark.unified_row);
@@ -622,12 +641,12 @@ fn hunk_reveal_scrolls_to_the_mapped_row() {
             crate::diff::hunk_scroll_row(mark, crate::diff::DiffLayout::Unified)
         );
         landed.push(index);
-        current = mark.line;
+        current = mark.anchor_line;
     }
     assert_eq!(landed, vec![0, 2, 4]);
-    let beta = marks.iter().find(|mark| mark.line == 40).unwrap();
+    let beta = marks.iter().find(|mark| mark.anchor_line == 40).unwrap();
     assert_ne!(
-        super::document::scrolled_row(beta.line, rows),
+        super::document::scrolled_row(beta.anchor_line, rows),
         Some(beta.unified_row)
     );
 
@@ -635,19 +654,19 @@ fn hunk_reveal_scrolls_to_the_mapped_row() {
         &parsed,
         &marks[1],
         Some(1),
-        crate::ui::nav::FileView::SplitRight,
+        crate::ui::nav::ZenDiffView::SplitAfter,
         None,
     );
     let crate::ui::Cmd::RevealHunk { row, nav, side, .. } = split else {
         panic!("split reveal");
     };
-    assert_eq!(nav, Some(marks[1].line));
+    assert_eq!(nav, Some(marks[1].anchor_line));
     assert_eq!(side, Some(1));
     assert_eq!(
         super::document::scrolled_row(row, parsed.rows.len()),
         Some(marks[1].split_row)
     );
-    assert_ne!(marks[1].split_row, crate::idx(marks[1].line) - 1);
+    assert_ne!(marks[1].split_row, crate::idx(marks[1].anchor_line) - 1);
 }
 
 #[test]
@@ -680,13 +699,13 @@ fn next_on_a_full_file_diff_leaves_the_first_hunk() {
             &parsed,
             mark,
             None,
-            crate::ui::nav::FileView::Unified,
+            crate::ui::nav::ZenDiffView::Unified,
             Some(&unified),
         );
         let crate::ui::Cmd::RevealHunk { line, row, .. } = cmd else {
             panic!("next hunk reveals a row");
         };
-        assert_eq!(line, mark.line);
+        assert_eq!(line, mark.anchor_line);
         let index = super::document::scrolled_row(row, rows).unwrap();
         assert_eq!(index, mark.unified_row);
         landed.push((line, index));
@@ -708,7 +727,7 @@ fn next_on_a_full_file_diff_leaves_the_first_hunk() {
         &parsed,
         &marks[1],
         Some(1),
-        crate::ui::nav::FileView::SplitRight,
+        crate::ui::nav::ZenDiffView::SplitAfter,
         None,
     );
     let crate::ui::Cmd::RevealHunk { row, .. } = split else {
@@ -734,23 +753,23 @@ fn next_and_previous_cycle_three_hunks() {
     let parsed = crate::diff::parse_unified(diff);
     let marks = crate::diff::hunk_marks(&parsed.lines);
     assert_eq!(marks.len(), 3);
-    let from_last = crate::diff::next_hunk(&marks, marks[2].line).unwrap();
-    assert_eq!(from_last.line, marks[0].line);
+    let from_last = crate::diff::next_hunk(&marks, marks[2].anchor_line).unwrap();
+    assert_eq!(from_last.anchor_line, marks[0].anchor_line);
     assert_ne!(from_last.unified_row, marks[2].unified_row);
-    let from_first = crate::diff::prev_hunk(&marks, marks[0].line).unwrap();
-    assert_eq!(from_first.line, marks[2].line);
+    let from_first = crate::diff::prev_hunk(&marks, marks[0].anchor_line).unwrap();
+    assert_eq!(from_first.anchor_line, marks[2].anchor_line);
     assert_ne!(from_first.split_row, marks[0].split_row);
 
     let one =
         crate::diff::hunk_marks(&crate::diff::parse_unified("@@ -4,1 +4,1 @@\n only\n").lines);
     assert_eq!(one.len(), 1);
     assert_eq!(
-        crate::diff::next_hunk(&one, one[0].line).map(|mark| mark.line),
-        Some(one[0].line)
+        crate::diff::next_hunk(&one, one[0].anchor_line).map(|mark| mark.anchor_line),
+        Some(one[0].anchor_line)
     );
     assert_eq!(
-        crate::diff::prev_hunk(&one, one[0].line).map(|mark| mark.line),
-        Some(one[0].line)
+        crate::diff::prev_hunk(&one, one[0].anchor_line).map(|mark| mark.anchor_line),
+        Some(one[0].anchor_line)
     );
 }
 
@@ -1013,11 +1032,11 @@ fn open_file_app() -> crate::ui::ReviewApp {
         default_branch: "main".to_owned(),
         review_branch: "main".to_owned(),
         base_branch: "main".to_owned(),
-        diff_review: "main".to_owned(),
-        diff_base: "main".to_owned(),
-        review_oid: String::new(),
+        requested_head: "main".to_owned(),
+        requested_base: "main".to_owned(),
+        head_oid: String::new(),
         base_oid: String::new(),
-        branch_review_oid: None,
+        branch_head_oid: None,
         branch_merge_base_oid: None,
         three_dot: false,
         compare_note: String::new(),
@@ -1244,7 +1263,7 @@ fn check_gutter_draft(
         .draft
         .as_ref()
         .expect("a gutter selection opens a note draft");
-    assert_eq!(draft.lines, crate::shell::LineOrigin::Review);
+    assert_eq!(draft.source_side, crate::diff::SourceSide::After);
     assert_eq!(draft.editor, editor);
     assert_eq!(draft.path, "src/demo.rs");
     assert_eq!((draft.start_line, draft.end_line), (1, last));
@@ -1783,7 +1802,7 @@ fn third() -> bool {
 }
 
 #[test]
-fn split_occurrence_ignores_a_base_line_that_reuses_the_number() {
+fn split_occurrence_ignores_a_unified_before_line_that_reuses_the_number() {
     let source = "\
 pub enum DeferredNavLoad {
     Branch(String),
@@ -1862,7 +1881,7 @@ fn open(load: DeferredNavLoad) {
     assert_ne!(
         index.line_text(path, shifted_number),
         Some(enum_line_text),
-        "the base pane's number is not the indexed line"
+        "the Before pane's number is not the indexed line"
     );
     let both = wash_fills_indexed(
         path,
@@ -2642,8 +2661,8 @@ fn diff_cache_matches_fresh_models_and_viewer_layout_reuses_cache_across_frames(
 
 #[test]
 fn a_left_scope_flash_stays_on_the_base_gutter_line() {
-    // The function's base line is 4 and its review line is 5. The comment
-    // above it is review line 4. A left click must light the function.
+    // The function's Before line is 4 and its After line is 5. The comment
+    // above it is After line 4. A left click must light the function.
     let function = [
         context_span(4, 5, "pub fn read_file() {"),
         context_span(5, 5, "pub fn read_file() {"),
@@ -2651,7 +2670,7 @@ fn a_left_scope_flash_stays_on_the_base_gutter_line() {
     let left_flash = pulse_strokes(&function, Some((Some(0), 4, 1.0)), None, None);
     assert!(
         left_flash.iter().any(|rect| rect.center().x < 400.0),
-        "the left pane flashes base line 4, got {left_flash:?}"
+        "the left pane flashes Before line 4, got {left_flash:?}"
     );
     assert!(
         left_flash.iter().all(|rect| rect.center().x < 400.0),
@@ -2666,7 +2685,7 @@ fn a_left_scope_flash_stays_on_the_base_gutter_line() {
     assert_eq!(
         comment_flash,
         Vec::<egui::Rect>::new(),
-        "the review line 4 is not the left definition"
+        "the After line 4 is not the left definition"
     );
 
     let outline = pulse_strokes(&function, None, Some(4), Some(0));
@@ -2682,11 +2701,11 @@ fn a_left_scope_flash_stays_on_the_base_gutter_line() {
     let right_flash = pulse_strokes(&function, Some((Some(1), 5, 1.0)), None, None);
     assert!(
         right_flash.iter().any(|rect| rect.center().x > 400.0),
-        "the right pane flashes review line 5, got {right_flash:?}"
+        "the right pane flashes After line 5, got {right_flash:?}"
     );
     assert!(
         right_flash.iter().all(|rect| rect.center().x > 400.0),
-        "the left pane does not flash the review line, got {right_flash:?}"
+        "the left pane does not flash the After line, got {right_flash:?}"
     );
 }
 
@@ -2845,11 +2864,11 @@ fn split_highlight_matches_only_active_pane_and_unified_matches_single_pane() {
     // Unspecified side defaults to the right (review) pane in split mode.
     assert!(
         line_highlight_matches(DiffLayout::Split, 1, Some(4), None, Some(4)),
-        "unspecified side in split mode defaults to review pane"
+        "unspecified side in split mode defaults to After pane"
     );
     assert!(
         !line_highlight_matches(DiffLayout::Split, 0, Some(4), None, Some(4)),
-        "unspecified side in split mode must not highlight base pane"
+        "unspecified side in split mode must not highlight Before pane"
     );
 
     // Unified / single-pane views ignore split side targeting.
@@ -2883,7 +2902,7 @@ fn explicit_reference_side_wins_even_when_both_lines_contain_the_name() {
             Some((start, start + 4)),
             Some(side),
         );
-        assert_eq!(selected.side, side);
+        assert_eq!(selected.display_pane.index(), side);
         assert_eq!(selected.anchor.col, start);
         assert_eq!(selected.head.col, start + 4);
     }
@@ -3164,7 +3183,7 @@ fn minimap_comment_click_tracks_live_threads_on_each_side_of_a_replacement() {
             .iter()
             .any(|cmd| is_hunk(cmd) || is_comment(cmd))
     );
-    app.comments[0].lines = crate::shell::LineOrigin::Base;
+    app.comments[0].source_side = crate::diff::SourceSide::Before;
     assert!(click(&mut app, 58., 14., 1.3).iter().any(is_comment));
     assert!(click(&mut app, 20., 7.5, 1.4).iter().any(is_hunk));
     app.comments.clear();
@@ -3223,10 +3242,8 @@ fn inline_comments_keep_minimap_viewport_and_scrub_aligned_with_code_rows() {
     let total_rows = 100usize;
     let mapped = crate::ui::viewer::map_file(total_rows);
     let attachments = vec![crate::ui::viewer::LineAttachment {
-        side: 0,
         end_line: 10,
-
-        lines: crate::shell::LineOrigin::Review,
+        source_side: crate::diff::SourceSide::After,
         order: 0,
         key: 1,
         editing: false,
@@ -3275,7 +3292,7 @@ fn minimap_scroll_to_row_preserves_selection_and_does_not_flash_highlight() {
     let selection = crate::ui::CodeSelection {
         anchor: crate::ui::TextLoc { row: 0, col: 0 },
         head: crate::ui::TextLoc { row: 0, col: 4 },
-        side: 0,
+        display_pane: crate::ui::CodePane::Single,
         dragging: false,
     };
     app.code.selection = Some(selection);
@@ -3773,13 +3790,13 @@ fn painted_split_width(app: &crate::ui::ReviewApp) -> f32 {
         .code
         .geoms
         .iter()
-        .find(|geom| geom.row == 1 && geom.side == 0)
+        .find(|geom| geom.row == 1 && geom.display_pane.index() == 0)
         .expect("left pane");
     let right = app
         .code
         .geoms
         .iter()
-        .find(|geom| geom.row == 1 && geom.side == 1)
+        .find(|geom| geom.row == 1 && geom.display_pane.index() == 1)
         .expect("right pane");
     right.rect.right() - left.rect.left()
 }
@@ -3789,7 +3806,7 @@ fn review_text_shift(app: &crate::ui::ReviewApp) -> f32 {
         .code
         .geoms
         .iter()
-        .find(|geom| geom.row == 1 && geom.side == 1)
+        .find(|geom| geom.row == 1 && geom.display_pane.index() == 1)
         .expect("right pane");
     right.origin.x - right.rect.left() - super::GUTTER_W
 }
@@ -4385,7 +4402,7 @@ fn check_long_thread(line: u32) {
         path,
         "first\nsecond\n",
     ));
-    let body = "A long review line that wraps several times in a narrow pane. ".repeat(3);
+    let body = "A long After line that wraps several times in a narrow pane. ".repeat(3);
     app.comments.push(crate::ui::fixtures::note(
         path,
         line,
@@ -5209,7 +5226,7 @@ fn check_hunk_hover(mode: crate::ui::DiffMode, ratio: f32) {
                 .code
                 .geoms
                 .iter()
-                .find(|r| r.side == side && r.line_no == Some(1))
+                .find(|r| r.display_pane.index() == side && r.line_no == Some(1))
                 .unwrap();
             egui::Rect::from_x_y_ranges(row.rect.left()..=row.text_left, row.rect.y_range())
         };
@@ -5289,7 +5306,7 @@ fn hunk_toolbar_never_blocks_a_drag_from_a_collapsed_pane() {
             .code
             .geoms
             .iter()
-            .find(|r| r.side == 0 && r.line_no == Some(line))
+            .find(|r| r.display_pane.index() == 0 && r.line_no == Some(line))
             .unwrap();
         egui::pos2(row.rect.left() + 50., row.rect.center().y)
     };

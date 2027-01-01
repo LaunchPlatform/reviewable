@@ -156,7 +156,7 @@ fn check_pane(
         assert_eq!(path, &site.path);
         assert_eq!(session.highlight_line, Some(site.line));
         let selection = app.code.selection.expect("selected reference");
-        assert_eq!(selection.side, side);
+        assert_eq!(selection.display_pane.index(), side);
         let row = &parsed.rows[selection.anchor.row];
         let line = if side == 0 { row.left_no } else { row.right_no };
         assert_eq!(line, Some(site.line));
@@ -288,7 +288,7 @@ fn moving_a_branch_rejects_the_saved_diff_tab_and_preserves_the_active_view() {
     app.code.selection = Some(crate::ui::CodeSelection {
         anchor: crate::ui::TextLoc { row: 0, col: 0 },
         head: crate::ui::TextLoc { row: 0, col: 3 },
-        side: 0,
+        display_pane: crate::ui::CodePane::Single,
         dragging: false,
     });
     app.apply(Cmd::Change {
@@ -355,7 +355,10 @@ fn module_segments_jump_to_the_start_of_the_file_in_the_clicked_revision() {
             wait_for_sources(&mut app, &ctx);
             let view = app.capture();
             assert_eq!(view.path, path);
-            assert_eq!(view.highlight_side, Some(side));
+            assert_eq!(
+                view.highlight_source,
+                Some(crate::ui::CodePane::split_source(side))
+            );
             assert_eq!(view.line, 1);
             assert_eq!(app.tabs.active().view.address, address);
             let target = view.reference.unwrap();

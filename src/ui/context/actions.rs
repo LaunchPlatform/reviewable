@@ -224,7 +224,7 @@ impl Actions {
             }
             "annotate" if self.current.is_none() => {
                 let scope = Range {
-                    base: false,
+                    source_side: Some(crate::diff::SourceSide::After),
                     start: 1,
                     end: u32::MAX,
                 };
@@ -451,7 +451,7 @@ mod tests {
             &args,
             "one\ncheck()\none",
             &Range {
-                base: false,
+                source_side: Some(crate::diff::SourceSide::After),
                 start: 9,
                 end: 11,
             },

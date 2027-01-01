@@ -1,6 +1,6 @@
 //! Resolve citations once on the answer worker. History, display and Markdown
 //! copy all use the same absolute destinations, even after a tab switch.
-use super::DiffSide;
+use super::SourceSide;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use reviewable_model::address::{encode_path, is_oid};
@@ -25,17 +25,17 @@ impl Github {
     ) -> Option<Self> {
         let doc = reference.map(|r| &r.document).or(active).or(page);
         let original = reference.and_then(|r| r.lines.as_ref()).map_or_else(
-            || source.is_some_and(|s| s.whole_side() == DiffSide::Left),
-            |r| r.base,
+            || source.is_some_and(|s| s.whole_side() == SourceSide::Before),
+            |r| r.is_before(),
         );
         // A bare path:line has no unique destination across revisions.
         doc.and_then(|doc| {
             Self::capture(
                 doc,
                 if original {
-                    DiffSide::Left
+                    SourceSide::Before
                 } else {
-                    DiffSide::Right
+                    SourceSide::After
                 },
             )
         })
@@ -43,10 +43,10 @@ impl Github {
             quotes.iter().filter_map(|q| q.target.as_deref()).all(|q| {
                 Self::capture(
                     &q.document,
-                    if q.lines.as_ref().is_some_and(|r| r.base) {
-                        DiffSide::Left
+                    if q.lines.as_ref().is_some_and(|r| r.is_before()) {
+                        SourceSide::Before
                     } else {
-                        DiffSide::Right
+                        SourceSide::After
                     },
                 )
                 .as_ref()
@@ -54,7 +54,7 @@ impl Github {
             })
         })
     }
-    pub(super) fn capture(doc: &super::super::Document, side: DiffSide) -> Option<Self> {
+    pub(super) fn capture(doc: &super::super::Document, side: SourceSide) -> Option<Self> {
         let view = &doc.view;
         let repo = &view.pull.as_ref()?.repository;
         if repo.split('/').count() != 2
@@ -67,10 +67,10 @@ impl Github {
         {
             return None;
         }
-        let revision = if side == DiffSide::Left {
-            doc.original_oid.as_deref().unwrap_or_default()
+        let revision = if side == SourceSide::Before {
+            doc.before_oid.as_deref().unwrap_or_default()
         } else {
-            &view.review
+            &view.requested_head
         };
         Some(Self {
             repo: repo.clone(),
@@ -185,18 +185,18 @@ pub(in crate::ui) fn example(
 mod tests {
     use super::*;
     #[test]
-    fn original_links_use_the_displayed_merge_base_or_stay_plain() {
+    fn before_links_use_the_displayed_merge_base_or_stay_plain() {
         let mut doc = crate::ui::context::tests::document();
         doc.view = crate::ui::pulls::State::sample().snapshot().unwrap();
-        doc.view.base = "b".repeat(40);
-        doc.original_oid = Some("a".repeat(40));
+        doc.view.requested_base = "b".repeat(40);
+        doc.before_oid = Some("a".repeat(40));
         let cite = |d: &crate::ui::context::Document| {
-            Github::capture(d, DiffSide::Left)
+            Github::capture(d, SourceSide::Before)
                 .unwrap()
                 .markdown("cache.rs:7", &AtomicBool::new(false))
         };
         assert!(cite(&doc).contains(&format!("/blob/{}/cache.rs#L7", "a".repeat(40))));
-        doc.original_oid = None;
+        doc.before_oid = None;
         assert_eq!(cite(&doc), "cache.rs:7");
     }
 

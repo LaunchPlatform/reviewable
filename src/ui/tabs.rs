@@ -52,8 +52,8 @@ pub(super) fn jump_load(source: JumpSource, path: &str, line: u32, name: &str) -
 
 fn diff_endpoints(session: &super::Session) -> crate::shell::DiffEndpoints {
     crate::shell::DiffEndpoints {
-        before: session.before_oid().unwrap_or_default().to_owned(),
-        review: session.review_oid.clone(),
+        before_oid: session.before_oid().unwrap_or_default().to_owned(),
+        after_oid: session.head_oid.clone(),
     }
 }
 
@@ -67,35 +67,35 @@ fn restore_compare_for(
         crate::git::CompareKind::Branches
     };
     if current_kind == view.compare
-        && session.diff_base == view.base
-        && session.diff_review == view.review
+        && session.requested_base == view.requested_base
+        && session.requested_head == view.requested_head
     {
         return None;
     }
     let (review_branch, base_branch, commit_selection, reload_commits) = match view.compare {
         crate::git::CompareKind::Branches => {
-            let reload = if session.review_branch == view.review {
+            let reload = if session.review_branch == view.requested_head {
                 super::app::ReloadCommits::No
             } else {
                 super::app::ReloadCommits::Yes
             };
             (
-                view.review.clone(),
-                view.base.clone(),
+                view.requested_head.clone(),
+                view.requested_base.clone(),
                 super::commits::CommitSelection::None,
                 reload,
             )
         }
         crate::git::CompareKind::Commits => {
-            let sel = if crate::git::is_empty_tree(&view.base) {
+            let sel = if crate::git::is_empty_tree(&view.requested_base) {
                 super::commits::CommitSelection::One {
-                    oid: view.review.clone(),
+                    oid: view.requested_head.clone(),
                 }
             } else {
                 super::commits::CommitSelection::Pair {
-                    anchor_oid: view.review.clone(),
-                    base_oid: view.base.clone(),
-                    review_oid: view.review.clone(),
+                    anchor_oid: view.requested_head.clone(),
+                    base_oid: view.requested_base.clone(),
+                    head_oid: view.requested_head.clone(),
                 }
             };
             (
@@ -108,8 +108,8 @@ fn restore_compare_for(
     };
     Some(super::app::RestoreCompareRequest {
         compare_kind: view.compare,
-        diff_base: view.base.clone(),
-        diff_review: view.review.clone(),
+        requested_base: view.requested_base.clone(),
+        requested_head: view.requested_head.clone(),
         review_branch,
         base_branch,
         selection: commit_selection,
@@ -195,11 +195,12 @@ impl super::ReviewApp {
                 active.path == path
                     && active.kind == kind
                     && active.endpoints == endpoints
-                    && active.highlight_side == session.highlight_side
+                    && active.highlight_source
+                        == session.highlight_side.map(super::CodePane::split_source)
                     && active.name == session.land_name
                     && active.line == session.highlight_line.unwrap_or(0)
-                    && active.review == session.diff_review
-                    && active.base == session.diff_base
+                    && active.requested_head == session.requested_head
+                    && active.requested_base == session.requested_base
             })
             .cloned();
         let address = if reference.is_some() {
@@ -221,8 +222,8 @@ impl super::ReviewApp {
             kind,
             line: session.highlight_line.unwrap_or(0),
             name: session.land_name.clone(),
-            review: session.diff_review.clone(),
-            base: session.diff_base.clone(),
+            requested_head: session.requested_head.clone(),
+            requested_base: session.requested_base.clone(),
             compare: if session.history.selection.is_active() {
                 crate::git::CompareKind::Commits
             } else {
@@ -230,7 +231,7 @@ impl super::ReviewApp {
             },
             split: self.diff_mode == DiffMode::Split,
             split_ratio: self.split_ratio,
-            highlight_side: session.highlight_side,
+            highlight_source: session.highlight_side.map(super::CodePane::split_source),
             hunk_at: self.hunk_at,
             hunk_index: self.hunk_index,
             address,
@@ -289,24 +290,25 @@ impl super::ReviewApp {
         };
         let unchanged = self.tab_sync.as_ref().is_some_and(|cached| {
             cached.key == key
-                && cached.review_oid == session.review_oid
+                && cached.head_oid == session.head_oid
                 && active_view.endpoints.as_ref().is_none_or(|saved| {
-                    saved.before == session.before_oid().unwrap_or_default()
-                        && saved.review == session.review_oid
+                    saved.before_oid == session.before_oid().unwrap_or_default()
+                        && saved.after_oid == session.head_oid
                 })
                 && active_view.path == center_path
-                && active_view.highlight_side == session.highlight_side
+                && active_view.highlight_source
+                    == session.highlight_side.map(super::CodePane::split_source)
                 && active_view.name == session.land_name
-                && active_view.review == session.diff_review
-                && active_view.base == session.diff_base
+                && active_view.requested_head == session.requested_head
+                && active_view.requested_base == session.requested_base
         });
         if unchanged {
             return;
         }
-        let review_oid = session.review_oid.clone();
+        let head_oid = session.head_oid.clone();
         let view = self.capture();
         self.tabs.active_mut().view = view;
-        self.tab_sync = Some(super::TabSyncCache { key, review_oid });
+        self.tab_sync = Some(super::TabSyncCache { key, head_oid });
         #[cfg(test)]
         {
             self.tab_sync_recomputes += 1;
@@ -336,7 +338,7 @@ impl super::ReviewApp {
         view.line = line;
         name.clone_into(&mut view.name);
         view.reference = None;
-        view.highlight_side = None;
+        view.highlight_source = None;
         view.hunk_at = 0;
         view.hunk_index = None;
         view.address = self.view_address(path, line, name, None);
@@ -394,7 +396,11 @@ impl super::ReviewApp {
         let mut view = self.jumped_view(path, line, name, source);
         if matches!(source, JumpSource::Diff) {
             let before = pane == ContextPane::Before;
-            view.highlight_side = Some(u8::from(!before));
+            view.highlight_source = Some(if before {
+                crate::diff::SourceSide::Before
+            } else {
+                crate::diff::SourceSide::After
+            });
             if before {
                 // Unified mode hides deleted rows behind a gutter marker.
                 view.split = true;
@@ -407,7 +413,12 @@ impl super::ReviewApp {
                     view.path.clone_from(&change.path);
                 }
             }
-            view.address = self.view_address(&view.path, line, name, view.highlight_side);
+            view.address = self.view_address(
+                &view.path,
+                line,
+                name,
+                view.highlight_source.map(super::CodePane::split_index),
+            );
         }
         view
     }
@@ -435,7 +446,7 @@ impl super::ReviewApp {
             }
             match pane {
                 ContextPane::Before => session.before_oid(),
-                ContextPane::Current => Some(session.review_oid.as_str()),
+                ContextPane::Current => Some(session.head_oid.as_str()),
             }
         });
         if line == 0 {
@@ -479,7 +490,7 @@ impl super::ReviewApp {
         let view = &self.tabs.active().view;
         if let Some(line) = from
             && let Some(origin) = self.pulls.patch_location(pane, line, None)
-            && (view.line != line || view.highlight_side != origin.highlight_side)
+            && (view.line != line || view.highlight_source != origin.highlight_source)
             && !self.tabs.repeats_jump(&origin, dest)
         {
             self.tabs.active_mut().view = origin;
@@ -545,7 +556,7 @@ impl super::ReviewApp {
                 DiffMode::Unified
             },
             line: view.line,
-            highlight_side: view.highlight_side,
+            highlight_side: view.highlight_source.map(super::CodePane::split_index),
             split_ratio: view.split_ratio,
             split_path: view.path.clone(),
             hunk_at: view.hunk_at,
@@ -582,15 +593,15 @@ impl super::ReviewApp {
         let title = if !view.path.is_empty() {
             format!("Loading {}", super::app::path_title(&view.path))
         } else if compare.is_some() {
-            format!("Restoring {}", view.review)
+            format!("Restoring {}", view.requested_head)
         } else {
             "Restoring view".to_owned()
         };
         let job = super::app::ViewJob::Restore(Box::new(super::app::RestoreJobRequest {
             root: session.root.clone(),
             compare,
-            current_base: session.before_oid().unwrap_or_default().to_owned(),
-            current_review: session.review_oid.clone(),
+            current_before_oid: session.before_oid().unwrap_or_default().to_owned(),
+            current_after_oid: session.head_oid.clone(),
             current_changes: std::sync::Arc::clone(&session.changes),
             saved_endpoints: view.endpoints.clone(),
             target,
@@ -645,7 +656,7 @@ impl super::ReviewApp {
             );
         self.jump = None;
         if let Some(session) = &mut self.session {
-            session.suspended_revision = suspend.then(|| session.review_oid.clone());
+            session.suspended_revision = suspend.then(|| session.head_oid.clone());
             session.center = Center::None;
             session.highlight_line = None;
             session.highlight_side = None;
@@ -1095,7 +1106,7 @@ mod tests {
         let selection = crate::ui::CodeSelection {
             anchor: crate::ui::TextLoc { row: 0, col: 0 },
             head: crate::ui::TextLoc { row: 0, col: 5 },
-            side: 0,
+            display_pane: crate::ui::CodePane::Single,
             dragging: false,
         };
         app.selections.push(Some(selection));
@@ -1150,7 +1161,7 @@ mod tests {
         let sel = crate::ui::CodeSelection {
             anchor: crate::ui::TextLoc { row: 0, col: 0 },
             head: crate::ui::TextLoc { row: 0, col: 5 },
-            side: 0,
+            display_pane: crate::ui::CodePane::Single,
             dragging: false,
         };
         app.code.selection = Some(sel);

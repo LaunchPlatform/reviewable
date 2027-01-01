@@ -14,7 +14,7 @@ use crate::ui::IdentHit;
 use crate::ui::RowGeom;
 use crate::ui::kit;
 
-/// Inset of the review column while split is opening or closing.
+/// Inset of the After pane while split is opening or closing.
 ///
 /// `reveal` is `None` for unified, which keeps the deletion gutter. A split
 /// passes how far the left pane has opened: `0.0` is still one column and
@@ -697,7 +697,7 @@ impl DeletedRows<'_> {
             text_left: rect.left() + text_x,
             id: response.id,
             row,
-            side: 0,
+            display_pane: crate::ui::CodePane::Single,
             origin,
             rect,
             galley,
@@ -717,7 +717,10 @@ impl DeletedRows<'_> {
             && self.visible.iter().any(|g| g.rect.contains(start))
             && let Some(loc) = selection::loc_on_side(&self.visible, start, 0)
         {
-            let hit = crate::ui::LocHit { loc, side: 0 };
+            let hit = crate::ui::LocHit {
+                loc,
+                display_pane: crate::ui::CodePane::Single,
+            };
             selection::apply_press(selection, hit, selection::SelectionExtend::Replace);
             ui.memory_mut(egui::Memory::stop_text_input);
         }
@@ -766,7 +769,7 @@ impl DeletedRows<'_> {
                     row_rect: geom.rect,
                     text: &mark.lines[geom.row].text,
                     row: geom.row,
-                    side: 0,
+                    display_pane: crate::ui::CodePane::Single,
                     selection,
                     focused: false,
                 },

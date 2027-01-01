@@ -14,7 +14,7 @@ pub(crate) enum LineKind {
     Added,
     Removed,
     /// Git's `@@` function context. Not a changed line.
-    Hunk,
+    HunkHeader,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,13 +28,18 @@ pub(crate) struct DiffLine {
     pub(crate) hunk_break: bool,
 }
 
-/// Which side of a diff a line number or highlight belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DiffSide {
-    /// Base / before-modification side (left split pane).
-    Left,
-    /// Review / after-modification side (right split pane or unified view).
-    Right,
+/// Source ownership is independent of layout, including deletions in Unified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SourceSide {
+    Before,
+    After,
+}
+
+impl SourceSide {
+    pub(crate) const fn is_before(self) -> bool {
+        matches!(self, Self::Before)
+    }
 }
 
 /// Direction hint when snapping a line number onto the closest line present on one diff side.
@@ -82,10 +87,10 @@ pub(crate) struct SplitRow {
 }
 
 impl SplitRow {
-    pub(crate) const fn line_no(&self, side: DiffSide) -> Option<u32> {
+    pub(crate) const fn line_no(&self, side: SourceSide) -> Option<u32> {
         match side {
-            DiffSide::Left => self.left_no,
-            DiffSide::Right => self.right_no,
+            SourceSide::Before => self.left_no,
+            SourceSide::After => self.right_no,
         }
     }
 }
@@ -96,7 +101,7 @@ impl SplitRow {
 pub(crate) fn split_row_line_for_side(
     rows: &[SplitRow],
     row_index: usize,
-    side: DiffSide,
+    side: SourceSide,
     scope: ScanScope,
 ) -> Option<u32> {
     if rows.is_empty() {
@@ -107,7 +112,7 @@ pub(crate) fn split_row_line_for_side(
         return Some(exact);
     }
     let stop_at_hunk = scope == ScanScope::HunkSection;
-    let is_hunk = |row: &SplitRow| row.left_kind == Some(LineKind::Hunk);
+    let is_hunk = |row: &SplitRow| row.left_kind == Some(LineKind::HunkHeader);
     let mut forward_open = true;
     let mut backward_open = !(stop_at_hunk && is_hunk(&rows[start]));
     let max_dist = start.max((rows.len() - 1).saturating_sub(start));
@@ -146,7 +151,7 @@ pub(crate) fn split_row_line_for_side(
 pub(crate) fn diff_side_line_window(
     parsed: &ParsedDiff,
     target: u32,
-    side: DiffSide,
+    side: SourceSide,
 ) -> Option<DiffLineWindow> {
     let mut index = None;
     let mut count = 0;
@@ -197,19 +202,19 @@ pub(crate) fn diff_side_line_window(
 }
 
 /// Highest source line number present on `side` of `parsed`, or `None` when `side` is empty.
-pub(crate) fn diff_side_max_line(parsed: &ParsedDiff, side: DiffSide) -> Option<u32> {
+pub(crate) fn diff_side_max_line(parsed: &ParsedDiff, side: SourceSide) -> Option<u32> {
     parsed
         .lines
         .iter()
         .filter_map(|line| match side {
-            DiffSide::Left => line.old_no,
-            DiffSide::Right => line.new_no,
+            SourceSide::Before => line.old_no,
+            SourceSide::After => line.new_no,
         })
         .max()
 }
 
 /// True when `parsed` contains a painted split row carrying `line` on `side`.
-pub(crate) fn diff_side_has_line(parsed: &ParsedDiff, line: u32, side: DiffSide) -> bool {
+pub(crate) fn diff_side_has_line(parsed: &ParsedDiff, line: u32, side: SourceSide) -> bool {
     parsed
         .rows
         .iter()
@@ -220,7 +225,7 @@ pub(crate) fn diff_side_has_line(parsed: &ParsedDiff, line: u32, side: DiffSide)
 pub(crate) fn diff_side_nearest_line(
     parsed: &ParsedDiff,
     target: u32,
-    side: DiffSide,
+    side: SourceSide,
 ) -> Option<u32> {
     parsed
         .rows
@@ -234,7 +239,7 @@ pub(crate) fn diff_side_nearest_line(
 pub(crate) fn diff_side_snap_line(
     parsed: &ParsedDiff,
     target: u32,
-    side: DiffSide,
+    side: SourceSide,
     dir: LineStepDir,
 ) -> Option<u32> {
     if diff_side_has_line(parsed, target, side) {
@@ -428,17 +433,17 @@ fn push_context_row(rows: &mut Vec<SplitRow>, old_no: u32, new_no: u32, text: &s
 
 fn push_hunk(lines: &mut Vec<DiffLine>, rows: &mut Vec<SplitRow>, label: &str) {
     lines.push(DiffLine {
-        kind: LineKind::Hunk,
+        kind: LineKind::HunkHeader,
         old_no: None,
         new_no: None,
         text: label.to_owned(),
         hunk_break: false,
     });
     rows.push(SplitRow {
-        left_kind: Some(LineKind::Hunk),
+        left_kind: Some(LineKind::HunkHeader),
         left_no: None,
         left_text: Some(label.to_owned()),
-        right_kind: Some(LineKind::Hunk),
+        right_kind: Some(LineKind::HunkHeader),
         right_no: None,
         right_text: Some(label.to_owned()),
     });
@@ -488,7 +493,7 @@ fn parse_hunk_start(value: &str) -> Option<u32> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HunkMark {
     pub(crate) label: String,
-    pub(crate) line: u32,
+    pub(crate) anchor_line: u32,
     /// Inclusive source lines, excluding context and empty-side display anchors.
     pub(crate) removed: Option<(u32, u32)>,
     pub(crate) added: Option<(u32, u32)>,
@@ -543,7 +548,7 @@ pub(crate) fn hunk_regions(lines: &[DiffLine]) -> Vec<HunkRegion> {
 ///
 /// An edit region is a run of added and removed lines. Unchanged lines between
 /// runs are not part of the run, so a full-file diff is not one hunk just
-/// because its line numbers stay continuous. `mark.line` is the new side of the
+/// because its line numbers stay continuous. `mark.anchor_line` is the new side of the
 /// first changed line, or the old side when the region only removes lines.
 /// A header section that contains no edits still counts as one hunk at its
 /// first source line. The rows are indexes into the painted columns, not
@@ -571,7 +576,7 @@ pub(crate) fn hunk_regions_cancellable<T: FnMut()>(
             }
             on_tick();
         }
-        if line.kind == LineKind::Hunk {
+        if line.kind == LineKind::HunkHeader {
             build.begin_header(lines, line.text.clone());
             continue;
         }
@@ -588,7 +593,7 @@ pub(crate) fn hunk_regions_cancellable<T: FnMut()>(
                     .is_some_and(|last| last.mark.split_row == build.rows.split_row[index]);
             if paired_with_removed && let Some(new_no) = line.new_no {
                 if let Some(last) = build.regions.last_mut() {
-                    last.mark.line = new_no;
+                    last.mark.anchor_line = new_no;
                 }
                 build.region = ChangeRegion::HasNew;
                 build.extend_last(index, line);
@@ -694,7 +699,7 @@ impl HunkBuild {
         self.regions.push(HunkRegion {
             mark: HunkMark {
                 label: self.pending_label.take().unwrap_or_default(),
-                line,
+                anchor_line: line,
                 address: String::new(),
                 removed: None,
                 added: None,
@@ -759,7 +764,7 @@ impl HunkBuild {
                     s_row,
                 );
             }
-            LineKind::Context | LineKind::Hunk => {}
+            LineKind::Context | LineKind::HunkHeader => {}
         }
     }
 
@@ -798,7 +803,7 @@ fn extend_span(start: &mut Option<usize>, len: &mut usize, row: usize) {
 }
 
 /// Next hunk in file order, preferring `current_index` over `current_line` so
-/// duplicate `mark.line` values still advance and wrap cleanly.
+/// duplicate `mark.anchor_line` values still advance and wrap cleanly.
 #[cfg(test)]
 fn next_hunk_at(
     marks: &[HunkMark],
@@ -810,7 +815,11 @@ fn next_hunk_at(
     }
     if let Some(index) = current_index
         .filter(|index| *index < marks.len())
-        .or_else(|| marks.iter().position(|mark| mark.line == current_line))
+        .or_else(|| {
+            marks
+                .iter()
+                .position(|mark| mark.anchor_line == current_line)
+        })
     {
         let next = (index + 1) % marks.len();
         return marks.get(next).map(|mark| (next, mark));
@@ -821,7 +830,7 @@ fn next_hunk_at(
     marks
         .iter()
         .enumerate()
-        .find(|(_, mark)| mark.line > current_line)
+        .find(|(_, mark)| mark.anchor_line > current_line)
         .or_else(|| marks.first().map(|mark| (0, mark)))
 }
 
@@ -834,7 +843,11 @@ fn prev_hunk_at(
 ) -> Option<(usize, &HunkMark)> {
     let index = current_index
         .filter(|index| *index < marks.len())
-        .or_else(|| marks.iter().position(|mark| mark.line == current_line))?;
+        .or_else(|| {
+            marks
+                .iter()
+                .position(|mark| mark.anchor_line == current_line)
+        })?;
     let prev = if index == 0 {
         marks.len() - 1
     } else {
@@ -978,7 +991,7 @@ fn visible_rows_cancellable<T: FnMut()>(
             cursor.flush_split();
         }
         match line.kind {
-            LineKind::Hunk => {
+            LineKind::HunkHeader => {
                 cursor.flush_split();
                 cursor.place_on_previous();
                 cursor.unified_row[index] = cursor.unified_len;
@@ -1049,7 +1062,7 @@ pub(crate) struct UnifiedRow {
     pub(crate) marks: Vec<usize>,
 }
 
-/// Review-side rows plus the deletion marks that sit in the gutter.
+/// After rows plus the deletion marks that sit in the gutter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UnifiedModel {
     pub(crate) rows: Vec<UnifiedRow>,
@@ -1089,7 +1102,7 @@ pub(crate) enum DeletionClick {
 }
 
 /// Unified column for `lines`. Deleted lines are omitted. Each contiguous run
-/// becomes one gutter mark on the review line after the gap. At the end
+/// becomes one gutter mark on the After line after the gap. At the end
 /// of the diff an unnumbered row holds the trailing mark.
 pub(crate) fn unified_model(lines: &[DiffLine]) -> UnifiedModel {
     let never_cancel = AtomicBool::new(false);
@@ -1122,10 +1135,10 @@ pub(crate) fn unified_model_cancellable<T: FnMut()>(
                 old_no: line.old_no,
                 text: line.text.clone(),
             }),
-            LineKind::Hunk => {
+            LineKind::HunkHeader => {
                 place_pending(&mut pending, &mut rows, &mut marks, None);
                 rows.push(UnifiedRow {
-                    kind: LineKind::Hunk,
+                    kind: LineKind::HunkHeader,
                     old_no: None,
                     new_no: None,
                     text: line.text.clone(),
@@ -1171,7 +1184,7 @@ pub(crate) fn unified_model_cancellable<T: FnMut()>(
     })
 }
 
-/// Row to reveal for a review line, or for a deleted line's old number.
+/// Row to reveal for a After line, or for a deleted line's old number.
 pub(crate) fn unified_row_for_line(model: &UnifiedModel, line: u32) -> Option<usize> {
     if let Some(index) = model.rows.iter().position(|row| row.new_no == Some(line)) {
         return Some(index);
@@ -1237,7 +1250,10 @@ fn place_pending(
 fn previous_deletion_anchor(rows: &[UnifiedRow]) -> Option<usize> {
     rows.iter()
         .rposition(|row| matches!(row.kind, LineKind::Context | LineKind::Added))
-        .or_else(|| rows.iter().rposition(|row| row.kind == LineKind::Hunk))
+        .or_else(|| {
+            rows.iter()
+                .rposition(|row| row.kind == LineKind::HunkHeader)
+        })
 }
 
 #[cfg(test)]
@@ -1297,12 +1313,12 @@ diff --git a/a.rs b/a.rs
      format!(\"hello {name}\")
 ";
         let parsed = parse_unified(diff);
-        assert_eq!(parsed.lines[0].kind, LineKind::Hunk);
+        assert_eq!(parsed.lines[0].kind, LineKind::HunkHeader);
         assert_eq!(parsed.lines[0].text, "fn greet(name: &str) -> String {");
         assert_eq!(parsed.lines[0].old_no, None);
         assert_eq!(parsed.lines[1].kind, LineKind::Context);
         assert_eq!(parsed.lines[1].new_no, Some(2));
-        assert_eq!(parsed.rows[0].left_kind, Some(LineKind::Hunk));
+        assert_eq!(parsed.rows[0].left_kind, Some(LineKind::HunkHeader));
         assert_eq!(
             parsed.rows[0].right_text.as_deref(),
             Some("fn greet(name: &str) -> String {")
@@ -1393,7 +1409,7 @@ diff --git a/a.rs b/a.rs
         let marks = hunk_marks(&parsed.lines);
         assert_eq!(marks.len(), 2);
         assert_eq!(
-            next_hunk(&marks, marks[0].line).map(|mark| mark.line),
+            next_hunk(&marks, marks[0].anchor_line).map(|mark| mark.anchor_line),
             Some(40)
         );
     }
@@ -1480,8 +1496,12 @@ diff --git a/a.rs b/a.rs
         let parsed = parse_unified(diff);
         let marks = hunk_marks(&parsed.lines);
         assert_eq!(marks.len(), 3);
-        assert_ne!(marks[0].line, 1);
-        assert!(marks.windows(2).all(|pair| pair[0].line < pair[1].line));
+        assert_ne!(marks[0].anchor_line, 1);
+        assert!(
+            marks
+                .windows(2)
+                .all(|pair| pair[0].anchor_line < pair[1].anchor_line)
+        );
         let model = unified_model(&parsed.lines);
         assert_eq!(
             model.rows[marks[0].unified_row].text,
@@ -1504,7 +1524,7 @@ diff --git a/a.rs b/a.rs
             };
             unified_rows.push(mark.unified_row);
             split_rows.push(mark.split_row);
-            current = mark.line;
+            current = mark.anchor_line;
         }
         assert_eq!(unified_rows.len(), 3);
         assert!(unified_rows.windows(2).all(|pair| pair[0] < pair[1]));
@@ -1512,15 +1532,15 @@ diff --git a/a.rs b/a.rs
         assert_ne!(unified_rows[1], 0);
         assert_ne!(unified_rows[1], marks[0].unified_row);
         assert_eq!(
-            prev_hunk(&marks, marks[2].line).map(|mark| mark.unified_row),
+            prev_hunk(&marks, marks[2].anchor_line).map(|mark| mark.unified_row),
             Some(marks[1].unified_row)
         );
         assert_eq!(
-            prev_hunk(&marks, marks[1].line).map(|mark| mark.split_row),
+            prev_hunk(&marks, marks[1].anchor_line).map(|mark| mark.split_row),
             Some(marks[0].split_row)
         );
-        let second = next_hunk(&marks, marks[0].line).unwrap();
-        assert_eq!(second.line, marks[1].line);
+        let second = next_hunk(&marks, marks[0].anchor_line).unwrap();
+        assert_eq!(second.anchor_line, marks[1].anchor_line);
         assert_eq!(
             hunk_scroll_row(second, DiffLayout::Unified),
             u32::try_from(marks[1].unified_row).unwrap() + 1
@@ -1545,9 +1565,9 @@ diff --git a/a.rs b/a.rs
         let parsed = parse_unified(diff);
         let marks = hunk_marks(&parsed.lines);
         assert_eq!(marks.len(), 2);
-        assert_ne!(marks[0].line, 1);
-        assert_ne!(marks[0].line, 40);
-        assert!(marks[0].line > 40);
+        assert_ne!(marks[0].anchor_line, 1);
+        assert_ne!(marks[0].anchor_line, 40);
+        assert!(marks[0].anchor_line > 40);
         let model = unified_model(&parsed.lines);
         assert_eq!(
             model.rows[marks[0].unified_row].text,
@@ -1557,7 +1577,7 @@ diff --git a/a.rs b/a.rs
             model.rows[marks[1].unified_row].text,
             "pub const MAX_BODY_CHECKS: usize = 100;"
         );
-        let next = next_hunk(&marks, marks[0].line).unwrap();
+        let next = next_hunk(&marks, marks[0].anchor_line).unwrap();
         assert_eq!(next.unified_row, marks[1].unified_row);
         assert_ne!(next.unified_row, marks[0].unified_row);
         assert_ne!(next.split_row, marks[0].split_row);
@@ -1577,7 +1597,10 @@ diff --git a/a.rs b/a.rs
         let marks = hunk_marks(&parsed.lines);
         assert_eq!(marks.len(), 3);
         assert_eq!(
-            marks.iter().map(|mark| mark.line).collect::<Vec<_>>(),
+            marks
+                .iter()
+                .map(|mark| mark.anchor_line)
+                .collect::<Vec<_>>(),
             vec![1, 40, 80]
         );
         let mut current = 0;
@@ -1587,17 +1610,17 @@ diff --git a/a.rs b/a.rs
                 break;
             };
             rows.push(mark.unified_row);
-            current = mark.line;
+            current = mark.anchor_line;
         }
         assert_eq!(rows, vec![0, 2, 4]);
         assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
         assert_eq!(prev_hunk(&marks, 80).map(|mark| mark.unified_row), Some(2));
-        assert_eq!(prev_hunk(&marks, 40).map(|mark| mark.line), Some(1));
-        assert_eq!(prev_hunk(&marks, 1).map(|mark| mark.line), Some(80));
+        assert_eq!(prev_hunk(&marks, 40).map(|mark| mark.anchor_line), Some(1));
+        assert_eq!(prev_hunk(&marks, 1).map(|mark| mark.anchor_line), Some(80));
         let row_count = unified_model(&parsed.lines).rows.len();
         let treated_as_lines = marks
             .iter()
-            .map(|mark| crate::idx(mark.line.saturating_sub(1)).min(row_count - 1))
+            .map(|mark| crate::idx(mark.anchor_line.saturating_sub(1)).min(row_count - 1))
             .collect::<Vec<_>>();
         assert_ne!(rows, treated_as_lines);
         assert_eq!(
@@ -1619,15 +1642,15 @@ diff --git a/a.rs b/a.rs
         let parsed = parse_unified(diff);
         let marks = hunk_marks(&parsed.lines);
         assert_eq!(marks.len(), 1);
-        assert_eq!(marks[0].line, 40);
+        assert_eq!(marks[0].anchor_line, 40);
         assert_eq!(marks[0].unified_row, 0);
         assert_eq!(marks[0].split_row, 0);
         let rows = unified_model(&parsed.lines).rows.len();
-        let treated_as_line = crate::idx(marks[0].line.saturating_sub(1)).min(rows - 1);
+        let treated_as_line = crate::idx(marks[0].anchor_line.saturating_sub(1)).min(rows - 1);
         assert_ne!(marks[0].unified_row, treated_as_line);
         assert_ne!(
             hunk_scroll_row(&marks[0], DiffLayout::Unified),
-            marks[0].line
+            marks[0].anchor_line
         );
         assert_eq!(next_hunk(&marks, 0).map(|mark| mark.unified_row), Some(0));
     }
@@ -1651,11 +1674,11 @@ diff --git a/a.rs b/a.rs
         assert!(model.rows.iter().all(|row| row.text != "old"));
         let marks = hunk_marks(&parsed.lines);
         assert_eq!(marks.len(), 2);
-        let next = next_hunk(&marks, marks[0].line).unwrap();
-        assert_eq!(next.line, 2);
+        let next = next_hunk(&marks, marks[0].anchor_line).unwrap();
+        assert_eq!(next.anchor_line, 2);
         assert_eq!(model.rows[next.unified_row].text, "kept");
         // A new-side lookup of the deleted line number stops on `b`.
-        let shifted = unified_row_for_line(&model, next.line).unwrap();
+        let shifted = unified_row_for_line(&model, next.anchor_line).unwrap();
         assert_eq!(model.rows[shifted].text, "b");
         assert_ne!(next.unified_row, shifted);
         let with_deletions = parsed
@@ -1680,7 +1703,7 @@ diff --git a/a.rs b/a.rs
         let parsed = parse_unified(diff);
         let marks = hunk_marks(&parsed.lines);
         assert!(marks.len() >= 2);
-        let next = next_hunk(&marks, marks[0].line).unwrap();
+        let next = next_hunk(&marks, marks[0].anchor_line).unwrap();
         let split_tail = parsed
             .rows
             .iter()
@@ -1692,7 +1715,7 @@ diff --git a/a.rs b/a.rs
             Some("tail")
         );
         let row_count = parsed.rows.len();
-        let treated_as_line = crate::idx(next.line.saturating_sub(1)).min(row_count - 1);
+        let treated_as_line = crate::idx(next.anchor_line.saturating_sub(1)).min(row_count - 1);
         assert_ne!(next.split_row, treated_as_line);
         let unified = unified_model(&parsed.lines);
         assert!(unified.rows.iter().all(|row| row.kind != LineKind::Removed));
@@ -1726,7 +1749,7 @@ diff --git a/a.rs b/a.rs
 ";
         let parsed = parse_unified(middle);
         let model = unified_model(&parsed.lines);
-        assert_eq!(model.rows[0].kind, LineKind::Hunk);
+        assert_eq!(model.rows[0].kind, LineKind::HunkHeader);
         assert_eq!(model.marks.len(), 1);
         let row = model.marks[0].row;
         assert_eq!(model.rows[row].text, "added");
@@ -1835,15 +1858,15 @@ diff --git a/a.rs b/a.rs
         let parsed = parse_unified(diff);
         let marks = hunk_marks(&parsed.lines);
         assert_eq!(marks.len(), 2);
-        assert_eq!(marks[0].line, 2);
+        assert_eq!(marks[0].anchor_line, 2);
         // Replacement hunk replaces old lines 3..=4 with new lines 6..=7.
-        // `mark.line` must point at the first new-side line (6), not old line 3.
-        assert_eq!(marks[1].line, 6);
+        // `mark.anchor_line` must point at the first new-side line (6), not old line 3.
+        assert_eq!(marks[1].anchor_line, 6);
         assert_eq!(
             super::split_row_line_for_side(
                 &parsed.rows,
                 marks[1].split_row,
-                super::DiffSide::Left,
+                super::SourceSide::Before,
                 super::ScanScope::HunkSection
             ),
             Some(3)
@@ -1852,7 +1875,7 @@ diff --git a/a.rs b/a.rs
             super::split_row_line_for_side(
                 &parsed.rows,
                 marks[1].split_row,
-                super::DiffSide::Right,
+                super::SourceSide::After,
                 super::ScanScope::HunkSection
             ),
             Some(6)
@@ -1875,8 +1898,8 @@ diff --git a/a.rs b/a.rs
         let parsed = parse_unified(diff);
         let marks = hunk_marks(&parsed.lines);
         assert_eq!(marks.len(), 2);
-        assert_eq!(marks[0].line, 2);
-        assert_eq!(marks[1].line, 25);
+        assert_eq!(marks[0].anchor_line, 2);
+        assert_eq!(marks[1].anchor_line, 25);
     }
 
     #[test]
@@ -1897,7 +1920,7 @@ diff --git a/a.rs b/a.rs
             super::split_row_line_for_side(
                 &parsed.rows,
                 marks[0].split_row,
-                super::DiffSide::Right,
+                super::SourceSide::After,
                 super::ScanScope::HunkSection
             ),
             None
@@ -1906,7 +1929,7 @@ diff --git a/a.rs b/a.rs
             super::split_row_line_for_side(
                 &parsed.rows,
                 marks[0].split_row,
-                super::DiffSide::Left,
+                super::SourceSide::Before,
                 super::ScanScope::HunkSection
             ),
             Some(1)
@@ -1932,8 +1955,8 @@ diff --git a/a.rs b/a.rs
         let parsed = parse_unified(diff);
         let marks = hunk_marks(&parsed.lines);
         assert_eq!(marks.len(), 3);
-        assert_eq!(marks[1].line, 6);
-        assert_eq!(marks[2].line, 6);
+        assert_eq!(marks[1].anchor_line, 6);
+        assert_eq!(marks[2].anchor_line, 6);
 
         // From index 2 (`del 6`), next wraps to index 0 and prev steps to index 1.
         assert_eq!(
@@ -1961,25 +1984,25 @@ diff --git a/a.rs b/a.rs
  z
 ";
         let parsed = parse_unified(gapped);
-        let gap = super::diff_side_line_window(&parsed, 4, super::DiffSide::Right).unwrap();
+        let gap = super::diff_side_line_window(&parsed, 4, super::SourceSide::After).unwrap();
         assert_eq!((gap.index, gap.count), (None, 6));
         assert_eq!(
-            super::diff_side_max_line(&parsed, super::DiffSide::Left),
+            super::diff_side_max_line(&parsed, super::SourceSide::Before),
             Some(32)
         );
         assert_eq!(
-            super::diff_side_max_line(&parsed, super::DiffSide::Right),
+            super::diff_side_max_line(&parsed, super::SourceSide::After),
             Some(37)
         );
         assert!(
-            !super::diff_side_has_line(&parsed, 10, super::DiffSide::Right),
+            !super::diff_side_has_line(&parsed, 10, super::SourceSide::After),
             "line inside @@ gap must not report as present"
         );
         assert_eq!(
             super::diff_side_snap_line(
                 &parsed,
                 4,
-                super::DiffSide::Right,
+                super::SourceSide::After,
                 super::LineStepDir::Forward
             ),
             Some(35)
@@ -1988,7 +2011,7 @@ diff --git a/a.rs b/a.rs
             super::diff_side_snap_line(
                 &parsed,
                 34,
-                super::DiffSide::Right,
+                super::SourceSide::After,
                 super::LineStepDir::Backward
             ),
             Some(3)
@@ -1997,7 +2020,7 @@ diff --git a/a.rs b/a.rs
             super::diff_side_snap_line(
                 &parsed,
                 4,
-                super::DiffSide::Left,
+                super::SourceSide::Before,
                 super::LineStepDir::Forward
             ),
             Some(30)
@@ -2011,18 +2034,18 @@ diff --git a/a.rs b/a.rs
 ";
         let parsed_added = parse_unified(added_only);
         assert_eq!(
-            super::diff_side_max_line(&parsed_added, super::DiffSide::Left),
+            super::diff_side_max_line(&parsed_added, super::SourceSide::Before),
             None
         );
         assert_eq!(
-            super::diff_side_max_line(&parsed_added, super::DiffSide::Right),
+            super::diff_side_max_line(&parsed_added, super::SourceSide::After),
             Some(3)
         );
         assert_eq!(
             super::split_row_line_for_side(
                 &parsed_added.rows,
                 1,
-                super::DiffSide::Left,
+                super::SourceSide::Before,
                 super::ScanScope::HunkSection
             ),
             None

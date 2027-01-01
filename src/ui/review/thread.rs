@@ -558,17 +558,25 @@ pub(in crate::ui) fn red(ui: &Ui) -> Color32 {
 pub(in crate::ui) enum Anchor {
     Deleted,
     Added,
-    Original,
-    Review,
+    Before,
+    After,
 }
 
 impl Anchor {
     pub(super) fn label(self, ui: &Ui, start: u32, end: u32) -> (RichText, &'static str) {
         let (prefix, color, hint) = match self {
             Self::Added => ("Added line", green(ui), "Highlight added lines"),
-            Self::Deleted => ("Deleted line", red(ui), "Show original line in Split"),
-            Self::Original => ("Original line", accent(ui), "Show original line in Split"),
-            Self::Review => ("Line", accent(ui), "Highlight review line"),
+            Self::Deleted => (
+                "Deleted line",
+                red(ui),
+                "Show line on the Before side in Split",
+            ),
+            Self::Before => (
+                "Before line",
+                accent(ui),
+                "Show line on the Before side in Split",
+            ),
+            Self::After => ("After line", accent(ui), "Highlight line on the After side"),
         };
         let label = if start < end {
             format!("{prefix}s {start}–{end}")
@@ -668,7 +676,7 @@ fn hidden_anchor_keeps_its_tab_stop_without_accepting_a_first_tap() {
         for visible in [false, true] {
             ui.set_opacity(if visible { 1. } else { 0. });
             let id = ui.next_auto_id();
-            Anchor::Review.link(ui, 2, 3);
+            Anchor::After.link(ui, 2, 3);
             let response = ui.read_response(id).unwrap();
             assert!(response.sense.is_focusable());
             assert_eq!(response.sense.senses_click(), visible);

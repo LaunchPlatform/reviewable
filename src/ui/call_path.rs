@@ -506,7 +506,8 @@ mod tests {
         assert_eq!(second, "Type::show_cursor(");
         assert_eq!(wrapped, first);
         let line = "    self.show_cursor(name);";
-        let selection = super::super::text_view::span_selection(line, 4, 21, 0, 0);
+        let selection =
+            super::super::text_view::span_selection(line, 4, 21, 0, crate::ui::CodePane::Single);
         assert_eq!(
             super::super::text_view::range_text(&[line], selection.anchor, selection.head),
             "self.show_cursor("

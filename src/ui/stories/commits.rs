@@ -55,7 +55,7 @@ pub(super) fn stories() -> Vec<Story> {
                     CommitSelection::Pair {
                         anchor_oid: commits[0].oid.clone(),
                         base_oid: commits[3].oid.clone(),
-                        review_oid: commits[0].oid.clone(),
+                        head_oid: commits[0].oid.clone(),
                     },
                     None,
                     HistoryTail::Complete,
@@ -80,7 +80,7 @@ pub(super) fn stories() -> Vec<Story> {
                     CommitSelection::Pair {
                         anchor_oid: commits[0].oid.clone(),
                         base_oid: commits[2].oid.clone(),
-                        review_oid: commits[0].oid.clone(),
+                        head_oid: commits[0].oid.clone(),
                     },
                     Some(210.0),
                     HistoryTail::Complete,

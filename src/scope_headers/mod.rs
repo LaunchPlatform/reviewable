@@ -41,10 +41,10 @@ pub(crate) struct Scope {
 pub(crate) enum HeaderSide {
     /// A plain file, not a diff.
     File,
-    /// The base side of a diff.
-    Old,
-    /// The review side of a diff.
-    New,
+    /// The Before side of a diff.
+    Before,
+    /// The After side of a diff.
+    After,
 }
 
 /// A scope whose definition has scrolled above the viewport.
@@ -183,8 +183,8 @@ pub(crate) fn diff_sticky_headers(
             .collect::<Vec<_>>()
     };
     match (old_line, new_line) {
-        (_, Some(new_no)) => take(new_scopes, new_no, HeaderSide::New),
-        (Some(old_no), None) => take(old_scopes, old_no, HeaderSide::Old),
+        (_, Some(new_no)) => take(new_scopes, new_no, HeaderSide::After),
+        (Some(old_no), None) => take(old_scopes, old_no, HeaderSide::Before),
         (None, None) => Vec::new(),
     }
 }
@@ -196,8 +196,8 @@ pub(crate) fn scroll_target_line(header: &StickyHeader, rendered: &[RenderedLine
     let mut saw_definition = false;
     for row in rendered {
         let Some(value) = (match header.side {
-            HeaderSide::Old => row.old,
-            HeaderSide::New | HeaderSide::File => row.new,
+            HeaderSide::Before => row.old,
+            HeaderSide::After | HeaderSide::File => row.new,
         }) else {
             continue;
         };
@@ -515,7 +515,7 @@ fn next() {}";
             .next()
             .expect("pinned");
         let header = super::StickyHeader {
-            side: HeaderSide::New,
+            side: HeaderSide::After,
             ..header
         };
         let rendered = [
@@ -552,7 +552,7 @@ fn next() {}";
             .find(|header| header.name == "void draw()")
             .expect("draw");
         assert_eq!(draw.target_line, 4);
-        assert_eq!(draw.side, HeaderSide::New);
+        assert_eq!(draw.side, HeaderSide::After);
     }
 
     #[test]
@@ -567,7 +567,7 @@ fn next() {}";
                 .collect::<Vec<_>>(),
             vec!["void old_fn()"]
         );
-        assert_eq!(headers[0].side, HeaderSide::Old);
+        assert_eq!(headers[0].side, HeaderSide::Before);
     }
 
     #[test]
@@ -708,7 +708,11 @@ fn next() {}";
                 .collect::<Vec<_>>(),
             vec!["fn draw(&self, scale: f32)"]
         );
-        assert!(headers.iter().all(|header| header.side == HeaderSide::New));
+        assert!(
+            headers
+                .iter()
+                .all(|header| header.side == HeaderSide::After)
+        );
 
         let old_class = [scope(1, 80, "class Foo"), scope(2, 40, "def m(self):")];
         let new_class = [scope(1, 80, "class Bar"), scope(2, 40, "def m(self):")];
@@ -720,7 +724,11 @@ fn next() {}";
                 .collect::<Vec<_>>(),
             vec!["class Bar", "def m(self):"]
         );
-        assert!(renamed.iter().all(|header| header.side == HeaderSide::New));
+        assert!(
+            renamed
+                .iter()
+                .all(|header| header.side == HeaderSide::After)
+        );
     }
 
     #[test]

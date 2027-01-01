@@ -168,8 +168,8 @@ impl NestedMethod {
          self.cancel_document_jobs();
          self.cancel_global_search();
          self.cancel_view_load();
--        self.pulls.clear_project(session.repository(), session.base_branch(), session.target_branch(), session.review_oid(), session.pull_request(), session.settings());
-+        self.pulls.reset_project(session.repository(), session.base_branch(), session.review_branch(), session.review_oid(), session.pull_request(), session.settings());
+-        self.pulls.clear_project(session.repository(), session.base_branch(), session.target_branch(), session.head_oid(), session.pull_request(), session.settings());
++        self.pulls.reset_project(session.repository(), session.base_branch(), session.review_branch(), session.head_oid(), session.pull_request(), session.settings());
          self.hover = None;
          self.edge_cursor = None;
          self.before_edge = None;
