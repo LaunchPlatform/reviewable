@@ -29,7 +29,6 @@ pub(in crate::ui::stories) fn stories() -> Vec<Story> {
             Box::new(Preview::new(ToolTab::CallPaths))
         }),
         story("Thinking", || Box::new(Thinking(2))),
-        story("Queued annotation", || Box::new(QueuedAnnotation(None))),
         story("Queued questions", || Box::new(Queue::sample())),
         story("Linked chat", || Box::new(Preview::new(ToolTab::Chat(0)))),
         Story {
@@ -126,7 +125,8 @@ struct ChatTurn {
     question: String,
     inline: bool,
 }
-struct QueuedAnnotation(Option<u64>);
+#[derive(Default)]
+pub(in crate::ui::stories) struct QueuedAnnotation(Option<u64>);
 
 impl StoryState for QueuedAnnotation {
     fn ui(&mut self, ui: &mut Ui) {
