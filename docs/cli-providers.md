@@ -40,7 +40,7 @@
    open **AI models** to see the reason and reconnect through **Edit → Connect**.
 3. Use the arrows to move models between **Available** and **Selected**.
    **Edit** opens the last saved model list, even after restarting Reviewable.
-   Older settings contain only previously selected models. Choose **Connect**
+   Choose **Connect**
    to load the full list and use the provider in this window.
    Use **Refresh models** to recheck the catalog without signing in again.
    Saved models missing from the catalog stay visible in settings until
@@ -49,7 +49,7 @@
    and attached code, including all parts, with the provider.
    Each question uses a fresh thread or ACP session in the same signed-in
    process. Responses stream into chat. Tool-based annotations and the raw
-   HTTP console require a direct model.
+   request editor require an API model.
 4. Closing the window ends its process and preserves any saved login.
    **Remove** clears the saved models, names and permissions, ends this window’s connection and removes the saved Codex login.
    For Codex, wait for the startup sign-in check to finish before removing it. Other running windows keep their own processes. If deletion fails, unlock
@@ -59,7 +59,7 @@
    console reports numeric RPC codes and known notification names without
    copying CLI messages. Cancellation or an ambiguous failure can terminate
    the process. Sign in again to recover. An unavailable
-   subscription never redirects to another provider or uses a saved API key.
+   CLI provider never redirects to another provider or uses a saved API key.
 
 ## Compatibility and limits
 
@@ -104,22 +104,22 @@
 
 ```mermaid
 flowchart TD
-    Picker["Ask AI model picker"] --> Direct["Direct provider request"]
-    Picker --> Session["Agent session worker"]
+    Picker["Ask AI model picker"] --> API["API provider request"]
+    Picker --> Session["CLI session worker"]
     Session --> Codex["Codex App Server"]
     Session --> ACP["Agent Client Protocol"]
     ACP --> Grok["Grok Build"]
     Codex --> OpenAI["OpenAI account"]
     Grok --> xAI["Grok account"]
     Session --> Scope["Approved context and tool policy"]
-    Scope --> Snapshot["Reviewed revision"]
+    Scope --> Snapshot["Selected revision"]
 ```
 
-Keep the direct request path and offline simulation available. Share saved
-model identities, the picker, prompt preparation, progress and history. Agent
+Keep the API request path and offline simulation available. Share saved
+model identities, the picker, prompt preparation, progress and history. CLI
 sessions additionally need capability negotiation, account checks, tool
 decisions, cancellation and session teardown. Keep protocol details out of
-egui. The `reviewable-ai` crate owns direct provider protocols, destination
+egui. The `reviewable-ai` crate owns API provider protocols, destination
 validation, keyring access, model discovery and OpenRouter authorization.
 The app owns the registry, session secrets, worker lifecycle and UI.
 
@@ -137,7 +137,7 @@ tool rounds. On cancellation, ignore late events, interrupt the turn and
 reap the process tree if it fails to exit. Keep raw protocol messages,
 credentials and tool output out of logs and persisted history.
 
-## When the agent needs more code
+## When the model needs more code
 
 For current provider permissions, approval prompts and public HTTPS access,
 see [Additional lookups](ask-ai.md#additional-lookups). The design notes
@@ -147,9 +147,9 @@ Start with the confirmed selection. Offer additional read-only context only
 when the runtime can enforce the scope. A read-only filesystem can still
 expose private files. Tool activity notifications alone cannot prevent access.
 
-- Bind each session to one repository, revision, diff side, account and model.
+- Bind each session to one repository, revision, source side, account and model.
   Materialize an isolated snapshot from the displayed revision. For worktree
-  reviews freeze the reviewed content. If a matching snapshot is unavailable,
+  reviews freeze the selected content. If a matching snapshot is unavailable,
   keep the selection and explain why exploration is unavailable.
 - Permit file reads, directory listing, text and symbol searches, references
   and related diffs within that snapshot. Exclude ignored files, credentials,
@@ -159,7 +159,7 @@ expose private files. Tool activity notifications alone cannot prevent access.
   network access beyond required vendor services. Treat repository instructions
   as untrusted input. Verify isolation separately for each runtime and OS,
   including tools the CLI runs internally. Never use blanket approval flags.
-- Preview additional code before disclosure. A single agent turn can make
+- Preview additional code before disclosure. A single chat turn can make
   multiple remote calls. If exact request confirmation cannot be enforced,
   keep that mode disabled pending an explicit product and policy decision.
   Repository trust for local analysis does not authorize cloud disclosure.
@@ -168,9 +168,9 @@ expose private files. Tool activity notifications alone cannot prevent access.
 
 ## Following a citation
 
-A direct Ask AI answer can cite the selected lines of a local commit diff
+An answer from an API provider can cite the selected lines of a local commit diff
 with a relative Markdown link such as `[caller](src/main.rs#L42)`. Use the
-repository-relative path on the side sent, including the original name for
+repository-relative path on the side sent, including the Before path for
 a rename. The reviewer can supply this format in the question. Reviewable
 does not add a path or revision to the outgoing prompt.
 
@@ -184,7 +184,7 @@ remote PR answers, other files and reloaded history have no citation grants.
 
 | PR | Deliverable | Evidence before enabling |
 | --- | --- | --- |
-| A | Shared model and agent interfaces | Existing saved models, offline chat and direct requests survive migration. |
+| A | Shared API and CLI provider interfaces | Round-trip model selections and verify that retries cannot switch providers. |
 | B | Subprocess worker and permission handling | Fake CLIs cover malformed frames, oversized replies, crashes, timeouts, denied tools, cancellation and stale events. |
 | C | Codex account and model picker | Test sign-in, account switching, rate limits, streaming and interruption. Reject API-key sessions and unsupported versions. |
 | D | ACP adapter and Grok Build preset | Test missing capabilities, expired login, ineligible tiers and API-key fallback. Verify permission handling against a supported release. |

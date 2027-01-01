@@ -1,51 +1,51 @@
 //! The same provider identity is used on the chooser, saved rows and editor.
-use super::super::subscriptions::CLI;
-use super::{Editor, Preset, Protocol, Target, presets};
+use super::super::cli_providers::CLI;
+use super::{ApiModelConfig, Editor, Protocol, ProviderPreset, presets};
 use crate::ui::kit;
 use egui::{Color32, Image, Ui, Vec2};
 
-pub(super) enum Vendor {
-    Api(&'static Preset),
-    Guided(usize),
+pub(super) enum ProviderOption {
+    Api(&'static ProviderPreset),
+    Cli(usize),
 }
 
-impl Vendor {
+impl ProviderOption {
     fn name(&self) -> &'static str {
         match self {
             Self::Api(p) => p.0,
-            Self::Guided(i) => CLI[*i],
+            Self::Cli(i) => CLI[*i].title,
         }
     }
 }
 
 impl Editor {
-    pub(super) fn from_preset(p: &Preset) -> Self {
+    pub(super) fn from_preset(p: &ProviderPreset) -> Self {
         Self {
-            draft: Target {
-                name: p.0.into(),
+            draft: ApiModelConfig {
+                display_name: p.0.into(),
                 access: super::new_access(),
-                root: p.1.into(),
+                api_root: p.1.into(),
                 profile: "default".into(),
                 region: "us-east-1".into(),
                 protocol: if p.0 == "Bedrock" {
-                    Protocol::Bedrock
+                    Protocol::BedrockConverse
                 } else {
-                    Protocol::Compatible
+                    Protocol::ChatCompletions
                 },
-                model: p.2.into(),
-                ..Target::default()
+                provider_model_id: p.2.into(),
+                ..ApiModelConfig::default()
             },
             ..Self::default()
         }
     }
 }
 
-pub(super) fn provider(target: &Target) -> &'static str {
-    if target.protocol == Protocol::Bedrock {
+pub(super) fn provider(target: &ApiModelConfig) -> &'static str {
+    if target.protocol == Protocol::BedrockConverse {
         return "Bedrock";
     }
     presets()
-        .find(|p| !p.1.is_empty() && p.1 == target.root)
+        .find(|p| !p.1.is_empty() && p.1 == target.api_root)
         .map_or("Custom", |p| p.0)
 }
 
@@ -91,7 +91,7 @@ pub(in crate::ui::context) fn mark(ui: &mut Ui, name: &'static str) {
     }
 }
 
-pub(super) fn choose(ui: &mut Ui) -> Option<Vendor> {
+pub(super) fn choose(ui: &mut Ui) -> Option<ProviderOption> {
     ui.heading("Choose a provider");
     ui.add_space(8.);
     let mut choice = None;
@@ -105,15 +105,15 @@ pub(super) fn choose(ui: &mut Ui) -> Option<Vendor> {
     };
     let gap = 10.;
     let cell = ((width + gap) / f32::from(columns) - gap).floor();
-    let mut vendors = (0..CLI.len())
-        .map(Vendor::Guided)
-        .chain(presets().map(Vendor::Api))
+    let mut provider_options = (0..CLI.len())
+        .map(ProviderOption::Cli)
+        .chain(presets().map(ProviderOption::Api))
         .peekable();
-    while vendors.peek().is_some() {
+    while provider_options.peek().is_some() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
-            for vendor in vendors.by_ref().take(usize::from(columns)) {
-                let name = vendor.name();
+            for option in provider_options.by_ref().take(usize::from(columns)) {
+                let name = option.name();
                 let button = if let Some(image) = logo(ui, name, 30.) {
                     egui::Button::new((image, egui::RichText::new(name).size(16.).strong()))
                 } else {
@@ -132,9 +132,13 @@ pub(super) fn choose(ui: &mut Ui) -> Option<Vendor> {
                             .wrap(),
                     ))
                     .accessible_name(name)
+                    .on_hover_text(match option {
+                        ProviderOption::Api(_) => "API provider",
+                        ProviderOption::Cli(_) => "CLI provider",
+                    })
                     .clicked()
                 {
-                    choice = Some(vendor);
+                    choice = Some(option);
                 }
             }
         });

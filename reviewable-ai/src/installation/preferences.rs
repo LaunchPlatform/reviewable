@@ -1,6 +1,7 @@
 //! Local CLI preferences. Never deserialize an approved Installation.
 use super::{
-    Agent, AtomicBool, Checkout, Installation, Ordering, Path, PathBuf, binary, fallback_dirs, find,
+    AtomicBool, Checkout, CliProvider, Installation, Ordering, Path, PathBuf, binary,
+    fallback_dirs, find,
 };
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -23,7 +24,7 @@ impl From<&Installation> for Record {
     fn from(cli: &Installation) -> Self {
         Self {
             login: None,
-            provider: binary(cli.agent).to_owned(),
+            provider: binary(cli.provider).to_owned(),
             entry: cli.entry.clone(),
             target: cli.target.clone(),
             identity: cli.identity,
@@ -39,7 +40,7 @@ fn directory() -> Result<PathBuf> {
 
 // Check existing ancestors before creating anything. A checkout must never
 // provide an approval file, even via an application data directory symlink.
-fn location(dir: &Path, root: &Checkout, agent: Agent) -> Result<PathBuf> {
+fn location(dir: &Path, root: &Checkout, provider: CliProvider) -> Result<PathBuf> {
     let root = root.boundary().map_err(|()| STORAGE)?;
     if !dir.is_absolute()
         || root.contains(dir)
@@ -65,18 +66,18 @@ fn location(dir: &Path, root: &Checkout, agent: Agent) -> Result<PathBuf> {
             }
         }
     }
-    Ok(dir.join(format!("{}.json", binary(agent))))
+    Ok(dir.join(format!("{}.json", binary(provider))))
 }
 
-fn load(dir: &Path, root: &Checkout, agent: Agent) -> Option<Record> {
-    let file = location(dir, root, agent).ok()?;
+fn load(dir: &Path, root: &Checkout, provider: CliProvider) -> Option<Record> {
+    let file = location(dir, root, provider).ok()?;
     let meta = file.symlink_metadata().ok()?;
     if !meta.is_file() || meta.len() > 65536 {
         return None;
     }
     let file = crate::platform::open_approval(&file, &meta)?;
     let record: Record = serde_json::from_reader(std::io::BufReader::new(file)).ok()?;
-    (record.provider == binary(agent)).then_some(record)
+    (record.provider == binary(provider)).then_some(record)
 }
 
 impl Record {
@@ -99,17 +100,17 @@ pub struct Discovery {
 /// Inspect a manual choice, otherwise the saved preference, then PATH and desktop fallbacks.
 #[must_use]
 pub fn discover(
-    agent: Agent,
+    provider: CliProvider,
     custom: Option<PathBuf>,
     root: &Checkout,
     cancel: &AtomicBool,
 ) -> Discovery {
-    let saved = directory().ok().and_then(|dir| load(&dir, root, agent));
-    select(agent, custom, root, cancel, saved.as_ref())
+    let saved = directory().ok().and_then(|dir| load(&dir, root, provider));
+    select(provider, custom, root, cancel, saved.as_ref())
 }
 
 fn select(
-    agent: Agent,
+    provider: CliProvider,
     custom: Option<PathBuf>,
     root: &Checkout,
     cancel: &AtomicBool,
@@ -119,7 +120,7 @@ fn select(
     let candidate = if cancel.load(Ordering::Relaxed) {
         Err("Cancelled")
     } else if let Some(path) = custom.or_else(|| saved.map(|r| r.entry.clone())) {
-        Installation::inspect(agent, path, root)
+        Installation::inspect(provider, path, root)
             .map(|mut cli| {
                 if saved.is_some_and(|s| s.matches(&cli)) {
                     cli.approve();
@@ -129,7 +130,7 @@ fn select(
             .map_err(|e| if preferred { MISSING } else { e })
     } else {
         find(
-            agent,
+            provider,
             root,
             &std::env::var_os("PATH").unwrap_or_default(),
             fallback_dirs(),
@@ -156,22 +157,22 @@ fn save(
     root: &Checkout,
     cancel: &AtomicBool,
 ) -> Result<Installation> {
-    let mut current = Installation::inspect(cli.agent, cli.entry.clone(), root)?;
+    let mut current = Installation::inspect(cli.provider, cli.entry.clone(), root)?;
     let record = Record::from(&current);
     if record != Record::from(cli) {
         return Err("CLI changed. Check the installation again.");
     }
-    location(dir, root, cli.agent)?;
+    location(dir, root, cli.provider)?;
     fs::create_dir_all(dir).map_err(|_| STORAGE)?;
-    location(dir, root, cli.agent)?;
+    location(dir, root, cli.provider)?;
     let _guard = lock(dir)?;
     if cancel.load(Ordering::Relaxed) {
         return Err("Cancelled");
     }
-    login::delete(dir, root, cli.agent)?;
+    login::delete(dir, root, cli.provider)?;
     // Both the directory lock and a keyring prompt can outlive a checkout.
-    let path = location(dir, root, cli.agent)?;
-    if Installation::inspect(cli.agent, cli.entry.clone(), root)? != current {
+    let path = location(dir, root, cli.provider)?;
+    if Installation::inspect(cli.provider, cli.entry.clone(), root)? != current {
         return Err("CLI changed. Check the installation again.");
     }
     write(&path, &record)?;
@@ -197,18 +198,18 @@ fn write(path: &Path, record: &Record) -> Result<()> {
 ///
 /// # Errors
 /// Refuses unsafe locations or failed writes.
-pub fn forget(agent: Agent, root: &Checkout) -> Result<()> {
-    clear(&directory()?, root, agent)
+pub fn forget(provider: CliProvider, root: &Checkout) -> Result<()> {
+    clear(&directory()?, root, provider)
 }
 
-fn clear(dir: &Path, root: &Checkout, agent: Agent) -> Result<()> {
-    location(dir, root, agent)?;
+fn clear(dir: &Path, root: &Checkout, provider: CliProvider) -> Result<()> {
+    location(dir, root, provider)?;
     if !dir.exists() {
         return Ok(());
     }
     let _guard = lock(dir)?;
-    login::delete(dir, root, agent)?;
-    match fs::remove_file(location(dir, root, agent)?) {
+    login::delete(dir, root, provider)?;
+    match fs::remove_file(location(dir, root, provider)?) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(STORAGE),
@@ -237,17 +238,17 @@ mod tests {
         }
         symlink(&first, &entry).unwrap();
         let cancel = AtomicBool::new(false);
-        for agent in [Agent::Codex, Agent::GrokBuild] {
-            let cli = Installation::inspect(agent, entry.clone(), &root).unwrap();
+        for provider in [CliProvider::Codex, CliProvider::GrokBuild] {
+            let cli = Installation::inspect(provider, entry.clone(), &root).unwrap();
             assert!(!cli.approved());
             save(&dir, &cli, &root, &cancel).unwrap();
             let reload = |custom| {
                 select(
-                    agent,
+                    provider,
                     custom,
                     &root,
                     &cancel,
-                    load(&dir, &root, agent).as_ref(),
+                    load(&dir, &root, provider).as_ref(),
                 )
             };
             let saved = reload(None);
@@ -256,13 +257,13 @@ mod tests {
             let manual = reload(Some(second.clone()));
             assert!(!manual.preferred && !manual.candidate.unwrap().approved());
             root.update(Some(temp.path()));
-            assert!(load(&dir, &root, agent).is_none());
-            assert!(clear(&dir, &root, agent).is_err());
+            assert!(load(&dir, &root, provider).is_none());
+            assert!(clear(&dir, &root, provider).is_err());
             root.update(None);
             let marker = dir.join(".git");
             fs::create_dir(&marker).unwrap();
             fs::write(marker.join("HEAD"), "ref: refs/heads/main").unwrap();
-            assert!(load(&dir, &root, agent).is_none());
+            assert!(load(&dir, &root, provider).is_none());
             assert!(save(&dir, &cli, &root, &cancel).is_err());
             fs::remove_file(marker.join("HEAD")).unwrap();
             fs::remove_dir(marker).unwrap();
@@ -272,8 +273,8 @@ mod tests {
             symlink(&second, &entry).unwrap();
             assert!(!reload(None).candidate.unwrap().approved());
             assert!(save(&dir, &cli, &root, &cancel).is_err());
-            clear(&dir, &root, agent).unwrap();
-            assert!(load(&dir, &root, agent).is_none());
+            clear(&dir, &root, provider).unwrap();
+            assert!(load(&dir, &root, provider).is_none());
             assert!(entry.is_file());
             fs::remove_file(&entry).unwrap();
             symlink(&first, &entry).unwrap();
@@ -293,18 +294,22 @@ mod tests {
         fs::write(&path, "fixture").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         let checkout = Checkout::from(root.as_path());
-        let cli = Installation::inspect(Agent::Codex, path, &checkout).unwrap();
+        let cli = Installation::inspect(CliProvider::Codex, path, &checkout).unwrap();
         let cancel = AtomicBool::new(false);
         symlink(&root, &dir).unwrap();
         assert!(save(&dir, &cli, &checkout, &cancel).is_err());
         assert!(fs::read_dir(&root).unwrap().next().is_none());
         fs::remove_file(&dir).unwrap();
         save(&dir, &cli, &checkout, &cancel).unwrap();
-        let file = location(&dir, &checkout, Agent::Codex).unwrap();
-        fs::copy(&file, location(&dir, &checkout, Agent::GrokBuild).unwrap()).unwrap();
-        assert!(load(&dir, &checkout, Agent::GrokBuild).is_none());
+        let file = location(&dir, &checkout, CliProvider::Codex).unwrap();
+        fs::copy(
+            &file,
+            location(&dir, &checkout, CliProvider::GrokBuild).unwrap(),
+        )
+        .unwrap();
+        assert!(load(&dir, &checkout, CliProvider::GrokBuild).is_none());
         fs::set_permissions(&file, fs::Permissions::from_mode(0o666)).unwrap();
-        assert!(load(&dir, &checkout, Agent::Codex).is_none());
+        assert!(load(&dir, &checkout, CliProvider::Codex).is_none());
     }
 }
 
@@ -317,20 +322,20 @@ fn windows_approval_survives_reload_until_executable_changes() {
     fs::write(&path, "first").unwrap();
     let root = Checkout::default();
     let cancel = AtomicBool::new(false);
-    let agent = Agent::Codex;
-    let cli = Installation::inspect(agent, path.clone(), &root).unwrap();
+    let provider = CliProvider::Codex;
+    let cli = Installation::inspect(provider, path.clone(), &root).unwrap();
     save(&dir, &cli, &root, &cancel).expect("persist approval");
     let reload = || {
-        let saved = load(&dir, &root, agent).expect("load approval");
-        select(agent, None, &root, &cancel, Some(&saved))
+        let saved = load(&dir, &root, provider).expect("load approval");
+        select(provider, None, &root, &cancel, Some(&saved))
             .candidate
             .unwrap()
     };
     assert!(reload().approved());
     fs::write(&path, "other").unwrap();
     assert!(!reload().approved());
-    clear(&dir, &root, agent).unwrap();
-    assert!(load(&dir, &root, agent).is_none());
+    clear(&dir, &root, provider).unwrap();
+    assert!(load(&dir, &root, provider).is_none());
 }
 
 #[cfg(all(test, windows))]
@@ -341,11 +346,11 @@ fn windows_rejects_hard_linked_approval() {
     let exe = temp.path().join("codex.exe");
     fs::write(&exe, "offline").unwrap();
     let root = Checkout::default();
-    let agent = Agent::Codex;
-    let cli = Installation::inspect(agent, exe, &root).unwrap();
+    let provider = CliProvider::Codex;
+    let cli = Installation::inspect(provider, exe, &root).unwrap();
     save(&dir, &cli, &root, &AtomicBool::new(false)).unwrap();
     let record = dir.join("codex.json");
-    assert!(load(&dir, &root, agent).is_some());
+    assert!(load(&dir, &root, provider).is_some());
     fs::hard_link(record, temp.path().join("alias")).unwrap();
-    assert!(load(&dir, &root, agent).is_none());
+    assert!(load(&dir, &root, provider).is_none());
 }

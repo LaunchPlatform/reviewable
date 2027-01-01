@@ -68,11 +68,11 @@ done
 
 #[test]
 fn reuses_only_the_authenticated_process_and_streams_both_turns() {
-    for (agent, script) in [(Agent::Codex, CODEX), (Agent::GrokBuild, GROK)] {
+    for (provider, script) in [(CliProvider::Codex, CODEX), (CliProvider::GrokBuild, GROK)] {
         let cancel = AtomicBool::new(false);
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let checkout = Checkout::default();
-        let connection = connect(agent, script, &dir, &checkout);
+        let connection = connect(provider, script, &dir, &checkout);
         for name in ["first", "second"] {
             let other = dir.path().join(name);
             fs::create_dir(&other).unwrap();
@@ -113,10 +113,10 @@ fn reuses_only_the_authenticated_process_and_streams_both_turns() {
 
 #[test]
 fn opening_the_installation_directory_retires_even_a_cloned_session() {
-    for (agent, script) in [(Agent::Codex, CODEX), (Agent::GrokBuild, GROK)] {
+    for (provider, script) in [(CliProvider::Codex, CODEX), (CliProvider::GrokBuild, GROK)] {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let checkout = Checkout::default();
-        let connection = connect(agent, script, &dir, &checkout);
+        let connection = connect(provider, script, &dir, &checkout);
         let pending = connection.clone();
         checkout.update(Some(dir.path()));
         let cancel = AtomicBool::new(false);
@@ -131,15 +131,20 @@ fn opening_the_installation_directory_retires_even_a_cloned_session() {
     }
 }
 
-fn fixture(agent: Agent, script: &str) -> Connection {
+fn fixture(provider: CliProvider, script: &str) -> Connection {
     let dir = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
         .expect("fixture");
-    connect(agent, script, &dir, &Checkout::default())
+    connect(provider, script, &dir, &Checkout::default())
 }
 
-fn connect(agent: Agent, script: &str, dir: &tempfile::TempDir, repo: &Checkout) -> Connection {
+fn connect(
+    provider: CliProvider,
+    script: &str,
+    dir: &tempfile::TempDir,
+    repo: &Checkout,
+) -> Connection {
     let cli = dir.path().join("cli");
     fs::write(
         &cli,
@@ -149,11 +154,11 @@ fn connect(agent: Agent, script: &str, dir: &tempfile::TempDir, repo: &Checkout)
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).expect("permissions");
     let cancel = AtomicBool::new(false);
     let mut installation =
-        crate::installation::Installation::inspect(agent, cli, repo).expect("inspect");
+        crate::installation::Installation::inspect(provider, cli, repo).expect("inspect");
     assert!(!installation.approved(), "fixture must require approval");
     installation.approve();
     let status = crate::installation::probe(&installation, repo, &cancel).expect("protocol");
-    if agent == Agent::Codex {
+    if provider == CliProvider::Codex {
         assert_eq!(
             status, "Codex App Server 0.191.0-beta.1 responded.",
             "expected fixture handshake"
@@ -177,7 +182,7 @@ fn turn_start_rejection_preserves_connection_for_manual_retry() {
     );
     for code in [-32001, -32602] {
         let script = script.replace("-32001", &code.to_string());
-        let connection = fixture(Agent::Codex, &script);
+        let connection = fixture(CliProvider::Codex, &script);
         let cancel = AtomicBool::new(false);
         let error = connection
             .answer("example", "question", &cancel, |_| {
@@ -207,7 +212,7 @@ fn turn_start_unknown_rpc_code_closes_without_echoing_error_data() {
   exit 0
   reply turn/start"#,
     );
-    let connection = fixture(Agent::Codex, &script);
+    let connection = fixture(CliProvider::Codex, &script);
     let cancel = AtomicBool::new(false);
     let error = connection
         .answer("example", "question", &cancel, |_| {
@@ -236,7 +241,7 @@ fn late_usage_only_belongs_to_the_completed_turn() {
 done"#
             ),
         );
-        let connection = fixture(Agent::Codex, &script);
+        let connection = fixture(CliProvider::Codex, &script);
         let cancel = AtomicBool::new(false);
         assert_eq!(
             connection
@@ -260,7 +265,7 @@ fn unconfirmed_start_requires_a_fresh_session() {
         r#"  echo '{"method":"model/verification","params":{"threadId":"t1"}}'
   reply turn/start"#,
     );
-    let connection = fixture(Agent::Codex, &script);
+    let connection = fixture(CliProvider::Codex, &script);
     let cancel = AtomicBool::new(false);
     let error = connection
         .answer("example", "first", &cancel, |_| {
@@ -273,7 +278,7 @@ fn unconfirmed_start_requires_a_fresh_session() {
             .answer("example", "second", &cancel, |_| {})
             .is_err()
     );
-    let fresh = fixture(Agent::Codex, CODEX);
+    let fresh = fixture(CliProvider::Codex, CODEX);
     assert_eq!(
         fresh
             .answer("example", "new request", &cancel, |_| {})
@@ -288,7 +293,7 @@ fn late_mcp_startup_is_scoped_to_the_completed_thread() {
         let script = CODEX.replace("\ndone", &format!(r#"
   echo '{{"method":"mcpServer/startupStatus/updated","params":{{"threadId":"{thread}","name":"fixture","status":"failed","error":"private","failureReason":"reauthenticationRequired"}}}}'
 done"#));
-        let connection = fixture(Agent::Codex, &script);
+        let connection = fixture(CliProvider::Codex, &script);
         let cancel = AtomicBool::new(false);
         assert_eq!(
             connection
@@ -321,7 +326,7 @@ fn a_new_turn_tolerates_previous_mcp_progress_but_rejects_previous_text() {
             "# before answer",
             &format!(r#"if [ "$n" = 2 ]; then echo '{previous}'; fi"#),
         );
-        let connection = fixture(Agent::Codex, &script);
+        let connection = fixture(CliProvider::Codex, &script);
         let cancel = AtomicBool::new(false);
         assert_eq!(
             connection
@@ -352,7 +357,7 @@ fn refresh_recovers_newly_advertised_models_and_rejects_an_account_switch() {
   fi
   reply model/list"#,
     );
-    let connection = fixture(Agent::Codex, &script);
+    let connection = fixture(CliProvider::Codex, &script);
     assert_eq!(connection.capabilities().models, ["example"]);
     let fresh = connection.refresh(&cancel).unwrap();
     assert_eq!(fresh.capabilities().models, ["gpt-6.3-astra"]);
@@ -378,7 +383,11 @@ fn refresh_recovers_newly_advertised_models_and_rejects_an_account_switch() {
             "  reply account/rateLimits/read",
             "  fi\n  reply account/rateLimits/read",
         );
-    assert!(fixture(Agent::Codex, &other).refresh(&cancel).is_err());
+    assert!(
+        fixture(CliProvider::Codex, &other)
+            .refresh(&cancel)
+            .is_err()
+    );
 }
 
 #[test]
@@ -400,7 +409,7 @@ fn trace_explains_a_rejected_stream_and_session_loss_without_content() {
         .unwrap()
         .push(line)));
     let script = CODEX.replace("# before answer", r#"echo '{"method":"item/agentMessage/delta","params":{"threadId":"PRIVATE-thread","turnId":"a1","delta":"PRIVATE-answer"}}'"#);
-    let connection = fixture(Agent::Codex, &script);
+    let connection = fixture(CliProvider::Codex, &script);
     let error = connection
         .answer("example", "PRIVATE-prompt", &AtomicBool::new(false), |_| {
             panic!("foreign output")
@@ -423,7 +432,7 @@ fn trace_explains_a_rejected_stream_and_session_loss_without_content() {
 
     LINES.lock().unwrap().clear();
     let missing = CODEX.replace(r#""thread":{"id""#, r#""thread":{"unused""#);
-    let connection = fixture(Agent::Codex, &missing);
+    let connection = fixture(CliProvider::Codex, &missing);
     assert_eq!(
         connection
             .answer("example", "PRIVATE", &AtomicBool::new(false), |_| {})

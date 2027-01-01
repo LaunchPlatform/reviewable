@@ -394,12 +394,12 @@ impl super::ReviewApp {
             right_cmds.push(cmd);
         }
         if ui
-            .add(kit::choice::button(ui, self.console_open.into(), "Agent console").small())
+            .add(kit::choice::button(ui, self.console_open.into(), "AI request console").small())
             .on_hover_text("Inspect Ask AI and send raw requests")
             .clicked()
         {
             right_cmds.push(Cmd::Palette(
-                super::command_panel::CommandId::ToggleAgentConsole,
+                super::command_panel::CommandId::ToggleAiRequestConsole,
             ));
         }
     }
@@ -2795,7 +2795,11 @@ mod status_bar_about_tests {
         let mut app = ReviewApp::new(None);
         run_frame(&ctx, &mut app, 0., vec![]);
         let texts = run_frame(&ctx, &mut app, 0.2, vec![]);
-        let button = texts.iter().find(|(t, _)| t == "Agent console").unwrap().1;
+        let button = texts
+            .iter()
+            .find(|(t, _)| t == "AI request console")
+            .unwrap()
+            .1;
         click_at(&ctx, &mut app, button.center(), 0.3);
         assert!(app.console_open);
         run_frame(&ctx, &mut app, 0.4, vec![]);

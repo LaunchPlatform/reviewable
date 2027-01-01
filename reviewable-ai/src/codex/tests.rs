@@ -1,6 +1,6 @@
 //! Synthetic transcripts from the App Server v2 schema. No CLI login or network.
 use super::{Client, Result, Wire};
-use crate::{Agent, Backend, Choice, subscription};
+use crate::{Backend, CliModelChoice, CliProvider, cli_backend};
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -50,9 +50,9 @@ fn transcript() -> Fixture {
         ]),
     }
 }
-fn choice() -> Choice {
-    Choice {
-        agent: Agent::Codex,
+fn choice() -> CliModelChoice {
+    CliModelChoice {
+        provider: CliProvider::Codex,
         account: r#"["user","team"]"#.into(),
         model: "selected".into(),
     }
@@ -61,7 +61,7 @@ fn choice() -> Choice {
 fn sends_only_to_selected_ephemeral_thread() {
     let mut f = transcript();
     let mut text = String::new();
-    let answer = subscription(&choice(), Client::new(&mut f)).answer(
+    let answer = cli_backend(&choice(), Client::new(&mut f)).answer(
         "private",
         &AtomicBool::new(false),
         |s| text.push_str(s),
@@ -89,7 +89,7 @@ fn stale_or_ineligible_destinations_never_receive_input() {
     ] {
         let mut f = transcript();
         *f.replies[index].pointer_mut(path).unwrap() = value;
-        let answer = subscription(&choice(), Client::new(&mut f)).answer(
+        let answer = cli_backend(&choice(), Client::new(&mut f)).answer(
             "private",
             &AtomicBool::new(false),
             |_| panic!("unexpected output"),
@@ -108,7 +108,7 @@ fn cancellation_and_stale_deltas_interrupt_the_right_turn() {
         let mut f = transcript();
         f.replies[7]["params"]["turnId"] = json!(id);
         let flag = AtomicBool::new(false);
-        let result = subscription(&choice(), Client::new(&mut f))
+        let result = cli_backend(&choice(), Client::new(&mut f))
             .answer("input", &flag, |_| flag.store(true, Ordering::Relaxed));
         assert!(result.is_err());
         assert_eq!(flag.load(Ordering::Relaxed), id == "turn");
@@ -163,7 +163,7 @@ fn reject_startup_changes_before_disclosure() {
         let mut f = transcript();
         *f.replies[index].pointer_mut(path).unwrap() = value;
         assert!(
-            subscription(&choice(), Client::new(&mut f))
+            cli_backend(&choice(), Client::new(&mut f))
                 .answer("private", &AtomicBool::new(false), |_| {})
                 .is_err(),
             "accepted {path}"
@@ -182,7 +182,7 @@ fn invalidate_discovery_on_changed_quota_or_models() {
         let mut f = transcript();
         f.replies.insert(5, json!({"method":method,"params":{}}));
         assert!(
-            subscription(&choice(), Client::new(&mut f))
+            cli_backend(&choice(), Client::new(&mut f))
                 .answer("private", &AtomicBool::new(false), |_| {})
                 .is_err(),
             "accepted {method}"
@@ -249,7 +249,7 @@ fn startup_status_only_allows_disabled_remote_control() {
             1,
             json!({"method":"remoteControl/status/changed","params":{"status":status}}),
         );
-        let result = subscription(&choice(), Client::new(&mut f)).answer(
+        let result = cli_backend(&choice(), Client::new(&mut f)).answer(
             "private",
             &AtomicBool::new(false),
             |_| {},
@@ -286,7 +286,7 @@ fn discovery_errors_name_the_failed_step_without_echoing_private_rpc_data() {
     ] {
         let mut f = transcript();
         f.replies[index] = json!({"id":index+1,"error":{"code":-1,"message":"private token"}});
-        let result = subscription(&choice(), Client::new(&mut f)).answer(
+        let result = cli_backend(&choice(), Client::new(&mut f)).answer(
             "private",
             &AtomicBool::new(false),
             |_| {},
@@ -329,7 +329,7 @@ fn alternate_user_agent_preserves_a_caller_observed_version() {
     f.replies[0]["result"]["userAgent"] = json!("codex-desktop (Linux)");
     let mut client = Client::new(&mut f);
     client.version = Some("other-build".into());
-    let result = subscription(&choice(), client).answer("private", &AtomicBool::new(false), |_| {});
+    let result = cli_backend(&choice(), client).answer("private", &AtomicBool::new(false), |_| {});
     assert_eq!(result, Err(super::SCOPE));
     assert!(!f.sent.iter().any(|msg| msg["method"] == "turn/start"));
 }
@@ -341,7 +341,7 @@ fn turn_start_accepts_matching_early_start_and_metadata_warning() {
     f.replies.insert(7,json!({"method":"thread/status/changed","params":{"threadId":"thread","status":{"type":"active"}}}));
     f.replies.insert(8,json!({"method":"turn/started","params":{"threadId":"thread","turn":{"id":"turn","status":"inProgress"}}}));
     let mut text = String::new();
-    let result = subscription(&choice(), Client::new(&mut f)).answer(
+    let result = cli_backend(&choice(), Client::new(&mut f)).answer(
         "private",
         &AtomicBool::new(false),
         |chunk| text.push_str(chunk),
@@ -392,7 +392,7 @@ fn turn_start_rejects_mismatched_and_unknown_events_without_leaking_content() {
         let mut f = transcript();
         f.replies.insert(6, event);
         assert_eq!(
-            subscription(&choice(), Client::new(&mut f))
+            cli_backend(&choice(), Client::new(&mut f))
                 .answer("private", &AtomicBool::new(false), |_| panic!(
                     "unexpected text"
                 ))
@@ -408,7 +408,7 @@ fn turn_start_missing_optional_code_host_keeps_text_only_turn() {
     for index in [6, 7] {
         let mut f = transcript();
         f.replies.insert(index, warning.clone());
-        let result = subscription(&choice(), Client::new(&mut f)).answer(
+        let result = cli_backend(&choice(), Client::new(&mut f)).answer(
             "private",
             &AtomicBool::new(false),
             |_| {},
@@ -419,7 +419,7 @@ fn turn_start_missing_optional_code_host_keeps_text_only_turn() {
     other["params"]["threadId"] = json!("another");
     let mut f = transcript();
     f.replies.insert(6, other);
-    let error = subscription(&choice(), Client::new(&mut f))
+    let error = cli_backend(&choice(), Client::new(&mut f))
         .answer("private", &AtomicBool::new(false), |_| {
             panic!("unexpected text")
         })
@@ -444,7 +444,7 @@ fn failed_turn_start_cannot_be_overridden_by_later_text() {
                 );
             }
             let mut text = String::new();
-            let result = subscription(&choice(), Client::new(&mut f)).answer(
+            let result = cli_backend(&choice(), Client::new(&mut f)).answer(
                 "private",
                 &AtomicBool::new(false),
                 |s| text.push_str(s),
@@ -464,7 +464,7 @@ fn rpc_error_after_announced_turn_is_not_retryable() {
     f.replies[6] = json!({"id":7,"error":{"code":-32001,"message":"private"}});
     f.replies.insert(6,json!({"method":"turn/started","params":{"threadId":"thread","turn":{"id":"turn","status":"inProgress"}}}));
     let mut client = Client::new(&mut f);
-    let error = subscription(&choice(), &mut client)
+    let error = cli_backend(&choice(), &mut client)
         .answer("private", &AtomicBool::new(false), |_| {
             panic!("unexpected text")
         })
@@ -486,7 +486,7 @@ fn delayed_thread_started_can_follow_both_rpc_responses() {
             7,
             json!({"method":"thread/started","params":{"thread":thread}}),
         );
-        let result = subscription(&choice(), Client::new(&mut f)).answer(
+        let result = cli_backend(&choice(), Client::new(&mut f)).answer(
             "private",
             &AtomicBool::new(false),
             |_| {},
@@ -503,7 +503,7 @@ fn delayed_thread_started_can_follow_both_rpc_responses() {
 fn server_request_cannot_impersonate_discovery_response() {
     let mut f = transcript();
     f.replies[1]["method"] = json!("account/updated");
-    let result = subscription(&choice(), Client::new(&mut f)).answer(
+    let result = cli_backend(&choice(), Client::new(&mut f)).answer(
         "private",
         &AtomicBool::new(false),
         |_| {},
@@ -528,7 +528,7 @@ fn thread_announcements_cannot_contradict_the_destination() {
                 index,
                 json!({"method":"thread/started","params":{"thread":thread}}),
             );
-            let result = subscription(&choice(), Client::new(&mut f)).answer(
+            let result = cli_backend(&choice(), Client::new(&mut f)).answer(
                 "private",
                 &AtomicBool::new(false),
                 |_| {},
@@ -553,7 +553,7 @@ fn reasoning_and_usage_are_scoped_and_never_streamed_as_answers() {
             let mut f = transcript();
             f.replies.insert(7,json!({"method":method,"params":{"threadId":"thread","turnId":id,"delta":"hidden"}}));
             let mut text = String::new();
-            let result = subscription(&choice(), Client::new(&mut f)).answer(
+            let result = cli_backend(&choice(), Client::new(&mut f)).answer(
                 "private",
                 &AtomicBool::new(false),
                 |s| text.push_str(s),
@@ -591,7 +591,7 @@ fn mcp_startup_progress_can_straddle_thread_and_turn_responses() {
             }}),
         );
         let mut text = String::new();
-        let result = subscription(&choice(), Client::new(&mut f)).answer(
+        let result = cli_backend(&choice(), Client::new(&mut f)).answer(
             "private",
             &AtomicBool::new(false),
             |chunk| text.push_str(chunk),
@@ -626,7 +626,7 @@ fn mcp_progress_requires_scope_and_never_authorizes_tools() {
         for index in [6, 7] {
             let mut f = transcript();
             f.replies.insert(index, event.clone());
-            let error = subscription(&choice(), Client::new(&mut f))
+            let error = cli_backend(&choice(), Client::new(&mut f))
                 .answer("private", &AtomicBool::new(false), |_| {
                     panic!("unexpected answer")
                 })
@@ -645,7 +645,7 @@ fn effort_must_still_be_offered_by_the_selected_model() {
         let mut client = Client::new(&mut f);
         client.effort = effort.map(str::to_owned);
         let result =
-            subscription(&choice(), client).answer("private", &AtomicBool::new(false), |_| {});
+            cli_backend(&choice(), client).answer("private", &AtomicBool::new(false), |_| {});
         if effort == Some("low") {
             assert!(result.is_err());
             assert!(!f.sent.iter().any(|v| v["method"] == "thread/start"));

@@ -1,7 +1,10 @@
 //! Window-local connections. A single owner serializes protocol frames and
 //! drops the subprocess and its private credentials off the UI thread.
 use crate::installation::{Login, SavedLogin};
-use crate::{Agent, Billing, Capabilities, Choice, Session, codex::Codex, grok, worker::Process};
+use crate::{
+    Billing, Capabilities, CliModelChoice, CliProvider, CliSession, codex::Codex, grok,
+    worker::Process,
+};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -37,7 +40,7 @@ impl Client {
             Self::Codex(c) => (c.refresh(&cancel)?, c.efforts().clone()),
             Self::Grok(g) => (g.refresh(&cancel)?, Efforts::new()),
         };
-        if caps.agent != signed_in.agent
+        if caps.provider != signed_in.provider
             || caps.account != signed_in.account
             || caps.billing != Billing::Subscription
             || caps.models.is_empty()
@@ -74,7 +77,7 @@ pub struct Connection {
 impl std::fmt::Debug for Connection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Connection")
-            .field("agent", &self.capabilities.agent)
+            .field("provider", &self.capabilities.provider)
             .finish_non_exhaustive()
     }
 }
@@ -86,8 +89,8 @@ impl Connection {
         open: impl FnOnce(&str) -> Result<()>,
     ) -> Result<Self> {
         let paths = Arc::clone(&process.paths);
-        let (mut client, caps) = match process.agent() {
-            Agent::Codex => {
+        let (mut client, caps) = match process.provider() {
+            CliProvider::Codex => {
                 crate::codex::trace::event("session connecting");
                 let mut codex = Codex::probe(process, cancel)?;
                 let caps = if let Some(session) = login.as_mut()
@@ -107,7 +110,7 @@ impl Connection {
                 crate::codex::trace::event("session authenticated");
                 (Client::Codex(codex), caps)
             }
-            Agent::GrokBuild => {
+            CliProvider::GrokBuild => {
                 let (grok, caps) = grok::Signed::start(process, cancel, open)?;
                 (Client::Grok(grok), caps)
             }
@@ -116,7 +119,7 @@ impl Connection {
             || caps.models.is_empty()
             || cancel.load(Ordering::Relaxed)
         {
-            return Err("No verified subscription models available.");
+            return Err("No verified CLI models available.");
         }
         let efforts = match &client {
             Client::Codex(c) => c.efforts().clone(),
@@ -149,7 +152,7 @@ impl Connection {
         let account = Arc::clone(&capabilities);
         let (sender, rx) = mpsc::sync_channel::<Command>(1);
         let owner = std::thread::Builder::new()
-            .name("subscription-session".into())
+            .name("cli-session".into())
             .spawn(move || {
                 while let Ok(command) = rx.recv() {
                     let request = match command {
@@ -158,7 +161,7 @@ impl Connection {
                             let result = client.refresh(&account);
                             sync(&client, &account.account);
                             let failed = result.is_err();
-                            if failed && account.agent == Agent::Codex {
+                            if failed && account.provider == CliProvider::Codex {
                                 crate::codex::trace::event("session closing refresh_failed");
                             }
                             let _ = reply.send(result);
@@ -171,8 +174,8 @@ impl Connection {
                     if request.cancel.load(Ordering::Relaxed) {
                         continue;
                     }
-                    let choice = Choice {
-                        agent: account.agent,
+                    let choice = CliModelChoice {
+                        provider: account.provider,
                         account: account.account.clone(),
                         model: request.model,
                     };
@@ -202,7 +205,7 @@ impl Connection {
                     };
                     let retryable = matches!(code, Some(-32001 | -32602));
                     let failed = result.is_err() && !retryable;
-                    if account.agent == Agent::Codex {
+                    if account.provider == CliProvider::Codex {
                         crate::codex::trace::event(if retryable {
                             "session retained retryable_rejection"
                         } else if failed {

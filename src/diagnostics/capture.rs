@@ -266,7 +266,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn file_contains_dispatch_decisions_without_wire_values() {
-        use reviewable_ai::{Agent, codex::Codex, worker::Process};
+        use reviewable_ai::{CliProvider, codex::Codex, worker::Process};
         use std::os::unix::fs::PermissionsExt;
         use std::sync::atomic::AtomicBool;
         const CHILD: &str = "REVIEWABLE_CODEX_LOG_TEST_CHILD";
@@ -295,7 +295,7 @@ echo '{"method":"PRIVATE-method","params":{"threadId":"PRIVATE-id","delta":"PRIV
         assert!(!enabled());
         let guard = start(&path).unwrap();
         let cancel = AtomicBool::new(false);
-        let process = Process::launch(Agent::Codex, &cli, &repo, &cancel).unwrap();
+        let process = Process::launch(CliProvider::Codex, &cli, &repo, &cancel).unwrap();
         assert!(Codex::probe(process, &cancel).is_err());
         Models {
             signed_in: false,

@@ -1,5 +1,5 @@
 //! Bedrock uses an explicit profile and regional service client. Never use the default credential chain.
-use super::{models::Target, provider::Result};
+use super::{models::ApiModelConfig, provider::Result};
 use aws_config::profile::ProfileFileCredentialsProvider;
 use aws_runtime::env_config::file::{EnvConfigFileKind, EnvConfigFiles};
 use aws_sdk_bedrockruntime as sdk;
@@ -86,7 +86,7 @@ async fn validate_profile(files: &EnvConfigFiles, name: &str) -> Result<()> {
     }
     Ok(())
 }
-pub(crate) async fn client(m: &Target) -> Result<sdk::Client> {
+pub(crate) async fn client(m: &ApiModelConfig) -> Result<sdk::Client> {
     let files = profile_files()?;
     validate_profile(&files, &m.profile).await?;
     let credentials = ProfileFileCredentialsProvider::builder()
@@ -97,13 +97,13 @@ pub(crate) async fn client(m: &Target) -> Result<sdk::Client> {
 }
 
 pub(crate) fn configured(
-    m: &Target,
+    m: &ApiModelConfig,
     credentials: impl sdk::config::ProvideCredentials + 'static,
 ) -> sdk::Client {
     let config = sdk::Config::builder()
         .behavior_version_latest()
         .region(Region::new(m.region.clone()))
-        .endpoint_url(&m.root)
+        .endpoint_url(&m.api_root)
         .credentials_provider(credentials)
         .retry_config(RetryConfig::standard().with_max_attempts(1))
         .timeout_config(
@@ -153,7 +153,7 @@ pub(crate) fn finish(reason: &str, text: String) -> Result<String> {
     }
 }
 
-pub(crate) fn inference(m: &Target) -> InferenceConfiguration {
+pub(crate) fn inference(m: &ApiModelConfig) -> InferenceConfiguration {
     InferenceConfiguration::builder()
         .set_max_tokens(m.limit.and_then(|n| i32::try_from(n).ok()))
         .set_temperature(m.temperature)
@@ -178,7 +178,7 @@ pub(crate) fn messages(prompt: crate::provider::Prompt<'_>) -> Result<Vec<Messag
 }
 
 pub(super) async fn send(
-    m: &Target,
+    m: &ApiModelConfig,
     system: &str,
     prompt: crate::provider::Prompt<'_>,
     update: impl FnMut(&str),
@@ -187,7 +187,7 @@ pub(super) async fn send(
 }
 async fn converse(
     client: &sdk::Client,
-    m: &Target,
+    m: &ApiModelConfig,
     system: &str,
     prompt: crate::provider::Prompt<'_>,
     mut update: impl FnMut(&str),
@@ -199,7 +199,7 @@ async fn converse(
     if !m.stream {
         let response = client
             .converse()
-            .model_id(&m.model)
+            .model_id(&m.provider_model_id)
             .set_messages(Some(input))
             .set_system(system)
             .inference_config(config)
@@ -223,7 +223,7 @@ async fn converse(
     }
     let mut response = client
         .converse_stream()
-        .model_id(&m.model)
+        .model_id(&m.provider_model_id)
         .set_messages(Some(input))
         .set_system(system)
         .inference_config(config)
@@ -291,11 +291,11 @@ mod tests {
     async fn sdk_signs_for_selected_region_and_decodes_converse() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let m = super::Target {
-            root: format!("http://{}", listener.local_addr().unwrap()),
+        let m = super::ApiModelConfig {
+            api_root: format!("http://{}", listener.local_addr().unwrap()),
             region: "us-west-2".into(),
-            model: "fixture".into(),
-            ..super::Target::default()
+            provider_model_id: "fixture".into(),
+            ..super::ApiModelConfig::default()
         };
         let creds =
             super::sdk::config::Credentials::new("fixture", "fake-secret", None, None, "test");

@@ -1,15 +1,15 @@
-//! Direct inference. All I/O and response parsing stays on a cancellable worker.
+//! API inference. All I/O and response parsing stays on a cancellable worker.
 pub mod context;
 pub mod tools;
 pub mod web;
-pub use super::models::{Access, Permission, Protocol, Target};
+pub use super::models::{Access, ApiModelConfig, Permission, Protocol};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Display-safe errors for worker results.
 pub type Result<T> = std::result::Result<T, &'static str>;
-/// Default instruction for direct Ask AI requests.
+/// Default instruction for Ask AI requests through an API provider.
 pub const SYSTEM: &str = include_str!("review-guide.md");
 const MAX: usize = 1024 * 1024;
 // Providers can send a full JSON envelope for every token. Bound that traffic
@@ -79,21 +79,21 @@ impl<'a> Prompt<'a> {
 /// Send the supplied system and user messages verbatim. An empty system
 /// message omits that role. Uses the same destination and credential checks.
 pub fn custom<'a>(
-    target: &'a Target,
+    target: &'a ApiModelConfig,
     session_key: Option<String>,
     system: &'a str,
 ) -> impl crate::Backend {
     conversation(target, session_key, system, &[])
 }
 
-/// Send a direct request with the supplied conversation prefix.
+/// Send an API request with the supplied conversation prefix.
 pub fn conversation<'a>(
-    target: &'a Target,
+    target: &'a ApiModelConfig,
     session_key: Option<String>,
     system: &'a str,
     history: &'a [Turn],
 ) -> impl crate::Backend {
-    Direct {
+    ApiBackend {
         history,
         system,
         target,
@@ -101,14 +101,14 @@ pub fn conversation<'a>(
     }
 }
 
-struct Direct<'a> {
+struct ApiBackend<'a> {
     history: &'a [Turn],
     system: &'a str,
-    target: &'a Target,
+    target: &'a ApiModelConfig,
     session_key: Option<String>,
 }
 
-impl crate::Backend for Direct<'_> {
+impl crate::Backend for ApiBackend<'_> {
     fn answer(self, prompt: &str, cancel: &AtomicBool, update: impl FnMut(&str)) -> Result<String> {
         let target = self.target;
         let key = validated_key(target, self.session_key, cancel)?;
@@ -129,7 +129,7 @@ impl crate::Backend for Direct<'_> {
 }
 
 fn validated_key(
-    original: &Target,
+    original: &ApiModelConfig,
     session_key: Option<String>,
     cancel: &AtomicBool,
 ) -> Result<Option<String>> {
@@ -138,7 +138,10 @@ fn validated_key(
     }
     let mut target = original.clone();
     target.validate()?;
-    if !target.available() || target.root != original.root || target.model != original.model {
+    if !target.available()
+        || target.api_root != original.api_root
+        || target.provider_model_id != original.provider_model_id
+    {
         return Err("Model disabled or destination changed. Select a model again.");
     }
     let key = target.key(session_key)?;
@@ -222,20 +225,20 @@ pub(super) async fn json_body(mut response: reqwest::Response) -> Result<Value> 
 
 /// Credential-free request body for diagnostics. For Bedrock this describes
 /// Converse input before SDK serialization (model ID lives in the URL).
-pub fn payload(m: &Target, system: &str, prompt: Prompt<'_>) -> Value {
+pub fn payload(m: &ApiModelConfig, system: &str, prompt: Prompt<'_>) -> Value {
     let mut messages = Vec::new();
-    if m.protocol != Protocol::Bedrock && !system.is_empty() {
+    if m.protocol != Protocol::BedrockConverse && !system.is_empty() {
         messages.push(json!({"role":"system","content":system}));
     }
     for (role, text) in prompt.messages() {
-        let content = if m.protocol == Protocol::Bedrock {
+        let content = if m.protocol == Protocol::BedrockConverse {
             json!([{"text":text}])
         } else {
             json!(text)
         };
         messages.push(json!({"role":role,"content":content}));
     }
-    if m.protocol == Protocol::Bedrock {
+    if m.protocol == Protocol::BedrockConverse {
         let mut config = json!({});
         if let Some(n) = m.limit {
             config["maxTokens"] = json!(n);
@@ -249,7 +252,7 @@ pub fn payload(m: &Target, system: &str, prompt: Prompt<'_>) -> Value {
         }
         return body;
     }
-    let mut body = json!({"model":m.model});
+    let mut body = json!({"model":m.provider_model_id});
     body["messages"] = Value::Array(messages);
     if let Some(limit) = m.limit {
         body["max_tokens"] = json!(limit);
@@ -353,20 +356,20 @@ impl Stream {
 }
 
 async fn send(
-    m: &Target,
+    m: &ApiModelConfig,
     key: Option<&str>,
     system: &str,
     prompt: Prompt<'_>,
     mut update: impl FnMut(&str),
 ) -> Result<String> {
-    if m.protocol == Protocol::Bedrock {
+    if m.protocol == Protocol::BedrockConverse {
         #[cfg(feature = "bedrock")]
         return super::bedrock::send(m, system, prompt, update).await;
         #[cfg(not(feature = "bedrock"))]
         return Err("This build does not include Bedrock support.");
     }
     let req = client()?
-        .post(format!("{}/chat/completions", m.root))
+        .post(format!("{}/chat/completions", m.api_root))
         .json(&payload(m, system, prompt));
     let mut response = checked(authorize(key, req)).await?;
     if !m.stream {
@@ -391,7 +394,7 @@ async fn send(
 /// # Errors
 /// Reject an invalid root, missing credentials or an unusable provider reply.
 pub fn discover(
-    mut target: Target,
+    mut target: ApiModelConfig,
     session_key: Option<String>,
     cancel: &AtomicBool,
 ) -> Result<Vec<String>> {
@@ -399,18 +402,18 @@ pub fn discover(
         return Err("Cancelled");
     }
     // Discovery precedes model selection. Validate only the connection fields.
-    target.name = "Discovery".into();
-    target.model = "Discovery".into();
+    target.display_name = "Discovery".into();
+    target.provider_model_id = "Discovery".into();
     target.validate()?;
-    if target.protocol == Protocol::Bedrock {
+    if target.protocol == Protocol::BedrockConverse {
         return Err("Enter the Bedrock model ID manually.");
     }
     let key = target.key(session_key)?;
     run(cancel, list(&target, key.as_deref()))
 }
 
-async fn list(m: &Target, key: Option<&str>) -> Result<Vec<String>> {
-    let req = client()?.get(format!("{}/models", m.root));
+async fn list(m: &ApiModelConfig, key: Option<&str>) -> Result<Vec<String>> {
+    let req = client()?.get(format!("{}/models", m.api_root));
     let data = json_body(checked(authorize(key, req)).await?).await?;
     let mut ids = data["data"]
         .as_array()
@@ -504,21 +507,21 @@ mod tests {
 
 #[cfg(test)]
 mod request_tests {
-    use super::{Protocol, Target, payload};
+    use super::{ApiModelConfig, Protocol, payload};
     #[test]
     fn raw_messages_preserve_whitespace_and_never_include_credentials() {
-        for protocol in [Protocol::Compatible, Protocol::Bedrock] {
-            let target = Target {
+        for protocol in [Protocol::ChatCompletions, Protocol::BedrockConverse] {
+            let target = ApiModelConfig {
                 protocol,
-                credential: Some("private-id".into()),
-                ..Target::default()
+                credential_id: Some("private-id".into()),
+                ..ApiModelConfig::default()
             };
             let body = payload(&target, "", "  hello\n".into());
             assert!(body.get("system").is_none());
             assert_eq!(body["messages"].as_array().unwrap().len(), 1);
             let content = &body["messages"][0]["content"];
             assert_eq!(
-                if protocol == Protocol::Bedrock {
+                if protocol == Protocol::BedrockConverse {
                     &content[0]["text"]
                 } else {
                     content

@@ -71,15 +71,18 @@ If the model includes a separate thinking block in its answer, expand **Thinking
 
 **AI models** are shared across projects for your user account. Reviewable
 stores provider settings, display names, CLI model choices and permissions in
-`ai-models.json` in its local user data directory. Each window loads these
-settings at startup. Remembered Codex sign-ins can reconnect across restarts.
+`model-registry.json` in its local user data directory. Each window loads these
+settings at startup. The last model choice lives in `last-model-selection.json`.
+Earlier registry, selection and chat files remain untouched. Set up models
+again after this format change. Remembered Codex sign-ins and executable
+approvals are independent and can survive a registry reset.
 
 Click a PR or reviewed file reference to jump there in Reviewable. Right-click
 and choose **Open in browser** to visit GitHub. **Copy Markdown** keeps the GitHub URLs.
 In chat, choose **Expand** to read an annotation alongside its tool history.
 The annotation in the code view shows progress only while the request is running.
 
-Use **Add model** to choose a provider. For an API, check the endpoint,
+Use **Add model** to choose a provider. For an API provider, check the endpoint,
 enter your key if required, choose a model and select **Save model**. Codex
 and Grok guide you through sign-in. Each CLI provider has one **Edit** action for all of its models.
 Use **Edit** or **Remove** on individual API models. The **More**
@@ -122,12 +125,12 @@ checks the account and restores available models at startup, even without a chec
 Grok and Codex without a working keyring stay signed in for this window.
 A changed executable requires fresh
 approval. Checkout-local CLIs are blocked. Check the protocol
-requirements and billing restrictions in [subscription support](docs/subscription-agents.md).
+requirements and billing restrictions in [CLI provider support](docs/cli-providers.md).
 The adapters have only been tested offline. Try a synthetic question before sharing code.
 
 Use **Ask AI** in the toolbar for a whole file. For a line or range, click or drag the line numbers and choose **Ask AI**. In Unified, open a deletion marker and right-click the deleted text to ask about the original lines. Switching between **Ask AI** and **Review comment** keeps the same draft. In **Ask AI** and the chat panel, press **Enter** to send or **Shift+Enter** to insert a line break. **Send** and **Ctrl/Cmd+Enter** also send immediately. Select a configured model before sending. Choose **Project → AI models…**, open **Manage AI models** in the picker, or search for **AI models** in the command panel. Add a preset or enter a Chat Completions API root, for example `http://127.0.0.1:11434/v1` for Ollama. Enter an installed model ID or use **Test and list models**. Hosted presets link to provider key pages. Choose session-only storage if the OS keyring is unavailable. Duplicate a saved model to reuse its connection.
 
-Direct reviews require [native tool calling](docs/ask-ai.md#review-tools). Choose a model that supports Chat Completions function calling or Amazon Bedrock Converse tools. Each review part can make up to four non-streaming tool requests. Tools can read and search the attached selection, propose notes or revisions, and render diagrams. Expand a **Tool** row in **Agent console** for arguments and results. Copied logs and session exports include tool names and statuses. Arguments and results stay in the recent view, though the dialogue itself can contain the same code.
+Reviews with an API provider require [native tool calling](docs/ask-ai.md#review-tools). Choose a model that supports Chat Completions function calling or Amazon Bedrock Converse tools. Each review part can make up to four non-streaming tool requests. Tools can read and search the attached selection, propose notes or revisions, and render diagrams. Expand a **Tool** row in **AI request console** for arguments and results. Copied logs and request exports include tool names and statuses. Arguments and results stay in the recent view, though the dialogue itself can contain the same code.
 
 When a code name shows a navigation or type toolbar, choose **Explain with AI** to ask the current chat model for a short explanation in simple English. A click sends the name and nearby lines from that side of the file. When available, it includes up to 80 lines of the definition in the same file. Hovering alone sends nothing. The answer appears in Context and stays linked to the name.
 
@@ -135,15 +138,15 @@ Send just `?` to a configured model for a plain-language explanation of selected
 
 To revise an inline agent note, open its reply editor, select a configured model and check **Revise this note**. Ask for a change, for example “Explain why the second call returns nothing.” The request includes the current note and its selected code with surrounding context. Choose **Replace note** to accept the wording on the same code. Open **Version history** and choose **Restore** to bring back any earlier version. Restoring also saves the version you just replaced.
 
-Click **Agent console** in the status bar or choose it from Ctrl/Cmd+Shift+P. Drag the top edge to resize the bottom panel while keeping your review open. Inspect the last 16 direct requests in this window. Expand **Dialogue** for system instructions, user text and assistant output, **Request JSON** for the body (logical Converse input on Bedrock), or **Event log** for timing and failures. Copy includes the full text. Traces may include private code. **Clear finished** removes completed traces, including failed and cancelled attempts. Closing the panel keeps the draft and traces in memory and lets active requests continue. Narrow windows switch between **Requests** and **Raw request**.
+Click **AI request console** in the status bar or choose it from Ctrl/Cmd+Shift+P. Drag the top edge to resize the bottom panel while keeping your review open. Inspect the last 16 API and CLI requests in this window. Expand **Dialogue** for system instructions, user text and assistant output, **Request JSON** for the body (logical Converse input on Bedrock), or **Event log** for timing and failures. Copy includes the full text. Traces may include private code. **Clear finished** removes completed traces, including failed and cancelled attempts. Closing the panel keeps the draft and traces in memory and lets active requests continue. Narrow windows switch between **Requests** and **Raw request**.
 
 Use **Copy logs** on a request to paste a troubleshooting prompt into an agent. Choose **This request** or, for Ask AI, copy the recent requests from the same chat in chronological order. These reports include protocol, local model number, streaming mode, byte counts, timings, status and errors. They omit dialogue, configured names, provider model IDs, endpoints and request bodies. Protocols and errors can still identify the provider. **This request with dialogue** adds the full system message, user message and available answer, including partial output. Check for private code and prior chat before sharing. Copying only writes to the clipboard.
 
-Choose **Export session** to include every direct request made in this window, across all Ask AI chats and raw requests, in start order. The list shows up to 16 recent requests. Older requests and their dialogue stay in memory for export until **Clear finished** or window close. Clearing keeps pending requests. Saved chats from earlier windows are outside the console session.
+Choose **Export requests** to include every API and CLI request made in this window, across all Ask AI chats and raw requests, in start order. The list shows up to 16 recent requests. Older requests and their dialogue stay in memory for export until **Clear finished** or window close. Clearing keeps pending requests. Saved chats from earlier windows are outside the export.
 
-**Copy entire session** puts a troubleshooting prompt and JSON on the clipboard. Wait for **Session copied** before switching apps or starting another action, which cancels a pending copy. **Save session as JSON** writes a new file in Downloads (or your home folder if unavailable) and shows its path. Choose **Diagnostics only** to omit message content. **Include full dialogue** adds system instructions, submitted prompts and available model output, including partial replies. Review for private code before sharing.
+**Copy all requests** puts a troubleshooting prompt and JSON on the clipboard. Wait for **Requests copied** before switching apps or starting another action, which cancels a pending copy. **Save requests as JSON** writes a new `reviewable-ai-requests-*.json` file in Downloads (or your home folder if unavailable) and shows its path. Choose **Diagnostics only** to omit message content. **Include full dialogue** adds system instructions, submitted prompts and available model output, including partial replies. Review for private code before sharing.
 
-In **Raw request**, choose a saved provider and enter the exact user message. Leave System empty to omit it or choose **Load review prompt** and edit it. **Send raw request** sends immediately with the saved model options. No source or history is attached, no actions run, and the exchange stays out of saved chats. Use **Reset draft** to clear the inputs.
+In **Raw request**, choose a saved API model and enter the exact user message. Leave System empty to omit it or choose **Load review prompt** and edit it. **Send raw request** sends immediately with the saved model options. No source or history is attached, no actions run, and the exchange stays out of saved chats. Use **Reset draft** to clear the inputs.
 
 Ask a follow-up while a reply is in progress. Questions wait in order above the chat input. Hover over a queued question to edit or cancel it. Editing pauses that question and those behind it until you save or discard the edit. Wait for queued questions or cancel them before closing the tab. Closing the app cancels unfinished work. The first question and pull request title give each tab a short local name. Right-click a tab to rename it.
 
@@ -162,7 +165,7 @@ Inline AI notes and review comments align their text with the code and place a s
 Click an underlined model to return to its message. Click a source location in chat to find the code. Dismissing an annotation leaves the message in history. **Restore in code** becomes available when the matching source is open.
 
 Reviewable stores chats, notes, source locations and inline answers in
-`context-v3.json` in its local application data directory. It ignores older
+`chat-and-notes-provider.json` in its local application data directory. It ignores older
 history files. This file is plain text. Avoid entering secrets. Only one
 running instance can save chat history at a time. A second instance keeps
 chats in memory until it exits.

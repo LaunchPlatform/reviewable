@@ -94,9 +94,9 @@ pub(super) fn stories() -> Vec<Story> {
             make: || {
                 linked_diff(
                     "README.md",
-                    r"Check the protocol requirements and billing restrictions in [subscription support](docs/subscription-agents.md).
+                    r"Check the protocol requirements and billing restrictions in [CLI provider support](docs/cli-providers.md).
 The adapters have only been tested offline. Try a synthetic question before sharing code.",
-                    r"Check the protocol requirements and billing restrictions in [subscription support](docs/subscription-agents.md).
+                    r"Check the protocol requirements and billing restrictions in [CLI provider support](docs/cli-providers.md).
 For missing models or protocol errors, [capture one Codex session](docs/diagnostics.md#capture-one-run-for-sharing)
 with `--codex-log FILE` and review the file before sharing.
 The adapters have only been tested offline. Try a synthetic question before sharing code.",

@@ -1,5 +1,5 @@
 //! Saved model IDs never depend on picker order. A credential belongs to one API root.
-pub(super) mod vendors;
+pub(super) mod provider_options;
 use super::{Context, NO_MODEL, Worker};
 use crate::ui::kit;
 use egui::Ui;
@@ -7,75 +7,209 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
-pub(super) use reviewable_ai::provider::{Protocol, Target};
+pub(super) use reviewable_ai::provider::{ApiModelConfig, Protocol};
 use reviewable_ai::{
     openrouter,
     provider::{self, Result},
 };
 
-/// A saved API configuration ID or a model in a CLI provider's catalog.
-/// A CLI connection's window-local ID is never part of a draft.
+/// A persisted choice never uses a CLI registration number or a display name.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum ModelSelection {
-    Api(usize),
-    Cli { provider: String, model: String },
+    Api {
+        config_id: usize,
+    },
+    Cli {
+        provider_id: CliProvider,
+        model_id: String,
+    },
+}
+
+use super::cli_providers::CliProviderPreferences;
+use reviewable_ai::CliProvider;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct CliPreferences {
+    pub(super) codex: CliProviderPreferences,
+    pub(super) grok: CliProviderPreferences,
+}
+impl CliPreferences {
+    pub(super) fn get(&self, index: usize) -> &CliProviderPreferences {
+        [&self.codex, &self.grok][index]
+    }
+    pub(super) fn get_mut(&mut self, index: usize) -> &mut CliProviderPreferences {
+        [&mut self.codex, &mut self.grok]
+            .into_iter()
+            .nth(index)
+            .expect("known CLI provider")
+    }
+}
+
+/// A capability of the current window. Closing the connection retires its ID.
+#[derive(Clone)]
+pub(super) struct ConnectedCliModel {
+    pub(super) id: usize,
+    pub(super) provider_id: CliProvider,
+    pub(super) provider_model_id: String,
+    pub(super) display_name: String,
+    pub(super) access: provider::Access,
+}
+
+impl ConnectedCliModel {
+    pub(super) fn provider_name(&self) -> &'static str {
+        match self.provider_id {
+            CliProvider::Codex => "Codex CLI",
+            CliProvider::GrokBuild => "Grok Build",
+            _ => "CLI provider",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum ProviderKind {
+    Api,
+    Cli,
+}
+
+/// The integration selected for a request. Only an API provider has an endpoint,
+/// a request protocol and optional credentials managed by Reviewable.
+#[derive(Clone)]
+pub(super) enum ModelProvider {
+    Api(ApiModelConfig),
+    Cli(ConnectedCliModel),
+}
+
+impl ModelProvider {
+    pub(super) fn kind(&self) -> ProviderKind {
+        match self {
+            Self::Api(_) => ProviderKind::Api,
+            Self::Cli(_) => ProviderKind::Cli,
+        }
+    }
+    pub(super) fn id(&self) -> usize {
+        match self {
+            Self::Api(m) => m.id,
+            Self::Cli(m) => m.id,
+        }
+    }
+    pub(super) fn access(&self) -> provider::Access {
+        match self {
+            Self::Api(m) => m.access,
+            Self::Cli(m) => m.access,
+        }
+    }
+    pub(super) fn provider_model_id(&self) -> &str {
+        match self {
+            Self::Api(m) => &m.provider_model_id,
+            Self::Cli(m) => &m.provider_model_id,
+        }
+    }
+    fn display_name(&self) -> &str {
+        match self {
+            Self::Api(m) => &m.display_name,
+            Self::Cli(m) => &m.display_name,
+        }
+    }
+    pub(super) fn description(&self) -> String {
+        match self {
+            Self::Api(m) => m.description(),
+            Self::Cli(m) => format!(
+                "{} · {} · {}",
+                m.display_name,
+                m.provider_model_id,
+                m.provider_name()
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub(in crate::ui) struct Registry {
+pub(in crate::ui) struct ModelRegistry {
     #[serde(skip)]
     pub(super) last_selected: Option<ModelSelection>,
-    pub(super) items: Vec<Target>,
-    #[serde(default)]
-    pub(super) cli: [super::subscriptions::Preferences; 2],
+    pub(super) api_models: Vec<ApiModelConfig>,
+    pub(super) cli_providers: CliPreferences,
     #[serde(skip)]
-    pub(super) connected: Vec<Target>,
+    pub(super) connected_cli_models: Vec<ConnectedCliModel>,
     #[serde(skip)]
     ephemeral: usize,
     #[serde(skip)]
     pub(in crate::ui) efforts: HashMap<usize, reviewable_ai::connection::ReasoningEfforts>,
-    pub(super) default: usize,
-    next: usize,
+    pub(super) default_api_model_id: usize,
+    last_allocated_api_id: usize,
 }
-impl Registry {
+impl ModelRegistry {
     #[cfg(any(test, feature = "storybook"))]
     pub(in crate::ui) fn example() -> (Self, usize) {
         let mut registry = Self::default();
         registry.insert(
-            Target {
-                name: "Local".into(),
-                model: "example".into(),
-                root: "http://127.0.0.1:11434/v1".into(),
-                ..Target::default()
+            ApiModelConfig {
+                display_name: "Local".into(),
+                provider_model_id: "example".into(),
+                api_root: "http://127.0.0.1:11434/v1".into(),
+                ..ApiModelConfig::default()
             },
             None,
         );
-        let id = registry.items[0].id;
+        let id = registry.api_models[0].id;
         (registry, id)
+    }
+
+    pub(super) fn fresh(last_allocated_api_id: usize) -> std::io::Result<Self> {
+        let mut registry = Self {
+            last_allocated_api_id,
+            ..Self::default()
+        };
+        registry.validate()?;
+        Ok(registry)
     }
 
     pub(super) fn validate(&mut self) -> std::io::Result<()> {
         let mut seen = std::collections::HashSet::new();
-        if self.next == usize::MAX {
+        // Live CLI registrations count down from usize::MAX. Never restore one
+        // as a saved API ID, even from hand-edited files.
+        if self.last_allocated_api_id >= usize::MAX / 2 {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
-        for m in &mut self.items {
-            if m.id == NO_MODEL || m.id > self.next || !seen.insert(m.id) || m.validate().is_err() {
+        for m in &mut self.api_models {
+            if m.id == NO_MODEL
+                || m.id > self.last_allocated_api_id
+                || !seen.insert(m.id)
+                || m.validate().is_err()
+            {
                 return Err(std::io::ErrorKind::InvalidData.into());
             }
         }
+        if self.default_api_model_id != NO_MODEL && !seen.contains(&self.default_api_model_id) {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
         Ok(())
     }
-    pub(super) fn selection(&self, id: usize) -> Option<ModelSelection> {
-        let target = self.find(id)?;
-        Some(if self.agent(id) {
-            ModelSelection::Cli {
-                provider: target.root.clone(),
-                model: target.model.clone(),
+    /// The selection file can outlive a registry. Reserve its missing API ID
+    /// before a fresh configuration can claim it, including on later restarts.
+    pub(super) fn restore_selection(&mut self, selection: ModelSelection) -> std::io::Result<()> {
+        if let ModelSelection::Api { config_id } = selection
+            && !self.api_models.iter().any(|model| model.id == config_id)
+        {
+            if config_id >= usize::MAX / 2 {
+                return Err(std::io::ErrorKind::InvalidData.into());
             }
+            self.last_allocated_api_id = self.last_allocated_api_id.max(config_id);
         } else {
-            ModelSelection::Api(id)
+            self.last_selected = Some(selection);
+        }
+        Ok(())
+    }
+
+    pub(super) fn selection(&self, id: usize) -> Option<ModelSelection> {
+        Some(match self.find(id)? {
+            ModelProvider::Cli(m) => ModelSelection::Cli {
+                provider_id: m.provider_id,
+                model_id: m.provider_model_id,
+            },
+            ModelProvider::Api(_) => ModelSelection::Api { config_id: id },
         })
     }
 
@@ -86,141 +220,180 @@ impl Registry {
     }
 
     pub(super) fn new_chat_model(&self) -> Option<ModelSelection> {
-        self.selection(self.default)
+        self.selection(self.default_api_model_id)
             .or_else(|| self.last_selected.clone())
     }
 
-    /// Resolve only against the matching kind of target. An unavailable choice
+    /// Resolve only against the matching kind of provider. An unavailable choice
     /// must never silently switch to another provider.
-    pub(super) fn model_id(&self, selection: Option<&ModelSelection>) -> usize {
+    pub(super) fn resolve_registry_id(&self, selection: Option<&ModelSelection>) -> usize {
         match selection {
-            Some(ModelSelection::Api(id)) if self.items.iter().any(|m| m.id == *id) => *id,
-            None | Some(ModelSelection::Api(_)) => NO_MODEL,
-            Some(ModelSelection::Cli { provider, model }) => self
-                .connected
+            Some(ModelSelection::Api { config_id })
+                if self.api_models.iter().any(|m| m.id == *config_id) =>
+            {
+                *config_id
+            }
+            None | Some(ModelSelection::Api { .. }) => NO_MODEL,
+            Some(ModelSelection::Cli {
+                provider_id,
+                model_id,
+            }) => self
+                .connected_cli_models
                 .iter()
-                .find(|target| target.root == *provider && target.model == *model)
+                .find(|target| {
+                    target.provider_id == *provider_id && target.provider_model_id == *model_id
+                })
                 .map_or(NO_MODEL, |target| target.id),
         }
     }
 
-    pub(super) fn find(&self, id: usize) -> Option<&Target> {
-        self.items
+    pub(super) fn find(&self, id: usize) -> Option<ModelProvider> {
+        self.api_models
             .iter()
-            .chain(&self.connected)
             .find(|m| m.id == id && m.available())
-    }
-    pub(super) fn agent(&self, id: usize) -> bool {
-        self.connected.iter().any(|target| target.id == id)
+            .cloned()
+            .map(ModelProvider::Api)
+            .or_else(|| {
+                self.connected_cli_models
+                    .iter()
+                    .find(|m| m.id == id)
+                    .cloned()
+                    .map(ModelProvider::Cli)
+            })
     }
 
-    pub(in crate::ui) fn connect(&mut self, provider: &str, model: &str) -> usize {
+    pub(super) fn is_cli_model(&self, id: usize) -> bool {
+        self.connected_cli_models
+            .iter()
+            .any(|target| target.id == id)
+    }
+
+    pub(in crate::ui) fn connect(&mut self, provider: CliProvider, model: &str) -> usize {
         // Window-local CLI registrations must not advance the saved API allocator.
         let id = usize::MAX - self.ephemeral;
         self.ephemeral += 1;
         self.register(id, provider, model);
         id
     }
-    pub(super) fn register(&mut self, id: usize, provider: &str, model: &str) {
-        self.connected.push(Target {
+    pub(super) fn register(&mut self, id: usize, provider_id: CliProvider, model: &str) {
+        self.connected_cli_models.push(ConnectedCliModel {
             id,
-            name: super::subscriptions::short_name(model),
-            model: model.into(),
-            root: provider.into(),
-            stream: true,
-            context_tokens: Some(32768),
-            ..Target::default()
+            display_name: super::cli_providers::short_name(model),
+            provider_model_id: model.into(),
+            provider_id,
+            access: provider::Access::default(),
         });
     }
-    pub(super) fn picker_label(&self, target: &Target) -> String {
-        if !self
-            .items
+    pub(super) fn picker_label(&self, target: &ModelProvider) -> String {
+        let others = self
+            .api_models
             .iter()
-            .chain(&self.connected)
-            .any(|other| other.id != target.id && other.available() && other.name == target.name)
-        {
-            return target.name.clone();
+            .filter(|m| m.available())
+            .map(|m| (m.id, &m.display_name, &m.provider_model_id))
+            .chain(
+                self.connected_cli_models
+                    .iter()
+                    .map(|m| (m.id, &m.display_name, &m.provider_model_id)),
+            );
+        let mut duplicate = false;
+        for (id, name, model) in others {
+            if id != target.id() && name == target.display_name() {
+                if model == target.provider_model_id() {
+                    return target.description();
+                }
+                duplicate = true;
+            }
         }
-        if self.items.iter().chain(&self.connected).any(|other| {
-            other.id != target.id
-                && other.available()
-                && other.name == target.name
-                && other.model == target.model
-        }) {
-            target.description()
+        if duplicate {
+            format!("{} · {}", target.display_name(), target.provider_model_id())
         } else {
-            format!("{} · {}", target.name, target.model)
+            target.display_name().to_owned()
         }
     }
     pub(super) fn label(&self, id: usize) -> &str {
-        self.find(id)
-            .map_or("Unavailable · select model", |m| m.name.as_str())
+        self.api_models
+            .iter()
+            .find(|m| m.id == id && m.available())
+            .map(|m| m.display_name.as_str())
+            .or_else(|| {
+                self.connected_cli_models
+                    .iter()
+                    .find(|m| m.id == id)
+                    .map(|m| m.display_name.as_str())
+            })
+            .unwrap_or("Unavailable · select model")
     }
-    pub(super) fn insert(&mut self, mut model: Target, replace: Option<usize>) {
-        self.next += 1;
-        model.id = self.next;
+    pub(super) fn insert(&mut self, mut model: ApiModelConfig, replace: Option<usize>) {
+        self.last_allocated_api_id += 1;
+        model.id = self.last_allocated_api_id;
         if let Some(previous) = replace
-            && let Some(old) = self.items.iter_mut().find(|m| m.id == previous)
+            && let Some(old) = self.api_models.iter_mut().find(|m| m.id == previous)
         {
-            if self.last_selected == Some(ModelSelection::Api(previous)) {
-                self.last_selected = Some(ModelSelection::Api(model.id));
+            if self.last_selected
+                == Some(ModelSelection::Api {
+                    config_id: previous,
+                })
+            {
+                self.last_selected = Some(ModelSelection::Api {
+                    config_id: model.id,
+                });
             }
-            if self.default == previous {
-                self.default = model.id;
+            if self.default_api_model_id == previous {
+                self.default_api_model_id = model.id;
             }
             *old = model;
         } else {
-            self.items.push(model);
+            self.api_models.push(model);
         }
     }
 }
 
-struct Preset(
+struct ProviderPreset(
     &'static str,
     &'static str,
     &'static str,
     Option<&'static str>,
 );
-const PRESETS: &[Preset] = &[
-    Preset("Ollama", "http://127.0.0.1:11434/v1", "llama3.2", None),
-    Preset("LM Studio", "http://127.0.0.1:1234/v1", "", None),
-    Preset(
+const PRESETS: &[ProviderPreset] = &[
+    ProviderPreset("Ollama", "http://127.0.0.1:11434/v1", "llama3.2", None),
+    ProviderPreset("LM Studio", "http://127.0.0.1:1234/v1", "", None),
+    ProviderPreset(
         "OpenAI",
         "https://api.openai.com/v1",
         "gpt-4.1-mini",
         Some("https://platform.openai.com/settings/organization/api-keys"),
     ),
-    Preset(
+    ProviderPreset(
         "Gemini",
         "https://generativelanguage.googleapis.com/v1beta/openai",
         "gemini-2.5-flash",
         Some("https://aistudio.google.com/apikey"),
     ),
-    Preset(
+    ProviderPreset(
         "OpenRouter",
         "https://openrouter.ai/api/v1",
         "openai/gpt-4.1-mini",
         Some("https://openrouter.ai/settings/keys"),
     ),
-    Preset(
+    ProviderPreset(
         "Anthropic",
         "https://api.anthropic.com/v1",
         "claude-sonnet-4-5",
         Some("https://platform.claude.com/settings/keys"),
     ),
-    Preset("Bedrock", "", "", None),
-    Preset("Custom", "", "", None),
+    ProviderPreset("Bedrock", "", "", None),
+    ProviderPreset("Custom", "", "", None),
 ];
 
-fn presets() -> impl Iterator<Item = &'static Preset> {
+fn presets() -> impl Iterator<Item = &'static ProviderPreset> {
     PRESETS
         .iter()
-        .filter(|p| p.0 != "Bedrock" || Protocol::Bedrock.supported())
+        .filter(|p| p.0 != "Bedrock" || Protocol::BedrockConverse.supported())
 }
 
 #[derive(Default)]
 struct Editor {
-    draft: Target,
+    draft: ApiModelConfig,
     original: Option<usize>,
     key: String,
     temporary: bool,
@@ -232,7 +405,7 @@ enum View {
     Saved,
     Providers,
     CliModels(usize),
-    Guide(usize),
+    CliSetup(usize),
     Reconnect(usize),
 }
 
@@ -278,17 +451,22 @@ impl Removal<'_> {
     }
 }
 
-fn row(ui: &mut Ui, model: &Target, detail: &str, extra: impl FnOnce(&mut Ui)) -> (bool, bool) {
+fn row(
+    ui: &mut Ui,
+    model: &ApiModelConfig,
+    detail: &str,
+    extra: impl FnOnce(&mut Ui),
+) -> (bool, bool) {
     ui.add_space(6.);
     ui.separator();
     ui.horizontal_wrapped(|ui| {
-        vendors::mark(ui, vendors::provider(model));
-        ui.strong(&model.name);
+        provider_options::mark(ui, provider_options::provider(model));
+        ui.strong(&model.display_name);
         ui.weak(detail);
     });
     ui.horizontal_wrapped(|ui| {
         let edit = action(ui, "pencil-simple", "Edit");
-        let remove = Removal::Model(model.id, &model.name).confirm(ui);
+        let remove = Removal::Model(model.id, &model.display_name).confirm(ui);
         extra(ui);
         (edit, remove)
     })
@@ -298,11 +476,11 @@ fn row(ui: &mut Ui, model: &Target, detail: &str, extra: impl FnOnce(&mut Ui)) -
 #[derive(Default)]
 pub(in crate::ui) struct Settings {
     view: View,
-    pub(super) subscriptions: super::subscriptions::Subscriptions,
+    pub(super) cli_providers: super::cli_providers::CliProviders,
     preview: bool,
     editor: Option<Editor>,
     pub(super) secrets: HashMap<String, String>,
-    job: Option<Worker<Result<Target>>>,
+    job: Option<Worker<Result<ApiModelConfig>>>,
     durable: bool,
     discovery: Option<Worker<Result<Vec<String>>>>,
     sign_in: Option<Worker<Result<String>>>,
@@ -319,7 +497,7 @@ impl Settings {
         }
     }
     pub(super) fn leave(&mut self) {
-        self.subscriptions.leave();
+        self.cli_providers.leave();
         self.view = View::Saved;
         self.sign_in = None;
         self.discovery = None;
@@ -327,11 +505,11 @@ impl Settings {
             self.abandon();
         }
     }
-    pub(super) fn poll(&mut self, registry: &mut Registry) -> bool {
-        let updated = self.subscriptions.poll(registry);
+    pub(super) fn poll(&mut self, registry: &mut ModelRegistry) -> bool {
+        let updated = self.cli_providers.poll(registry);
         if let Some(result) = Worker::poll(&mut self.sign_in)
             && let Some(editor) = &mut self.editor
-            && editor.draft.root == openrouter::ROOT
+            && editor.draft.api_root == openrouter::ROOT
         {
             match result.unwrap_or(Err("Sign-in stopped.")) {
                 Ok(key) => {
@@ -356,12 +534,12 @@ impl Settings {
         let Some(outcome) = Worker::poll(&mut self.job) else {
             return updated;
         };
-        match outcome.unwrap_or(Err("Target worker stopped.")) {
+        match outcome.unwrap_or(Err("API model worker stopped.")) {
             Ok(model) => {
                 if let Some(editor) = self.editor.take() {
                     if editor.temporary
                         && !editor.key.is_empty()
-                        && let Some(id) = &model.credential
+                        && let Some(id) = &model.credential_id
                     {
                         self.secrets.insert(id.clone(), editor.key);
                     }
@@ -387,7 +565,7 @@ impl Settings {
         let target = editor.draft.clone();
         let session = if editor.key.is_empty() {
             target
-                .credential
+                .credential_id
                 .as_ref()
                 .and_then(|id| self.secrets.get(id))
                 .cloned()
@@ -401,12 +579,12 @@ impl Settings {
         })
         .ok();
     }
-    fn prune(&mut self, registry: &Registry) {
+    fn prune(&mut self, registry: &ModelRegistry) {
         self.secrets.retain(|id, _| {
             registry
-                .items
+                .api_models
                 .iter()
-                .any(|m| m.credential.as_ref() == Some(id))
+                .any(|m| m.credential_id.as_ref() == Some(id))
         });
     }
     fn save(&mut self, ctx: &Context) {
@@ -422,7 +600,7 @@ impl Settings {
         if !key.is_empty() {
             let id = uuid::Uuid::new_v4().to_string();
 
-            model.credential = Some(id);
+            model.credential_id = Some(id);
         }
         self.notice.clear();
         match Worker::start("save-ai-model", ctx.clone(), move |cancel| {
@@ -446,8 +624,7 @@ pub(super) fn action(ui: &mut Ui, icon: &str, label: &str) -> bool {
     ui.add(kit::button(text)).accessible_name(label).clicked()
 }
 
-// Apply this only to new configurations. Legacy entries without an access
-// policy keep the provider's approval prompt.
+// Initial permissions for a new API model or CLI provider.
 pub(in crate::ui) fn new_access() -> provider::Access {
     provider::Access {
         files: provider::Permission::Allow,
@@ -502,17 +679,20 @@ fn permission_choices(ui: &mut Ui, setting: &mut provider::Permission) {
 
 fn http_fields(ui: &mut Ui, e: &mut Editor) {
     ui.label("API endpoint · Chat Completions");
-    if ui.text_edit_singleline(&mut e.draft.root).changed() {
-        e.draft.credential = None;
+    if ui.text_edit_singleline(&mut e.draft.api_root).changed() {
+        e.draft.credential_id = None;
         e.key.clear();
     }
     ui.horizontal_wrapped(|ui| {
-        ui.label(if e.draft.credential.is_some() {
+        ui.label(if e.draft.credential_id.is_some() {
             "Replace saved API key"
         } else {
             "API key (optional)"
         });
-        if let Some(link) = presets().find(|p| p.1 == e.draft.root).and_then(|p| p.3) {
+        if let Some(link) = presets()
+            .find(|p| p.1 == e.draft.api_root)
+            .and_then(|p| p.3)
+        {
             ui.hyperlink_to("Get an API key ↗", link);
         }
     });
@@ -534,14 +714,14 @@ fn request_settings(ui: &mut Ui, e: &mut Editor) {
 }
 fn form(ui: &mut Ui, e: &mut Editor) {
     ui.horizontal_wrapped(|ui| {
-        let provider = vendors::provider(&e.draft);
-        vendors::mark(ui, provider);
+        let provider = provider_options::provider(&e.draft);
+        provider_options::mark(ui, provider);
         ui.heading(provider);
     });
     ui.add_space(6.);
     ui.label("Display name");
-    ui.text_edit_singleline(&mut e.draft.name);
-    if e.draft.protocol == Protocol::Bedrock {
+    ui.text_edit_singleline(&mut e.draft.display_name);
+    if e.draft.protocol == Protocol::BedrockConverse {
         ui.label("AWS profile");
         ui.text_edit_singleline(&mut e.draft.profile);
         ui.label("AWS region");
@@ -551,7 +731,7 @@ fn form(ui: &mut Ui, e: &mut Editor) {
             "https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sso.html",
         );
         ui.label("Use an existing profile. For SSO, sign in with aws sso login --profile NAME. Inference profiles can route across regions.");
-        if !Protocol::Bedrock.supported() {
+        if !Protocol::BedrockConverse.supported() {
             ui.label("Requires a build with the bedrock feature.");
         }
     } else {
@@ -603,13 +783,13 @@ impl Settings {
     pub(in crate::ui) fn bedrock_example() -> Self {
         Self {
             editor: Some(Editor {
-                draft: Target {
-                    protocol: Protocol::Bedrock,
+                draft: ApiModelConfig {
+                    protocol: Protocol::BedrockConverse,
                     access: new_access(),
-                    name: "Bedrock".into(),
+                    display_name: "Bedrock".into(),
                     region: "us-east-1".into(),
                     profile: "default".into(),
-                    ..Target::default()
+                    ..ApiModelConfig::default()
                 },
                 ..Editor::default()
             }),
@@ -618,15 +798,19 @@ impl Settings {
     }
 
     #[cfg(feature = "storybook")]
-    pub(in crate::ui) fn example(ui: &mut Ui, registry: &mut Registry, settings: &mut Self) {
+    pub(in crate::ui) fn example(ui: &mut Ui, registry: &mut ModelRegistry, settings: &mut Self) {
         if !settings.preview {
-            *registry = Registry::example().0;
-            if let View::Guide(index) = settings.view {
-                settings.subscriptions.example_login(index);
-                registry.cli[index].selected.push("example-large".into());
+            *registry = ModelRegistry::example().0;
+            if let View::CliSetup(index) = settings.view {
+                settings.cli_providers.example_login(index);
+                registry
+                    .cli_providers
+                    .get_mut(index)
+                    .selected_model_ids
+                    .push("example-large".into());
             }
             if matches!(settings.view, View::CliModels(_)) {
-                registry.cli[0].catalog = [
+                registry.cli_providers.codex.catalog = [
                     "example-fast",
                     "example-large",
                     "example-small",
@@ -640,9 +824,13 @@ impl Settings {
                 .into_iter()
                 .map(String::from)
                 .collect();
-                registry.cli[0].selected.push("example-large".into());
+                registry
+                    .cli_providers
+                    .codex
+                    .selected_model_ids
+                    .push("example-large".into());
             }
-            settings.subscriptions.use_fixtures();
+            settings.cli_providers.use_fixtures();
             settings.preview = true;
         }
         settings.show(ui, registry);
@@ -650,19 +838,18 @@ impl Settings {
     #[cfg(feature = "storybook")]
     pub(in crate::ui) fn cli_setup_example() -> Self {
         let mut settings = Self {
-            view: View::Guide(0),
+            view: View::CliSetup(0),
             preview: true,
             ..Default::default()
         };
-        settings.subscriptions.use_fixtures();
-        settings.subscriptions.begin_setup(0);
+        settings.cli_providers.use_fixtures();
         settings
     }
 
     #[cfg(feature = "storybook")]
     pub(in crate::ui) fn cli_example(index: usize) -> Self {
         Self {
-            view: View::Guide(index),
+            view: View::CliSetup(index),
             ..Default::default()
         }
     }
@@ -681,13 +868,13 @@ impl Settings {
         }
     }
 
-    fn edit(&mut self, ui: &mut Ui, r: &mut Registry) {
+    fn edit(&mut self, ui: &mut Ui, r: &mut ModelRegistry) {
         if let Some(editor) = &mut self.editor {
             ui.set_max_width(ui.available_width().min(680.));
             ui.spacing_mut().text_edit_width = ui.available_width().min(560.);
-            let old = editor.draft.root.clone();
+            let old = editor.draft.api_root.clone();
             form(ui, editor);
-            if old != editor.draft.root {
+            if old != editor.draft.api_root {
                 if editor.authorized {
                     self.notice = "Unsaved key discarded. Revoke it at OpenRouter.".into();
                     editor.authorized = false;
@@ -695,8 +882,8 @@ impl Settings {
                 }
                 self.choices.clear();
             }
-            let can_connect = editor.draft.root == openrouter::ROOT
-                && editor.draft.protocol == Protocol::Compatible
+            let can_connect = editor.draft.api_root == openrouter::ROOT
+                && editor.draft.protocol == Protocol::ChatCompletions
                 && !editor.authorized
                 && !self.preview;
             let connect = can_connect && action(ui, "arrow-square-out", "Connect with OpenRouter");
@@ -706,18 +893,23 @@ impl Settings {
                 ui.strong("Model");
             });
             ui.add(
-                egui::TextEdit::singleline(&mut editor.draft.model).hint_text("Provider model ID"),
+                egui::TextEdit::singleline(&mut editor.draft.provider_model_id)
+                    .hint_text("Provider model ID"),
             );
             let discover = ui
                 .horizontal_wrapped(|ui| {
-                    let lookup = editor.draft.protocol != Protocol::Bedrock
+                    let lookup = editor.draft.protocol != Protocol::BedrockConverse
                         && action(ui, "plugs-connected", "Test and list models");
                     if !self.choices.is_empty() {
                         egui::ComboBox::from_id_salt("discovered")
                             .selected_text("Choose model")
                             .show_ui(ui, |ui| {
                                 for id in &self.choices {
-                                    ui.selectable_value(&mut editor.draft.model, id.clone(), id);
+                                    ui.selectable_value(
+                                        &mut editor.draft.provider_model_id,
+                                        id.clone(),
+                                        id,
+                                    );
                                 }
                             });
                     }
@@ -781,8 +973,8 @@ impl Settings {
             ui.label(&self.notice);
         }
     }
-    fn saved(&mut self, ui: &mut Ui, r: &mut Registry) -> bool {
-        use super::subscriptions::{CLI, short_name};
+    fn saved(&mut self, ui: &mut Ui, r: &mut ModelRegistry) -> bool {
+        use super::cli_providers::{CLI, short_name};
 
         if kit::primary(ui, "plus", "Add model", kit::Readiness::Ready) {
             self.view = View::Providers;
@@ -791,37 +983,42 @@ impl Settings {
         ui.weak("Models are shared across all your projects.");
         ui.add_space(6.);
         let mut dirty = false;
-        if !r.items.is_empty() {
+        if !r.api_models.is_empty() {
             dirty |= ui
-                .radio_value(&mut r.default, 0, "Use last selected model")
+                .radio_value(&mut r.default_api_model_id, 0, "Use last selected model")
                 .changed();
         }
-        for (index, provider) in CLI.into_iter().enumerate() {
-            let prefs = &r.cli[index];
-            let signed_in = self.subscriptions.signed_in(index);
-            if !self.subscriptions.configured(index, prefs) {
+        for (index, preset) in CLI.into_iter().enumerate() {
+            let provider = preset.title;
+            let prefs = r.cli_providers.get(index);
+            let signed_in = self.cli_providers.signed_in(index);
+            if !self.cli_providers.configured(index, prefs) {
                 continue;
             }
-            let active = r.connected.iter().filter(|m| m.root == provider).count();
-            let status = if let Some(text) = self.subscriptions.status(index) {
+            let active = r
+                .connected_cli_models
+                .iter()
+                .filter(|m| m.provider_id == preset.provider)
+                .count();
+            let status = if let Some(text) = self.cli_providers.status(index) {
                 text
             } else if !signed_in {
                 "Sign in to use"
-            } else if prefs.selected.is_empty() {
+            } else if prefs.selected_model_ids.is_empty() {
                 "Connected · No models selected"
             } else if active == 0 {
                 "Unavailable for this account"
-            } else if active < prefs.selected.len() {
+            } else if active < prefs.selected_model_ids.len() {
                 "Connected · Some models unavailable"
             } else {
                 "Connected"
             };
             let names = prefs
-                .selected
+                .selected_model_ids
                 .iter()
                 .map(|id| {
                     prefs
-                        .aliases
+                        .display_names
                         .get(id)
                         .map(|s| s.trim())
                         .filter(|s| !s.is_empty())
@@ -831,7 +1028,7 @@ impl Settings {
             ui.add_space(6.);
             ui.separator();
             ui.horizontal_wrapped(|ui| {
-                vendors::mark(ui, provider);
+                provider_options::mark(ui, provider);
                 ui.strong(provider);
                 ui.weak(status);
             });
@@ -844,26 +1041,28 @@ impl Settings {
                     self.notice.clear();
                     self.view = View::CliModels(index);
                 }
-                if self.subscriptions.restoring(index) {
+                if self.cli_providers.restoring(index) {
                     return;
                 }
                 if Removal::Provider(provider).confirm(ui) {
-                    self.subscriptions.remove_provider(ui.ctx(), r, index);
+                    self.cli_providers.remove_provider(ui.ctx(), r, index);
                     self.notice.clear();
                     dirty = true;
                 }
             });
         }
-        for i in 0..r.items.len() {
-            let m = r.items[i].clone();
-            let detail = if m.protocol == Protocol::Bedrock {
+        for i in 0..r.api_models.len() {
+            let m = r.api_models[i].clone();
+            let detail = if m.protocol == Protocol::BedrockConverse {
                 m.description()
             } else {
-                format!("{} · {}", m.model, m.root)
+                format!("{} · {}", m.provider_model_id, m.api_root)
             };
             let (edit, remove) = row(ui, &m, &detail, |ui| {
                 if m.available() {
-                    dirty |= ui.radio_value(&mut r.default, m.id, "Default").changed();
+                    dirty |= ui
+                        .radio_value(&mut r.default_api_model_id, m.id, "Default")
+                        .changed();
                 } else {
                     ui.weak(if m.disabled {
                         "Disabled"
@@ -881,7 +1080,7 @@ impl Settings {
                         ui.close();
                     }
                     if i > 0 && action(ui, "arrow-up", "Move up") {
-                        r.items.swap(i - 1, i);
+                        r.api_models.swap(i - 1, i);
                         dirty = true;
                         ui.close();
                     }
@@ -889,9 +1088,9 @@ impl Settings {
                         .add(kit::button(if m.disabled { "Enable" } else { "Disable" }))
                         .clicked()
                     {
-                        r.items[i].disabled = !m.disabled;
-                        if r.default == m.id {
-                            r.default = 0;
+                        r.api_models[i].disabled = !m.disabled;
+                        if r.default_api_model_id == m.id {
+                            r.default_api_model_id = 0;
                         }
                         dirty = true;
                         ui.close();
@@ -907,9 +1106,9 @@ impl Settings {
                 });
             }
             if remove {
-                r.items.remove(i);
-                if r.default == m.id {
-                    r.default = 0;
+                r.api_models.remove(i);
+                if r.default_api_model_id == m.id {
+                    r.default_api_model_id = 0;
                 }
                 self.prune(r);
                 self.notice = "Removed locally. Revoke unused keys at the provider.".into();
@@ -919,7 +1118,7 @@ impl Settings {
         dirty
     }
 
-    fn show(&mut self, ui: &mut Ui, r: &mut Registry) -> bool {
+    fn show(&mut self, ui: &mut Ui, r: &mut ModelRegistry) -> bool {
         let mut dirty = false;
         // Each step owns its scroll offset and keyboard focus.
         ui.push_id((self.view, self.editor.is_some()), |ui| {
@@ -930,11 +1129,11 @@ impl Settings {
         dirty
     }
 
-    fn content(&mut self, ui: &mut Ui, r: &mut Registry, dirty: &mut bool) {
+    fn content(&mut self, ui: &mut Ui, r: &mut ModelRegistry, dirty: &mut bool) {
         ui.spacing_mut().item_spacing = egui::vec2(6., 5.);
         ui.spacing_mut().interact_size.y = 25.;
         ui.spacing_mut().button_padding = egui::vec2(8., 4.);
-        if self.editor.is_some() || matches!(self.view, View::Guide(_)) {
+        if self.editor.is_some() || matches!(self.view, View::CliSetup(_)) {
             ui.weak("Send shares your question, attachments and recent turns from this chat and repository with the selected model. Provider charges may apply.");
             ui.add_space(6.);
         }
@@ -973,36 +1172,41 @@ impl Settings {
                     return;
                 }
                 ui.add_space(8.);
-                match vendors::choose(ui) {
-                    Some(vendors::Vendor::Api(p)) => self.editor = Some(Editor::from_preset(p)),
-                    Some(vendors::Vendor::Guided(index)) => {
-                        if self.subscriptions.configured(index, &r.cli[index]) {
+                match provider_options::choose(ui) {
+                    Some(provider_options::ProviderOption::Api(p)) => {
+                        self.editor = Some(Editor::from_preset(p));
+                    }
+                    Some(provider_options::ProviderOption::Cli(index)) => {
+                        if self
+                            .cli_providers
+                            .configured(index, r.cli_providers.get(index))
+                        {
                             self.view = View::CliModels(index);
                         } else {
-                            self.subscriptions.begin_setup(index);
-                            self.view = View::Guide(index);
+                            self.view = View::CliSetup(index);
                         }
                     }
                     None => {}
                 }
             }
-            View::CliModels(index) | View::Guide(index) | View::Reconnect(index) => {
+            View::CliModels(index) | View::CliSetup(index) | View::Reconnect(index) => {
                 if action(ui, "arrow-left", "All models") {
-                    self.subscriptions.leave();
+                    self.cli_providers.leave();
                     self.view = View::Saved;
                     return;
                 }
                 ui.add_space(8.);
-                let connected = self.subscriptions.signed_in(index);
+                let connected = self.cli_providers.signed_in(index);
                 let offline = matches!(self.view, View::CliModels(_)) && !connected;
                 if offline {
-                    let provider = super::subscriptions::CLI[index];
+                    let provider = super::cli_providers::CLI[index].title;
                     ui.horizontal(|ui| {
-                        vendors::mark(ui, provider);
+                        provider_options::mark(ui, provider);
                         ui.strong(provider);
                     });
                     ui.weak("Connect to refresh the list or use these models.");
-                    self.subscriptions.edit_saved(ui, &r.cli[index], index);
+                    self.cli_providers
+                        .edit_saved(ui, r.cli_providers.get(index), index);
                 } else {
                     if !connected {
                         if index == 0 {
@@ -1011,27 +1215,28 @@ impl Settings {
                             ui.weak("Sign-in lasts for this window.");
                         }
                     }
-                    self.subscriptions.show(ui, &r.cli[index], index);
+                    self.cli_providers
+                        .show(ui, r.cli_providers.get(index), index);
                     if !connected {
                         return;
                     }
                 }
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    let label = if matches!(self.view, View::Guide(_)) {
+                    let label = if matches!(self.view, View::CliSetup(_)) {
                         "Save"
                     } else {
                         "Update"
                     };
                     if kit::primary(ui, "check", label, kit::Readiness::Ready) {
-                        self.subscriptions.save(r, index);
+                        self.cli_providers.save(r, index);
                     } else if offline && action(ui, "plugs-connected", "Connect") {
                         self.view = View::Reconnect(index);
                         return;
-                    } else if !self.subscriptions.restoring(index)
-                        && Removal::Provider(super::subscriptions::CLI[index]).confirm(ui)
+                    } else if !self.cli_providers.restoring(index)
+                        && Removal::Provider(super::cli_providers::CLI[index].title).confirm(ui)
                     {
-                        self.subscriptions.remove_provider(ui.ctx(), r, index);
+                        self.cli_providers.remove_provider(ui.ctx(), r, index);
                     } else {
                         return;
                     }
@@ -1054,9 +1259,75 @@ pub(in crate::ui) fn page(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Registry, Target};
+    use super::{ApiModelConfig, ModelRegistry};
 
-    fn settings_clicks(registry: &mut Registry) -> impl FnMut(&str, &[&str], &[&str]) {
+    #[test]
+    fn cli_and_api_identities_survive_reordering_without_crossing_providers() {
+        use super::{CliProvider, ModelSelection};
+        let (mut models, api) = ModelRegistry::example();
+        let codex = models.connect(CliProvider::Codex, "same");
+        models
+            .cli_providers
+            .codex
+            .selected_model_ids
+            .push("same".into());
+        models
+            .cli_providers
+            .grok
+            .selected_model_ids
+            .push("another".into());
+        let saved = serde_json::to_value(&models).unwrap();
+        assert_eq!(
+            saved["cli_providers"]["grok"]["selected_model_ids"][0],
+            "another"
+        );
+        assert!(saved.get("connected_cli_models").is_none());
+        let mut reopened: ModelRegistry = serde_json::from_value(saved).unwrap();
+        reopened.validate().unwrap();
+        let api_selection = serde_json::to_value(models.selection(api)).unwrap();
+        assert_eq!(
+            api_selection,
+            serde_json::json!({"kind":"api","config_id":api})
+        );
+        let cli_selection = serde_json::to_value(models.selection(codex)).unwrap();
+        assert_eq!(
+            cli_selection,
+            serde_json::json!({"kind":"cli","provider_id":"codex","model_id":"same"})
+        );
+        let cli: ModelSelection = serde_json::from_value(cli_selection).unwrap();
+        assert_eq!(reopened.connect(CliProvider::GrokBuild, "same"), codex);
+        assert_eq!(reopened.resolve_registry_id(Some(&cli)), super::NO_MODEL);
+        let restored = reopened.connect(CliProvider::Codex, "same");
+        assert_eq!(reopened.resolve_registry_id(Some(&cli)), restored);
+        assert_eq!(
+            reopened.resolve_registry_id(Some(&ModelSelection::Api { config_id: codex })),
+            super::NO_MODEL
+        );
+        assert_eq!(
+            reopened.resolve_registry_id(
+                serde_json::from_value::<Option<ModelSelection>>(api_selection)
+                    .unwrap()
+                    .as_ref()
+            ),
+            api
+        );
+    }
+
+    #[test]
+    fn orphaned_api_choice_never_selects_the_first_model_in_a_new_registry() {
+        let (original, id) = ModelRegistry::example();
+        let choice = original.selection(id).unwrap();
+        let mut replacement = ModelRegistry::default();
+        replacement.restore_selection(choice.clone()).unwrap();
+        replacement.insert(original.api_models[0].clone(), None);
+        let mut reopened: ModelRegistry =
+            serde_json::from_value(serde_json::to_value(replacement).unwrap()).unwrap();
+        reopened.restore_selection(choice.clone()).unwrap();
+        assert_eq!(reopened.resolve_registry_id(Some(&choice)), super::NO_MODEL);
+        assert!(reopened.new_chat_model().is_none());
+    }
+
+    fn settings_clicks(registry: &mut ModelRegistry) -> impl FnMut(&str, &[&str], &[&str]) {
         use egui::{Event, Pos2, RawInput, Rect, vec2};
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
@@ -1064,7 +1335,7 @@ mod tests {
             durable: true,
             ..Default::default()
         };
-        settings.subscriptions.use_fixtures();
+        settings.cli_providers.use_fixtures();
         let mut frame = move |events| {
             let mut out = ctx.run_ui(
                 RawInput {
@@ -1149,8 +1420,12 @@ mod tests {
 
     #[test]
     fn leaving_without_update_discards_offline_model_changes() {
-        let mut registry = Registry::default();
-        registry.cli[1].selected.push("grok-fast".into());
+        let mut registry = ModelRegistry::default();
+        registry
+            .cli_providers
+            .grok
+            .selected_model_ids
+            .push("grok-fast".into());
         {
             let mut click = settings_clicks(&mut registry);
             click("Edit", &["Grok Build"], &[]);
@@ -1164,7 +1439,10 @@ mod tests {
             );
             click("All models", &[], &["Display name"]);
         }
-        assert_eq!(registry.cli[1].selected, ["grok-fast"]);
+        assert_eq!(
+            registry.cli_providers.grok.selected_model_ids,
+            ["grok-fast"]
+        );
     }
 
     #[test]
@@ -1172,12 +1450,7 @@ mod tests {
     fn cli_setup_saves_then_updates_each_provider() {
         use reviewable_ai::provider::Permission;
         for (provider, find) in [("Codex CLI", "Find codex"), ("Grok Build", "Find grok")] {
-            // Older registries serialized Ask even for unused provider slots.
-            let mut data = serde_json::to_value(Registry::default()).unwrap();
-            for slot in data["cli"].as_array_mut().unwrap() {
-                slot["access"] = serde_json::json!({"files":"Ask","web":"Ask"});
-            }
-            let mut registry: Registry = serde_json::from_value(data).unwrap();
+            let mut registry = ModelRegistry::default();
             let arrow = |name| crate::ui::kit::phosphor_icon(name).unwrap().0.to_string();
             {
                 let mut click = settings_clicks(&mut registry);
@@ -1196,16 +1469,26 @@ mod tests {
                 click("Off", &["Update"], &["Save"]);
                 click("Update", &[], &[]);
             }
-            assert_eq!(registry.connected.len(), 1);
-            assert_eq!(registry.connected[0].access.files, Permission::Off);
-            assert_eq!(registry.connected[0].access.web, Permission::Allow);
+            assert_eq!(registry.connected_cli_models.len(), 1);
+            assert_eq!(
+                registry.connected_cli_models[0].access.files,
+                Permission::Off
+            );
+            assert_eq!(
+                registry.connected_cli_models[0].access.web,
+                Permission::Allow
+            );
         }
     }
 
     #[test]
     fn editing_saved_cli_models_skips_setup_after_restart() {
-        let mut registry = Registry::default();
-        registry.cli[0].selected.push("gpt-6.3-astra".into());
+        let mut registry = ModelRegistry::default();
+        registry
+            .cli_providers
+            .codex
+            .selected_model_ids
+            .push("gpt-6.3-astra".into());
         let mut click = settings_clicks(&mut registry);
         click("Edit", &["Codex CLI"], &[]);
         click(
@@ -1217,8 +1500,12 @@ mod tests {
 
     #[test]
     fn signed_out_transfers_survive_reopening_without_enabling_sends() {
-        let mut registry = Registry::default();
-        registry.cli[1].selected.push("grok-fast".into());
+        let mut registry = ModelRegistry::default();
+        registry
+            .cli_providers
+            .grok
+            .selected_model_ids
+            .push("grok-fast".into());
         let arrow = |name| crate::ui::kit::phosphor_icon(name).unwrap().0.to_string();
         {
             let mut click = settings_clicks(&mut registry);
@@ -1226,8 +1513,11 @@ mod tests {
             click(&arrow("arrow-left"), &["grok-fast"], &[]);
             click("Update", &["grok-fast"], &["Display name"]);
         }
-        assert_eq!(registry.cli[1].selected, Vec::<String>::new());
-        let mut saved: Registry =
+        assert_eq!(
+            registry.cli_providers.grok.selected_model_ids,
+            Vec::<String>::new()
+        );
+        let mut saved: ModelRegistry =
             serde_json::from_slice(&serde_json::to_vec(&registry).unwrap()).unwrap();
         {
             let mut click = settings_clicks(&mut saved);
@@ -1238,15 +1528,15 @@ mod tests {
             click("Connect", &["Display name"], &[]);
             click("All models", &["Find CLI"], &["Display name"]);
         }
-        assert_eq!(saved.cli[1].selected, ["grok-fast"]);
-        assert!(saved.connected.is_empty());
+        assert_eq!(saved.cli_providers.grok.selected_model_ids, ["grok-fast"]);
+        assert!(saved.connected_cli_models.is_empty());
     }
 
     #[cfg(any(unix, windows))]
     #[test]
     fn cli_setup_without_checkout_offers_discovery_and_custom_paths() {
         for (provider, find) in [("Codex CLI", "Find codex"), ("Grok Build", "Find grok")] {
-            let mut registry = Registry::default();
+            let mut registry = ModelRegistry::default();
             let mut click = settings_clicks(&mut registry);
             click("Add model", &[], &[]);
             click(provider, &["Choose a provider"], &[]);
@@ -1260,29 +1550,33 @@ mod tests {
 
     #[test]
     fn removing_a_model_requires_confirmation_before_clearing_the_default() {
-        let (mut registry, id) = Registry::example();
-        registry.default = id;
+        let (mut registry, id) = ModelRegistry::example();
+        registry.default_api_model_id = id;
         {
             let mut click = settings_clicks(&mut registry);
             click("Remove", &["Local"], &[]);
             click("Cancel", &["Remove “Local” from all projects?"], &[]);
         }
-        assert_eq!(registry.default, id);
-        assert_eq!(registry.items[0].id, id);
+        assert_eq!(registry.default_api_model_id, id);
+        assert_eq!(registry.api_models[0].id, id);
         {
             let mut click = settings_clicks(&mut registry);
             click("Remove", &["Local"], &[]);
             click("Remove model", &[], &[]);
         }
-        assert!(registry.items.is_empty());
-        assert_eq!(registry.default, 0);
+        assert!(registry.api_models.is_empty());
+        assert_eq!(registry.default_api_model_id, 0);
     }
 
     #[test]
     fn removing_a_cli_provider_requires_confirmation_in_list_and_editor() {
         for edit in [false, true] {
-            let mut registry = Registry::default();
-            registry.cli[1].selected.push("grok-fast".into());
+            let mut registry = ModelRegistry::default();
+            registry
+                .cli_providers
+                .grok
+                .selected_model_ids
+                .push("grok-fast".into());
             {
                 let mut click = settings_clicks(&mut registry);
                 if edit {
@@ -1293,13 +1587,16 @@ mod tests {
                 click("Remove", if edit { &["Update"] } else { &["Edit"] }, &[]);
                 click("Remove provider", &[], &[]);
             }
-            assert_eq!(registry.cli[1].selected, Vec::<String>::new());
+            assert_eq!(
+                registry.cli_providers.grok.selected_model_ids,
+                Vec::<String>::new()
+            );
         }
     }
 
     #[test]
     fn model_setup_only_shows_the_selected_provider() {
-        let mut registry = Registry::example().0;
+        let mut registry = ModelRegistry::example().0;
         {
             let mut click = settings_clicks(&mut registry);
             click(
@@ -1337,14 +1634,14 @@ mod tests {
             click("Remove", &["Local"], &["Display name"]);
             click("Remove model", &[], &[]);
         }
-        assert!(registry.items.is_empty());
+        assert!(registry.api_models.is_empty());
     }
 
     #[test]
     fn bedrock_preset_follows_the_linked_provider_capability() {
-        let model = Target {
-            protocol: super::Protocol::Bedrock,
-            ..Target::default()
+        let model = ApiModelConfig {
+            protocol: super::Protocol::BedrockConverse,
+            ..ApiModelConfig::default()
         };
         assert_eq!(
             super::presets().any(|p| p.0 == "Bedrock"),
@@ -1371,62 +1668,80 @@ mod tests {
         settings.leave();
         assert!(flag.load(Ordering::Relaxed));
         settings.editor = Some(Editor::default());
-        settings.poll(&mut Registry::default());
+        settings.poll(&mut ModelRegistry::default());
         assert_eq!(settings.editor.unwrap().key, "");
     }
     #[test]
     fn identical_picker_names_identify_the_destination_without_hovering() {
-        let mut registry = Registry::default();
+        let mut registry = ModelRegistry::default();
         for root in ["https://one.test", "https://two.test"] {
             registry.insert(
-                Target {
-                    name: "shared".into(),
-                    model: "same".into(),
-                    root: root.into(),
-                    ..Target::default()
+                ApiModelConfig {
+                    display_name: "shared".into(),
+                    provider_model_id: "same".into(),
+                    api_root: root.into(),
+                    ..ApiModelConfig::default()
                 },
                 None,
             );
         }
-        for target in &registry.items {
-            assert!(registry.picker_label(target).contains(&target.root));
+        for target in &registry.api_models {
+            assert!(
+                registry
+                    .picker_label(&registry.find(target.id).unwrap())
+                    .contains(&target.api_root)
+            );
         }
     }
 
     #[test]
     fn edits_retire_the_old_destination_even_for_duplicate_names() {
-        let mut r = Registry::default();
+        let mut r = ModelRegistry::default();
         for root in ["https://one.test", "https://two.test"] {
             r.insert(
-                Target {
-                    name: "shared".into(),
-                    root: root.into(),
-                    ..Target::default()
+                ApiModelConfig {
+                    display_name: "shared".into(),
+                    api_root: root.into(),
+                    ..ApiModelConfig::default()
                 },
                 None,
             );
         }
-        let first = r.items[0].id;
-        r.items.reverse();
-        assert_eq!(r.find(first).unwrap().root, "https://one.test");
-        r.default = first;
+        let first = r.api_models[0].id;
+        r.api_models.reverse();
+        assert_eq!(
+            r.api_models
+                .iter()
+                .find(|m| m.id == first)
+                .unwrap()
+                .api_root,
+            "https://one.test"
+        );
+        r.default_api_model_id = first;
         r.insert(
-            Target {
-                root: "https://three.test".into(),
-                ..Target::default()
+            ApiModelConfig {
+                api_root: "https://three.test".into(),
+                ..ApiModelConfig::default()
             },
             Some(first),
         );
         assert!(r.find(first).is_none(), "old drafts must not follow edits");
-        assert_eq!(r.find(r.default).unwrap().root, "https://three.test");
+        assert_eq!(
+            r.api_models
+                .iter()
+                .find(|m| m.id == r.default_api_model_id)
+                .unwrap()
+                .api_root,
+            "https://three.test"
+        );
     }
 
     #[test]
     fn api_roots_reject_plaintext_and_credentials() {
-        let mut m = Target {
-            name: "test".into(),
-            model: "model".into(),
-            ..Target::default()
+        let mut m = ApiModelConfig {
+            display_name: "test".into(),
+            provider_model_id: "model".into(),
+            ..ApiModelConfig::default()
         };
         for root in [
             "http://example.org",
@@ -1435,15 +1750,15 @@ mod tests {
             "https://api.test/?token=secret",
             "file:///tmp/test",
         ] {
-            m.root = root.into();
+            m.api_root = root.into();
             assert!(m.validate().is_err(), "accepted {root}");
         }
-        m.root = "http://[::1]:8080/prefix/v1/".into();
+        m.api_root = "http://[::1]:8080/prefix/v1/".into();
         m.validate().unwrap();
-        assert_eq!(m.root, "http://[::1]:8080/prefix/v1");
+        assert_eq!(m.api_root, "http://[::1]:8080/prefix/v1");
     }
     #[test]
-    fn compatible_request_preserves_prefix_and_sends_only_confirmed_text() {
+    fn chat_completions_request_preserves_prefix_and_sends_only_confirmed_text() {
         use reviewable_ai::{Backend, provider};
         use serde_json::json;
         use std::{
@@ -1452,18 +1767,23 @@ mod tests {
             sync::atomic::AtomicBool,
         };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        // Existing registry entries predate streaming and AWS profile fields.
-        let mut registry: Registry = serde_json::from_value(json!({
-            "default": 7, "next": 7,
-            "items": [{
-                "id": 7, "name": "Local", "model": "custom:3", "protocol": "Compatible",
-                "root": format!("http://{}/team/v1", listener.local_addr().unwrap()),
-                "credential": null, "disabled": false
+        // Exercise a serialized configuration through a loopback API provider.
+        let mut registry: ModelRegistry = serde_json::from_value(json!({
+            "default_api_model_id": 7, "last_allocated_api_id": 7, "cli_providers": ModelRegistry::default().cli_providers,
+            "api_models": [{
+                "id": 7, "display_name": "Local", "provider_model_id": "custom:3", "protocol": "chat_completions",
+                "api_root": format!("http://{}/team/v1", listener.local_addr().unwrap()),
+                "credential_id": null, "disabled": false, "stream": false,
+                "access": { "files": "Ask", "web": "Ask" }, "profile": "", "region": ""
             }]
         }))
         .unwrap();
         registry.validate().unwrap();
-        let target = registry.find(registry.default).unwrap();
+        let target = registry
+            .api_models
+            .iter()
+            .find(|m| m.id == registry.default_api_model_id)
+            .unwrap();
         let server = std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             let mut bytes = Vec::new();

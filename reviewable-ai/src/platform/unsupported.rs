@@ -1,6 +1,6 @@
 //! Fail closed on targets without native CLI isolation.
 use crate::{
-    Agent,
+    CliProvider,
     worker::{LAUNCH, Result},
 };
 use std::fs::{File, Metadata};
@@ -11,7 +11,7 @@ pub(crate) type Identity = ();
 pub(crate) struct ProcessGroup;
 
 pub(crate) fn extend_fallback_dirs(_: &mut Vec<PathBuf>, _: Option<&Path>) {}
-pub(crate) fn search_dirs(_: Agent, _: PathBuf) -> std::iter::Empty<PathBuf> {
+pub(crate) fn search_dirs(_: CliProvider, _: PathBuf) -> std::iter::Empty<PathBuf> {
     std::iter::empty()
 }
 pub(crate) fn executable(_: &Path) -> bool {
@@ -57,7 +57,7 @@ pub(crate) fn create_home(_: &Path) -> std::io::Result<tempfile::TempDir> {
 
 pub(crate) fn spawn(
     _: Command,
-    _: Agent,
+    _: CliProvider,
     _: &Path,
     _: &Path,
     _: impl FnOnce(&mut Command) -> Result<Child>,

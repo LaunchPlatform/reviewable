@@ -34,13 +34,15 @@ pub trait Backend {
     ) -> Result<String, &'static str>;
 }
 
-/// Subscription CLI selected in Ask AI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// CLI provider selected in Ask AI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 #[non_exhaustive]
-pub enum Agent {
+pub enum CliProvider {
     /// Codex App Server.
     Codex,
     /// Grok Build over ACP.
+    #[serde(rename = "grok")]
     GrokBuild,
 }
 
@@ -58,9 +60,9 @@ pub enum Billing {
 
 /// Identity bound to a selected model. Never store CLI credentials here.
 #[derive(PartialEq, Eq)]
-pub struct Choice {
+pub struct CliModelChoice {
     /// Expected CLI provider.
-    pub agent: Agent,
+    pub provider: CliProvider,
     /// Opaque account identity, independent of display name.
     pub account: String,
     /// Exact provider model ID.
@@ -71,7 +73,7 @@ pub struct Choice {
 #[derive(Clone)]
 pub struct Capabilities {
     /// Active provider.
-    pub agent: Agent,
+    pub provider: CliProvider,
     /// Signed-in identity.
     pub account: String,
     /// Verified billing mode.
@@ -112,7 +114,7 @@ impl std::fmt::Debug for VerifiedTurn<'_> {
 }
 
 /// A single CLI session. Discovery has no access to the prompt.
-pub trait Session {
+pub trait CliSession {
     /// Recheck identity and access without sending repository content.
     ///
     /// # Errors
@@ -132,16 +134,16 @@ pub trait Session {
 }
 
 /// Bind a freshly confirmed choice to one session for a single attempt.
-pub fn subscription(choice: &Choice, session: impl Session) -> impl Backend {
-    Subscription { choice, session }
+pub fn cli_backend(choice: &CliModelChoice, session: impl CliSession) -> impl Backend {
+    CliBackend { choice, session }
 }
 
-struct Subscription<'a, S> {
-    choice: &'a Choice,
+struct CliBackend<'a, S> {
+    choice: &'a CliModelChoice,
     session: S,
 }
 
-impl<S: Session> Backend for Subscription<'_, S> {
+impl<S: CliSession> Backend for CliBackend<'_, S> {
     fn answer(
         mut self,
         prompt: &str,
@@ -156,10 +158,10 @@ impl<S: Session> Backend for Subscription<'_, S> {
             return Err("Subscription billing could not be verified.");
         }
         if self.choice.account.trim().is_empty()
-            || current.agent != self.choice.agent
+            || current.provider != self.choice.provider
             || current.account != self.choice.account
         {
-            return Err("Agent or account changed. Reconnect and review the request.");
+            return Err("CLI provider or account changed. Reconnect and review the request.");
         }
         if self.choice.model.trim().is_empty() || !current.models.contains(&self.choice.model) {
             return Err("Model unavailable. Select a model again.");
@@ -184,10 +186,10 @@ impl<S: Session> Backend for Subscription<'_, S> {
     }
 }
 
-impl std::fmt::Debug for Choice {
+impl std::fmt::Debug for CliModelChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Choice")
-            .field("agent", &self.agent)
+        f.debug_struct("CliModelChoice")
+            .field("provider", &self.provider)
             .finish_non_exhaustive()
     }
 }
@@ -195,7 +197,7 @@ impl std::fmt::Debug for Choice {
 impl std::fmt::Debug for Capabilities {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Capabilities")
-            .field("agent", &self.agent)
+            .field("provider", &self.provider)
             .field("billing", &self.billing)
             .finish_non_exhaustive()
     }

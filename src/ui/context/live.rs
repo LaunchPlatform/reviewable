@@ -6,7 +6,10 @@ mod parts;
 mod queue;
 pub(in crate::ui) mod stream;
 use super::actions::Actions;
-use super::{Context, Location, Range, State, Status, Worker, models::Target};
+use super::{
+    Context, Location, Range, State, Status, Worker,
+    models::{ModelProvider, ProviderKind},
+};
 use crate::{diff::DiffSide, ui::Center};
 pub(super) use parts::Parts;
 pub(super) use parts::{Cursor, PARTS};
@@ -330,7 +333,7 @@ struct PreparedRequest {
     current_note: Option<String>,
     selection: Option<(String, usize)>,
     id: u64,
-    target: Target,
+    target: ModelProvider,
     question: String,
     source: Option<String>,
     side: Option<DiffSide>,
@@ -817,16 +820,16 @@ impl State {
                 "Select a model in the composer. Use Manage AI models to connect a provider.",
             );
         }
-        let Some(target) = self.book.models.find(model).cloned() else {
+        let Some(target) = self.book.models.find(model) else {
             return self.fail_live(id, TARGET);
         };
-        let subscription = self.book.models.agent(model);
+        let provider_kind = target.kind();
         let (location, current_note) = match self.request_source(thread, version, active.as_ref()) {
             Ok(pair) => pair,
             Err(STALE) if version.is_none() => (None, None),
             Err(reason) => return self.fail_live(id, reason),
         };
-        let access = target.access;
+        let access = target.access();
         match Worker::start("ai-prepare", ctx.clone(), move |cancel| {
             if question.len() > MAX {
                 return Err(LARGE);
@@ -907,23 +910,24 @@ impl State {
                     current: prepared.current_note.clone(),
                     ..Actions::default()
                 };
-                if subscription || !actions.explain || !actions.lookup_tools().is_empty() {
-                    if !subscription {
-                        prepared.target.stream = false;
+                if provider_kind == ProviderKind::Cli
+                    || !actions.explain
+                    || !actions.lookup_tools().is_empty()
+                {
+                    if let ModelProvider::Api(api) = &mut prepared.target {
+                        api.stream = false;
                     }
                     prepared.tools = Some(actions);
                 }
             }
-            provider::context::prepare(&mut prepared.target, cancel)?;
+            if let ModelProvider::Api(api) = &mut prepared.target {
+                provider::context::prepare(api, cancel)?;
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled");
+            }
             prepared.parts = prepared.plan(cancel)?;
-            prepared.fit_history(
-                history,
-                if subscription {
-                    parts::Transport::Cli
-                } else {
-                    parts::Transport::Direct
-                },
-            );
+            prepared.fit_history(history, provider_kind);
             Ok(prepared)
         }) {
             Ok(worker) => {
@@ -986,8 +990,8 @@ impl State {
         if self
             .book
             .models
-            .find(target.id)
-            .is_none_or(|m| m.access != target.access)
+            .find(target.id())
+            .is_none_or(|m| m.access() != target.access())
         {
             return self.fail_live(id, TARGET);
         }
@@ -1026,7 +1030,7 @@ impl State {
         &mut self,
         ctx: &Context,
         id: u64,
-        target: Target,
+        target: ModelProvider,
         (system, actions): (String, Option<Actions>),
         parts: Parts,
         render: impl FnOnce(&[tools::Reply], &AtomicBool) -> Response + Send + 'static,
@@ -1038,15 +1042,15 @@ impl State {
             .chats
             .iter()
             .position(|chat| chat.messages.iter().any(|message| message.id == id));
-        let connection = if self.book.models.agent(target.id) {
-            let Some(cli) = self.settings.subscriptions.connection(target.id) else {
+        let connection = if matches!(target, ModelProvider::Cli(_)) {
+            let Some(cli) = self.settings.cli_providers.connection(target.id()) else {
                 return self.fail_live(id, "Reconnect the CLI provider in AI models.");
             };
             Some(cli)
         } else {
             None
         };
-        let effort = super::surface::effort(ctx, target.id, &self.book.models);
+        let effort = super::surface::effort(ctx, target.id(), &self.book.models);
         let prompt = parts.prompts.join("\n\n--- Next request ---\n\n");
         let body = self.console.begin(id, chat, &target, &system, &prompt);
         if let Some(actions) = &actions {
@@ -1055,16 +1059,19 @@ impl State {
                 message.activity = Some(Arc::clone(&actions.activity));
             }
         }
-        let session = target
-            .credential
-            .as_ref()
-            .and_then(|id| self.settings.secrets.get(id))
-            .cloned();
+        let session = match &target {
+            ModelProvider::Cli(_) => None,
+            ModelProvider::Api(api) => api
+                .credential_id
+                .as_ref()
+                .and_then(|id| self.settings.secrets.get(id))
+                .cloned(),
+        };
         let delta = Arc::new(Mutex::new(stream::Delta::default()));
         let sink = Arc::clone(&delta);
         let wake = ctx.clone();
-        let model = target.id;
-        let access = target.access;
+        let model = target.id();
+        let access = target.access();
         match Worker::start("ask-ai", ctx.clone(), move |cancel| {
             let mut actions = actions;
             if let Some(host) = &mut actions {
@@ -1074,14 +1081,14 @@ impl State {
             let requests: Vec<_> = parts
                 .prompts
                 .iter()
-                .map(|prompt| match &actions {
-                    _ if connection.is_some() => {
-                        let mut data = serde_json::json!({"model":target.model,"input":cli::prompt(&system,prompt,actions.as_ref(),history)});
+                .map(|prompt| match (&target, &actions) {
+                    (ModelProvider::Cli(cli), _) => {
+                        let mut data = serde_json::json!({"model":cli.provider_model_id,"input":cli::prompt(&system,prompt,actions.as_ref(),history)});
                         if let Some(level) = &effort { data["effort"] = serde_json::json!(level); }
                         data
                     }
-                    Some(host) => tools::initial(&target, &system, provider::Prompt { history, text: prompt }, host),
-                    None => provider::payload(&target, &system, provider::Prompt { history, text: prompt }),
+                    (ModelProvider::Api(api), Some(host)) => tools::initial(api, &system, provider::Prompt { history, text: prompt }, host),
+                    (ModelProvider::Api(api), None) => provider::payload(api, &system, provider::Prompt { history, text: prompt }),
                 })
                 .collect();
             let _ = body.set(if requests.len() == 1 {
@@ -1117,7 +1124,7 @@ impl State {
                         cancel,
                         |text, update| {
                             cli.answer_with_effort(
-                                &target.model,
+                                target.provider_model_id(),
                                 effort.as_deref(),
                                 text,
                                 cancel,
@@ -1126,22 +1133,26 @@ impl State {
                         },
                         stream,
                     )?
-                } else if let Some(host) = &mut actions {
-                    tools::exchange(
-                        &target,
-                        session.clone(),
-                        &system,
-                        provider::Prompt {
-                            history,
-                            text: prompt,
-                        },
-                        host,
-                        cancel,
-                    )?
+                } else if let ModelProvider::Api(api) = &target {
+                    if let Some(host) = &mut actions {
+                        tools::exchange(
+                            api,
+                            session.clone(),
+                            &system,
+                            provider::Prompt {
+                                history,
+                                text: prompt,
+                            },
+                            host,
+                            cancel,
+                        )?
+                    } else {
+                        let backend =
+                            provider::conversation(api, session.clone(), &system, history);
+                        tools::Reply::Text(backend.answer(prompt, cancel, stream)?)
+                    }
                 } else {
-                    let backend =
-                        provider::conversation(&target, session.clone(), &system, history);
-                    tools::Reply::Text(backend.answer(prompt, cancel, stream)?)
+                    return Err(TARGET.into());
                 };
                 total += reply.text().len();
                 if total > 1024 * 1024 {
@@ -1185,13 +1196,13 @@ impl State {
                 .book
                 .models
                 .find(job.target)
-                .is_none_or(|m| m.access != job.access)
+                .is_none_or(|m| m.access() != job.access)
             {
                 self.cancel(job.id);
                 continue;
             }
             if let Ok(mut delta) = job.delta.try_lock() {
-                if self.book.models.agent(job.target)
+                if self.book.models.is_cli_model(job.target)
                     && let Some(message) = self.book.message(job.id)
                     && let Some(body) = delta.ready.take()
                 {
@@ -1204,7 +1215,7 @@ impl State {
                 match result.unwrap_or_else(|_| Err("Request stopped.".into())) {
                     Ok((text, Response::InvalidExplanation)) => {
                         self.console.record_reply(job.id, text);
-                        self.fail_live(job.id, "The model returned structured data instead of an explanation. See Agent console for the reply. Try a more specific question.");
+                        self.fail_live(job.id, "The model returned structured data instead of an explanation. See AI request console for the reply. Try a more specific question.");
                     }
                     Ok((text, rendered)) => {
                         self.console.finish(job.id, Status::Complete, &text);
@@ -1311,7 +1322,10 @@ mod tests {
         }
         with(&ctx, |s| {
             let mut input = std::mem::take(&mut s.book.sessions.chats[0].input);
-            let id = s.book.models.connect("Codex", "example");
+            let id = s
+                .book
+                .models
+                .connect(reviewable_ai::CliProvider::Codex, "example");
             input.model = s.book.models.selection(id);
             input.text = "Compare".into();
             s.send(&ctx, None, input);
@@ -1341,8 +1355,10 @@ mod tests {
         crate::ui::kit::install_fonts(&ctx);
         let delta = Arc::new(super::Mutex::new(super::stream::Delta::default()));
         with(&ctx, |s| {
-            s.book.models.insert(super::Target::default(), None);
-            let model = s.book.models.items[0].id;
+            s.book
+                .models
+                .insert(reviewable_ai::provider::ApiModelConfig::default(), None);
+            let model = s.book.models.api_models[0].id;
             let id = s.book.submit(
                 None,
                 ComposerDraft {

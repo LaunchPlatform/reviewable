@@ -1,5 +1,5 @@
 //! Context estimates for Ask AI. Do not probe arbitrary gateways or send credentials.
-use super::{Protocol, Result, Target, checked, client, json_body, run};
+use super::{ApiModelConfig, Protocol, Result, checked, client, json_body, run};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -8,17 +8,17 @@ const FALLBACK: u32 = 8192;
 ///
 /// # Errors
 /// Returns a safe error if cancelled or the configured output leaves no input space.
-pub fn prepare(target: &mut Target, cancel: &AtomicBool) -> Result<()> {
+pub fn prepare(target: &mut ApiModelConfig, cancel: &AtomicBool) -> Result<()> {
     if target.context_tokens.is_none()
-        && target.protocol == Protocol::Compatible
-        && target.root == "http://127.0.0.1:11434/v1"
+        && target.protocol == Protocol::ChatCompletions
+        && target.api_root == "http://127.0.0.1:11434/v1"
     {
         target.context_tokens = run(cancel, async {
             let req = client()?
                 .get("http://127.0.0.1:11434/api/ps")
                 .timeout(Duration::from_secs(2));
             let data = json_body(checked(req).await?).await?;
-            Ok(active_window(&data, &target.model))
+            Ok(active_window(&data, &target.provider_model_id))
         })
         .ok()
         .flatten();
@@ -50,9 +50,13 @@ fn active_window(data: &serde_json::Value, name: &str) -> Option<u32> {
 
 /// Conservative byte budget for text and schemas. Allow one token per UTF-8 byte
 /// and leave space for the chat template as well as generated tokens.
-pub fn input_budget(target: &Target) -> usize {
-    let window = target.context_tokens.unwrap_or(FALLBACK);
-    let output = target.limit.unwrap_or((window / 4).min(4096));
+pub fn input_budget(target: &ApiModelConfig) -> usize {
+    window_budget(target.context_tokens.unwrap_or(FALLBACK), target.limit)
+}
+
+/// Byte allowance for an API or CLI model with the given token window.
+pub fn window_budget(window: u32, limit: Option<u32>) -> usize {
+    let output = limit.unwrap_or((window / 4).min(4096));
     usize::try_from(window.saturating_sub(output).saturating_sub(256))
         .unwrap_or_default()
         .min(64 * 1024)

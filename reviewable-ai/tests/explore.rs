@@ -1,6 +1,6 @@
 //! Scope enforcement, malformed citations, selection limits and late cancellation.
 use reviewable_ai::explore::{MAX_SOURCE, Match, Revision, Scope, Side, Snapshot};
-use reviewable_ai::{Agent, Choice};
+use reviewable_ai::{CliModelChoice, CliProvider};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 fn scope() -> Scope {
@@ -8,8 +8,8 @@ fn scope() -> Scope {
         root: std::env::temp_dir().join("review-fixture"),
         revision: Revision::Frozen(7),
         side: Side::Review,
-        choice: Choice {
-            agent: Agent::Codex,
+        choice: CliModelChoice {
+            provider: CliProvider::Codex,
             account: "local-test".into(),
             model: "model-a".into(),
         },
@@ -44,7 +44,7 @@ fn stale_choices_and_revoked_paths_cannot_resolve_citations() {
         |s| s.root.push("other"),
         |s| s.revision = Revision::Frozen(8),
         |s| s.side = Side::Before,
-        |s| s.choice.agent = Agent::GrokBuild,
+        |s| s.choice.provider = CliProvider::GrokBuild,
         |s| s.choice.account = "other".into(),
         |s| s.choice.model = "other".into(),
     ];

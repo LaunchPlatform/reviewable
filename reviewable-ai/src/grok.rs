@@ -1,7 +1,7 @@
 //! Grok Build over ACP v1. Model selection uses the CLI's flat `model`
 //! config option. ACP does not attest to billing or prevent API fallback.
 //! Only interactive Grok authentication in the private worker may send.
-use crate::{Agent, Billing, Capabilities, Session, VerifiedTurn, worker::Process};
+use crate::{Billing, Capabilities, CliProvider, CliSession, VerifiedTurn, worker::Process};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,9 +32,9 @@ const CANCELLED: &str = "Cancelled";
 /// Bind a trusted Grok Build process to one attempt. No code is sent on setup.
 ///
 /// # Errors
-/// Rejects a process launched for another agent. Unsigned discovery fails closed.
-pub fn connect(process: Process) -> Result<impl Session> {
-    if process.agent() != Agent::GrokBuild {
+/// Rejects a process launched for another provider. Unsigned discovery fails closed.
+pub fn connect(process: Process) -> Result<impl CliSession> {
+    if process.provider() != CliProvider::GrokBuild {
         return Err(INVALID);
     }
     Ok(Grok {
@@ -48,7 +48,7 @@ pub fn connect(process: Process) -> Result<impl Session> {
 /// # Errors
 /// Rejects the wrong provider, unsupported ACP versions and malformed responses.
 pub fn probe(process: Process, cancel: &AtomicBool) -> Result<()> {
-    if process.agent() != Agent::GrokBuild {
+    if process.provider() != CliProvider::GrokBuild {
         return Err(INVALID);
     }
     Grok {
@@ -180,14 +180,14 @@ impl Signed {
         cancel: &AtomicBool,
         open: impl FnOnce(&str) -> Result<()>,
     ) -> Result<(Self, Capabilities)> {
-        let mut agent = Grok {
+        let mut provider = Grok {
             io: process,
             ready: None,
         };
-        agent.login(cancel, open)?;
-        agent.io.authenticated = true;
-        let caps = agent.discover(cancel)?;
-        Ok((Self(agent), caps))
+        provider.login(cancel, open)?;
+        provider.io.authenticated = true;
+        let caps = provider.discover(cancel)?;
+        Ok((Self(provider), caps))
     }
     pub(crate) fn refresh(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
         self.0.io.begin_turn();
@@ -196,14 +196,14 @@ impl Signed {
 
     pub(crate) fn answer(
         &mut self,
-        choice: &crate::Choice,
+        choice: &crate::CliModelChoice,
         prompt: &str,
         cancel: &AtomicBool,
         update: impl FnMut(&str),
     ) -> Result<String> {
         use crate::Backend;
         self.0.io.begin_turn();
-        crate::subscription(choice, &mut self.0).answer(prompt, cancel, update)
+        crate::cli_backend(choice, &mut self.0).answer(prompt, cancel, update)
     }
 }
 
@@ -519,7 +519,7 @@ impl<T: Transport> Grok<T> {
     }
 }
 
-impl<T: Transport> Session for Grok<T> {
+impl<T: Transport> CliSession for Grok<T> {
     fn discover(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
         self.current(cancel)
     }
@@ -562,7 +562,7 @@ impl<T: Transport> Grok<T> {
             account: proof.account.clone(),
         });
         Ok(Capabilities {
-            agent: Agent::GrokBuild,
+            provider: CliProvider::GrokBuild,
             account: proof.account,
             billing: proof.billing,
             models,
@@ -570,7 +570,7 @@ impl<T: Transport> Grok<T> {
     }
 }
 
-impl<T: Transport> Session for &mut Grok<T> {
+impl<T: Transport> CliSession for &mut Grok<T> {
     fn discover(&mut self, cancel: &AtomicBool) -> Result<Capabilities> {
         self.current(cancel)
     }

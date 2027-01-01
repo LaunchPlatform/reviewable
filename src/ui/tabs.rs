@@ -1358,7 +1358,7 @@ mod tests {
         let before = app.tabs.active().view.clone();
         let count = app.tabs.tabs().len();
         for open in [true, false] {
-            app.apply(Cmd::Palette(CommandId::ToggleAgentConsole));
+            app.apply(Cmd::Palette(CommandId::ToggleAiRequestConsole));
             assert_eq!(app.console_open, open);
             assert_eq!(app.tabs.tabs().len(), count);
             assert_eq!(app.tabs.active().view.path, before.path);

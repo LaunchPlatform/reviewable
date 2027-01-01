@@ -1,12 +1,13 @@
-//! Offline contract tests for subscription dispatch.
+//! Offline contract tests for CLI dispatch.
 use reviewable_ai::{
-    Agent, Backend, Billing, Capabilities, Choice, Session, VerifiedTurn, subscription,
+    Backend, Billing, Capabilities, CliModelChoice, CliProvider, CliSession, VerifiedTurn,
+    cli_backend,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
-fn choice() -> Choice {
-    Choice {
-        agent: Agent::Codex,
+fn choice() -> CliModelChoice {
+    CliModelChoice {
+        provider: CliProvider::Codex,
         account: "account-a".into(),
         model: "review".into(),
     }
@@ -25,7 +26,7 @@ struct Fake {
 fn eligible() -> Fake {
     Fake {
         capabilities: Capabilities {
-            agent: Agent::Codex,
+            provider: CliProvider::Codex,
             account: "account-a".into(),
             billing: Billing::Subscription,
             models: vec!["other".into(), "review".into()],
@@ -34,13 +35,13 @@ fn eligible() -> Fake {
     }
 }
 
-impl Session for Fake {
+impl CliSession for Fake {
     fn discover(&mut self, cancel: &AtomicBool) -> Result<Capabilities, &'static str> {
         if matches!(self.action, Action::Cancel) {
             cancel.store(true, Ordering::Relaxed);
         }
         Ok(Capabilities {
-            agent: self.capabilities.agent,
+            provider: self.capabilities.provider,
             billing: self.capabilities.billing,
             account: self.capabilities.account.clone(),
             models: self.capabilities.models.clone(),
@@ -64,7 +65,7 @@ impl Session for Fake {
 #[test]
 fn sends_exact_choice_and_forwards_stream() {
     let mut chunks = Vec::new();
-    let reply = subscription(&choice(), eligible()).answer(
+    let reply = cli_backend(&choice(), eligible()).answer(
         "confirmed excerpt",
         &AtomicBool::new(false),
         |text| chunks.push(text.to_owned()),
@@ -76,7 +77,7 @@ fn sends_exact_choice_and_forwards_stream() {
 #[test]
 fn rejects_changed_destination_or_billing_before_disclosure() {
     let changes: [fn(&mut Capabilities); 5] = [
-        |c| c.agent = Agent::GrokBuild,
+        |c| c.provider = CliProvider::GrokBuild,
         |c| c.account = "account-b".into(),
         |c| c.models.retain(|m| m != "review"),
         |c| c.billing = Billing::ApiKey,
@@ -85,7 +86,7 @@ fn rejects_changed_destination_or_billing_before_disclosure() {
     for change in changes {
         let mut session = eligible();
         change(&mut session.capabilities);
-        let result = subscription(&choice(), session).answer(
+        let result = cli_backend(&choice(), session).answer(
             "must never reach turn",
             &AtomicBool::new(false),
             |_| panic!("unexpected output"),
@@ -98,7 +99,7 @@ fn rejects_changed_destination_or_billing_before_disclosure() {
 fn cancellation_during_discovery_stops_before_turn() {
     let mut session = eligible();
     session.action = Action::Cancel;
-    let result = subscription(&choice(), session).answer(
+    let result = cli_backend(&choice(), session).answer(
         "must never reach turn",
         &AtomicBool::new(false),
         |_| panic!("unexpected output"),
@@ -120,7 +121,7 @@ fn offline_choice_keeps_the_simulated_code_response() {
 fn cancelling_mid_stream_discards_late_chunks_and_completion() {
     let cancel = AtomicBool::new(false);
     let mut chunks = Vec::new();
-    let result = subscription(&choice(), eligible()).answer("excerpt", &cancel, |text| {
+    let result = cli_backend(&choice(), eligible()).answer("excerpt", &cancel, |text| {
         chunks.push(text.to_owned());
         cancel.store(true, Ordering::Relaxed);
     });

@@ -51,7 +51,7 @@ fn checkout_opened_during_keyring_prompt_cannot_receive_a_login_reference() {
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
     let root = Checkout::default();
     let cancel = AtomicBool::new(false);
-    let inspected = Installation::inspect(Agent::Codex, cli, &root).unwrap();
+    let inspected = Installation::inspect(CliProvider::Codex, cli, &root).unwrap();
     super::super::save(&dir, &inspected, &root, &cancel).unwrap();
     let memory = Memory::default();
     let mut login = Login {
@@ -64,7 +64,12 @@ fn checkout_opened_during_keyring_prompt_cannot_receive_a_login_reference() {
     fs::write(temp.path().join("auth.json"), "fixture").unwrap();
     assert!(login.sync(temp.path(), "fixture", &cancel).is_err());
     root.update(None);
-    assert!(load(&dir, &root, Agent::Codex).unwrap().login.is_none());
+    assert!(
+        load(&dir, &root, CliProvider::Codex)
+            .unwrap()
+            .login
+            .is_none()
+    );
     assert!(memory.0.lock().unwrap().is_empty());
 }
 
@@ -100,11 +105,11 @@ fn exercise(scenario: &str) {
     let cli = temp.path().join("codex");
     write_cli(scenario, temp.path(), &dir, &cli);
     let cancel = AtomicBool::new(false);
-    let inspected = Installation::inspect(Agent::Codex, cli.clone(), &root).expect("inspect");
+    let inspected = Installation::inspect(CliProvider::Codex, cli.clone(), &root).expect("inspect");
     let approved = super::super::save(&dir, &inspected, &root, &cancel).expect("remember");
     let vault = Memory::default();
     assert!(
-        load(&dir, &root, Agent::Codex)
+        load(&dir, &root, CliProvider::Codex)
             .expect("saved approval")
             .login
             .is_none(),
@@ -131,7 +136,7 @@ fn exercise(scenario: &str) {
         !approval.contains("fixture"),
         "credentials leaked into approval"
     );
-    let record = load(&dir, &root, Agent::Codex).expect("approval");
+    let record = load(&dir, &root, CliProvider::Codex).expect("approval");
     let id = record.login.as_ref().expect("keyring reference");
     let restart = || restore(dir.clone(), &root, &cancel, Box::new(vault.clone()), id);
     let original = vault.read(id).expect("keyring entry");

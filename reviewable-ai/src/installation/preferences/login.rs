@@ -2,8 +2,8 @@
 //! login gets a new ID so late token refreshes cannot resurrect a signed-out
 //! account or overwrite another window's replacement login.
 use super::{
-    Agent, AtomicBool, Checkout, Installation, Ordering, Path, PathBuf, Record, Result, directory,
-    load, location, lock, select, write,
+    AtomicBool, Checkout, CliProvider, Installation, Ordering, Path, PathBuf, Record, Result,
+    directory, load, location, lock, select, write,
 };
 use crate::connection::Connection;
 use serde::{Deserialize, Serialize};
@@ -47,9 +47,9 @@ impl Vault for Keyring {
     }
 }
 
-pub(super) fn delete(dir: &Path, root: &Checkout, agent: Agent) -> Result<()> {
-    if agent == Agent::Codex
-        && let Some(id) = load(dir, root, agent).and_then(|r| r.login)
+pub(super) fn delete(dir: &Path, root: &Checkout, provider: CliProvider) -> Result<()> {
+    if provider == CliProvider::Codex
+        && let Some(id) = load(dir, root, provider).and_then(|r| r.login)
     {
         Keyring.remove(&id)?;
     }
@@ -71,7 +71,7 @@ impl SavedLogin {
     /// Look up only the approval reference. Call on a worker at window startup.
     #[must_use]
     pub fn find(root: &Checkout) -> Option<Self> {
-        load(&directory().ok()?, root, Agent::Codex)?
+        load(&directory().ok()?, root, CliProvider::Codex)?
             .login
             .map(Self)
     }
@@ -93,18 +93,18 @@ impl SavedLogin {
     }
 }
 fn clear(dir: &Path, root: &Checkout, vault: &dyn Vault, expected: &str) -> Result<()> {
-    location(dir, root, Agent::Codex)?;
+    location(dir, root, CliProvider::Codex)?;
     if !dir.exists() {
         return Ok(());
     }
     let _guard = lock(dir)?;
-    location(dir, root, Agent::Codex)?;
-    if let Some(mut record) = load(dir, root, Agent::Codex)
+    location(dir, root, CliProvider::Codex)?;
+    if let Some(mut record) = load(dir, root, CliProvider::Codex)
         && record.login.as_deref() == Some(expected)
     {
         vault.remove(expected)?;
         record.login = None;
-        write(&location(dir, root, Agent::Codex)?, &record)?;
+        write(&location(dir, root, CliProvider::Codex)?, &record)?;
     }
     Ok(())
 }
@@ -116,11 +116,11 @@ fn restore(
     vault: Box<dyn Vault>,
     id: &str,
 ) -> Result<Connection> {
-    let record = load(&dir, root, Agent::Codex).ok_or(CHANGED)?;
+    let record = load(&dir, root, CliProvider::Codex).ok_or(CHANGED)?;
     if record.login.as_deref() != Some(id) {
         return Err(CHANGED);
     }
-    let cli = select(Agent::Codex, None, root, cancel, Some(&record)).candidate?;
+    let cli = select(CliProvider::Codex, None, root, cancel, Some(&record)).candidate?;
     if !cli.approved() {
         return Err(CHANGED);
     }
@@ -149,8 +149,8 @@ pub(crate) struct Login {
 impl Login {
     pub(crate) fn new(cli: &Installation, root: &Checkout) -> Option<Self> {
         let dir = directory().ok()?;
-        let record = load(&dir, root, Agent::Codex)?;
-        (cli.agent == Agent::Codex && record.matches(cli)).then(|| Self {
+        let record = load(&dir, root, CliProvider::Codex)?;
+        (cli.provider == CliProvider::Codex && record.matches(cli)).then(|| Self {
             dir,
             root: root.clone(),
             record,
@@ -168,9 +168,9 @@ impl Login {
     }
 
     pub(crate) fn sync(&mut self, home: &Path, account: &str, cancel: &AtomicBool) -> Result<()> {
-        location(&self.dir, &self.root, Agent::Codex)?;
+        location(&self.dir, &self.root, CliProvider::Codex)?;
         let _guard = lock(&self.dir)?;
-        if load(&self.dir, &self.root, Agent::Codex).as_ref() != Some(&self.record)
+        if load(&self.dir, &self.root, CliProvider::Codex).as_ref() != Some(&self.record)
             || cancel.load(Ordering::Relaxed)
         {
             return Err(CHANGED);
@@ -191,7 +191,7 @@ impl Login {
             if saved.auth != previous.auth {
                 return Err(CHANGED);
             }
-            location(&self.dir, &self.root, Agent::Codex)?;
+            location(&self.dir, &self.root, CliProvider::Codex)?;
             previous.auth = auth;
             return self.vault.put(
                 id,
@@ -212,7 +212,7 @@ impl Login {
         // Recheck after the potentially interactive vault operation. Never
         // publish a credential reference into a newly excluded directory.
         if cancel.load(Ordering::Relaxed)
-            || location(&self.dir, &self.root, Agent::Codex)
+            || location(&self.dir, &self.root, CliProvider::Codex)
                 .and_then(|path| write(&path, &self.record))
                 .is_err()
         {

@@ -1,6 +1,6 @@
 //! Bedrock Converse keeps the full assistant message (including signed reasoning)
 //! paired with its result. Never replay reasoning in another question or log it.
-use super::{BAD, Call, Conversation, REJECTED, Result, Step, Target, Value, bounded};
+use super::{ApiModelConfig, BAD, Call, Conversation, REJECTED, Result, Step, Value, bounded};
 use crate::bedrock::{append, failure, finish, inference};
 use aws_sdk_bedrockruntime::{
     Client,
@@ -43,7 +43,7 @@ fn user(block: ContentBlock) -> Result<Message> {
 
 pub(super) struct Session<'a> {
     client: Client,
-    target: &'a Target,
+    target: &'a ApiModelConfig,
     system: &'a str,
     tools: ToolConfiguration,
     messages: Vec<Message>,
@@ -54,7 +54,7 @@ pub(super) struct Session<'a> {
 impl<'a> Session<'a> {
     pub(super) fn new(
         client: Client,
-        target: &'a Target,
+        target: &'a ApiModelConfig,
         system: &'a str,
         prompt: crate::provider::Prompt<'_>,
         body: &Value,
@@ -142,7 +142,7 @@ impl Conversation for Session<'_> {
         let request = self
             .client
             .converse()
-            .model_id(&self.target.model)
+            .model_id(&self.target.provider_model_id)
             .set_messages(Some(self.messages.clone()))
             .tool_config(self.tools.clone())
             .inference_config(inference(self.target));
@@ -212,7 +212,7 @@ mod tests {
             }
         }
     }
-    fn session<'a>(target: &'a Target, body: &Value) -> Session<'a> {
+    fn session<'a>(target: &'a ApiModelConfig, body: &Value) -> Session<'a> {
         let creds = aws_sdk_bedrockruntime::config::Credentials::new(
             "fixture",
             "test-secret",
@@ -233,13 +233,13 @@ mod tests {
     #[tokio::test]
     async fn signed_converse_round_trip_matches_preview_and_preserves_tool_ids() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let target = Target {
-            protocol: Protocol::Bedrock,
-            root: format!("http://{}", listener.local_addr().unwrap()),
+        let target = ApiModelConfig {
+            protocol: Protocol::BedrockConverse,
+            api_root: format!("http://{}", listener.local_addr().unwrap()),
             region: "us-west-2".into(),
-            model: "fixture".into(),
+            provider_model_id: "fixture".into(),
             limit: Some(2048),
-            ..Target::default()
+            ..ApiModelConfig::default()
         };
         let mut host = Fixture(Vec::new());
         let body = initial(&target, "Guide", "Question".into(), &host);
@@ -298,11 +298,11 @@ mod tests {
 
     #[test]
     fn invalid_tool_turns_never_become_actions() {
-        let target = Target {
-            protocol: Protocol::Bedrock,
-            root: "http://127.0.0.1:1".into(),
+        let target = ApiModelConfig {
+            protocol: Protocol::BedrockConverse,
+            api_root: "http://127.0.0.1:1".into(),
             region: "us-west-2".into(),
-            ..Target::default()
+            ..ApiModelConfig::default()
         };
         let body = initial(&target, "Guide", "Question".into(), &Fixture(vec![]));
         let mut session = session(&target, &body);

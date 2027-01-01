@@ -2,7 +2,7 @@
 #[cfg(feature = "bedrock")]
 mod bedrock;
 use super::{
-    INVALID, REFUSED, Result, Target, answer, authorize, checked_with_hint, client, finish,
+    ApiModelConfig, INVALID, REFUSED, Result, answer, authorize, checked_with_hint, client, finish,
     json_body, payload, run,
 };
 use serde_json::{Value, json};
@@ -38,9 +38,10 @@ pub trait Host {
 }
 
 /// Native tool configuration used for both context budgeting and request previews.
-pub fn configuration(target: &Target, host: &impl Host) -> Value {
+/// A CLI provider reserves the same schema allowance as Chat Completions.
+pub fn configuration(protocol: Option<super::Protocol>, host: &impl Host) -> Value {
     let tools = host.definitions();
-    if target.protocol == super::Protocol::Bedrock {
+    if protocol == Some(super::Protocol::BedrockConverse) {
         let specs: Vec<_> = tools.iter().map(|tool| {
             let f = &tool["function"];
             json!({"toolSpec":{"name":f["name"],"description":f["description"],"inputSchema":{"json":f["parameters"]}}})
@@ -53,14 +54,16 @@ pub fn configuration(target: &Target, host: &impl Host) -> Value {
 
 /// Build the actual first request, including the available functions.
 pub fn initial(
-    target: &Target,
+    target: &ApiModelConfig,
     system: &str,
     prompt: super::Prompt<'_>,
     host: &impl Host,
 ) -> Value {
     let mut body = payload(target, system, prompt);
-    if let (Some(body), Value::Object(fields)) = (body.as_object_mut(), configuration(target, host))
-    {
+    if let (Some(body), Value::Object(fields)) = (
+        body.as_object_mut(),
+        configuration(Some(target.protocol), host),
+    ) {
         body.extend(fields);
     }
     body
@@ -92,7 +95,7 @@ impl Reply {
 /// # Errors
 /// Returns a static error on cancellation, transport or protocol failure.
 pub fn exchange(
-    target: &Target,
+    target: &ApiModelConfig,
     session: Option<String>,
     system: &str,
     prompt: super::Prompt<'_>,
@@ -109,7 +112,7 @@ pub fn exchange(
             system.len() + prompt.history.iter().map(super::Turn::cost).sum::<usize>(),
         );
         #[cfg(feature = "bedrock")]
-        if target.protocol == super::Protocol::Bedrock {
+        if target.protocol == super::Protocol::BedrockConverse {
             let session = bedrock::Session::new(
                 crate::bedrock::client(target).await?,
                 target,
@@ -177,7 +180,7 @@ async fn drive(
 }
 
 struct Chat<'a> {
-    target: &'a Target,
+    target: &'a ApiModelConfig,
     key: Option<&'a str>,
     body: Value,
     ids: Vec<String>,
@@ -187,7 +190,7 @@ struct Chat<'a> {
 impl Conversation for Chat<'_> {
     async fn next(&mut self) -> Result<Step> {
         let req = client()?
-            .post(format!("{}/chat/completions", self.target.root))
+            .post(format!("{}/chat/completions", self.target.api_root))
             .json(&self.body);
         let data = json_body(checked_with_hint(authorize(self.key, req), REJECTED).await?).await?;
         let choice = &data["choices"][0];

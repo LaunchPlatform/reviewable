@@ -1,6 +1,7 @@
 //! Local conversations shared by the Context panel and document hosts.
 mod actions;
 pub(super) mod annotations;
+pub(super) mod cli_providers;
 pub(super) mod console;
 pub(super) mod dock;
 mod history;
@@ -9,7 +10,6 @@ pub(super) mod models;
 pub(super) mod motion;
 pub(super) mod panel;
 pub(super) mod quotes;
-pub(super) mod subscriptions;
 mod surface;
 pub(super) mod widgets;
 use super::worker::Worker;
@@ -249,7 +249,7 @@ struct Book {
     sessions: Sessions<ComposerDraft, Message>,
     notes: Vec<Note>,
     #[serde(skip)]
-    models: models::Registry,
+    models: models::ModelRegistry,
     next: u64,
 }
 impl Default for Book {
@@ -262,7 +262,7 @@ impl Default for Book {
                 chats: vec![],
             },
             notes: vec![],
-            models: models::Registry::default(),
+            models: models::ModelRegistry::default(),
             next: FIRST,
         }
     }
@@ -321,7 +321,7 @@ impl Book {
         }
         let id = self.next;
         self.next += 1;
-        let model = self.models.model_id(input.model.as_ref());
+        let model = self.models.resolve_registry_id(input.model.as_ref());
         self.sessions.submit(Message {
             prompt: None,
             conversational: true,
@@ -533,19 +533,22 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut State) -> R) -> R {
 pub(super) fn has_available_model(ctx: &Context) -> bool {
     with(ctx, |s| {
         let models = &s.book.models;
-        models
-            .items
-            .iter()
-            .chain(&models.connected)
-            .any(models::Target::available)
+        !models.connected_cli_models.is_empty()
+            || models
+                .api_models
+                .iter()
+                .any(models::ApiModelConfig::available)
     })
 }
 
 #[cfg(any(test, feature = "storybook"))]
 pub(super) fn select_fixture_model(ctx: &Context) {
     with(ctx, |s| {
-        let id = s.book.models.connect("Test CLI", "fixture");
-        s.book.models.default = id;
+        let id = s
+            .book
+            .models
+            .connect(reviewable_ai::CliProvider::Codex, "fixture");
+        s.book.models.remember(id);
         ctx.data_mut(|d| {
             d.insert_temp(
                 egui::Id::unique("ai-registry"),
@@ -555,10 +558,10 @@ pub(super) fn select_fixture_model(ctx: &Context) {
     });
 }
 /// After the event loop stops, release CLI handles and finish credential cleanup.
-pub fn finish_subscriptions(ctx: &Context) {
+pub fn shutdown_cli_providers(ctx: &Context) {
     let sessions = with(ctx, |s| {
         s.live = live::Live::default();
-        std::mem::take(&mut s.settings.subscriptions)
+        std::mem::take(&mut s.settings.cli_providers)
     });
     sessions.shutdown();
     reviewable_ai::worker::wait_for_cleanup();
@@ -568,7 +571,7 @@ pub fn finish_subscriptions(ctx: &Context) {
 // context state, but must never access the user's saved sign-in.
 pub(super) fn providers(ctx: &Context, repository: Option<&std::path::Path>) {
     with(ctx, |s| {
-        s.settings.subscriptions.startup(
+        s.settings.cli_providers.startup(
             ctx,
             repository,
             reviewable_ai::installation::SavedLogin::find,
@@ -596,7 +599,7 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
         s.advance_queue(ctx);
         s.dirty |= s
             .settings
-            .subscriptions
+            .cli_providers
             .retire(&mut s.book.models, |id| s.live.active_model(id));
         s.console.poll_export(ctx);
         if s.dirty
