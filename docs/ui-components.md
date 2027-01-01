@@ -106,7 +106,7 @@ The new fades use the theme animation duration capped at 140 ms. Setting it to z
 | Progress (`progress::show_status`, `progress::show_overlay`, `progress::show`) | `ProgressProps { title, detail, fraction, cancel_label }` | `ProgressEvent::Cancel` | Status bar (with cancel); Status bar (quiet, no cancel); Floating overlay (Zen mode); Modal banner (determinate); Modal banner (indeterminate) |
 | CLI installer (`cli_install::show`) | `CliInstallProps { status, feedback, path_hint, busy: Option<CliProgressView> }` | `CliInstallEvent::{Install, Uninstall, Refresh, Cancel}` | Not installed; Installing; Installed; Not on PATH; Outdated target; Conflict on PATH |
 | About (`about::show`, `about::show_version_button`) | `AboutProps` | `AboutEvent::Close`, `VersionBadgeEvent::Clicked` | About dialog; Status bar version |
-| Settings (`settings::show`) | `SettingsProps` | `SettingsEvent::{Theme, InterfaceSize, CodeSize, InterfaceFont, CodeFont, ZenHud, PullPageWidth, CustomPullWidth, RestoreDefaults}` | Defaults; Large code, map hidden |
+| Settings (`settings::show`) | `SettingsProps` | `SettingsEvent::{Theme, InterfaceSize, CodeSize, InterfaceFont, CodeFont, ZenHud, PrPageWidth, CustomPrWidth, RestoreDefaults}` | Defaults; Large code, map hidden |
 
 ## Finding a story
 

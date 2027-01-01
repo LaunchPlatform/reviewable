@@ -862,9 +862,9 @@ impl State {
     }
 
     pub(super) fn includes_attribution(&self, review: &Review) -> bool {
-        review
-            .attribution
-            .unwrap_or(self.review_attribution == crate::settings::ReviewAttribution::Include)
+        review.attribution.unwrap_or(
+            self.github_review_attribution == crate::settings::GithubReviewAttribution::Include,
+        )
     }
 
     fn submission_body(&self, review: &Review) -> String {

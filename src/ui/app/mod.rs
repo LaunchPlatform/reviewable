@@ -658,7 +658,7 @@ fn toolbar_ready(ui: &egui::Ui, hover: &mut super::Hover) -> bool {
     }
     let (now, modifiers) = ui.input(|i| (i.time, i.modifiers));
     let since = *hover.since.get_or_insert(now);
-    let delay = super::appearance::code_metrics(ui.ctx()).hover_delay_ms;
+    let delay = super::appearance::code_metrics(ui.ctx()).symbol_hover_delay_ms;
     let remaining = f64::from(delay) / 1000. - (now - since);
     if remaining <= 0. || super::text_view::jump_modifiers(modifiers) {
         return true;
@@ -2161,7 +2161,7 @@ mod occurrence_hover_tests {
         assert!(!frame(0.73, 300., plain));
         assert!(frame(0.74, 170., egui::Modifiers::CTRL));
         let settings = crate::settings::UserSettings {
-            hover_delay_ms: 100,
+            symbol_hover_delay_ms: 100,
             ..Default::default()
         };
         crate::ui::appearance::apply_style(&ctx, &settings, &[]);

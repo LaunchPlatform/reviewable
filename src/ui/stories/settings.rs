@@ -85,9 +85,9 @@ pub(super) fn stories() -> Vec<Story> {
             let mut settings = UserSettings {
                 theme: ThemeChoice::Light,
                 code_size: 22.0,
-                deletion_lines: 6,
+                deleted_lines_popup_height: 6,
                 annotation_width: crate::settings::AnnotationWidth::Full,
-                hover_delay_ms: 0,
+                symbol_hover_delay_ms: 0,
                 zen_hud: ZenHud::Hidden,
                 ..UserSettings::default()
             };
@@ -196,15 +196,21 @@ fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
         SettingsEvent::Theme(theme) => settings.theme = *theme,
         SettingsEvent::InterfaceSize(size) => settings.interface_size = *size,
         SettingsEvent::AnnotationWidth(width) => settings.annotation_width = *width,
-        SettingsEvent::HoverDelay(ms) => settings.hover_delay_ms = *ms,
-        SettingsEvent::DeletionLines(lines) => settings.deletion_lines = *lines,
+        SettingsEvent::SymbolHoverDelay(ms) => settings.symbol_hover_delay_ms = *ms,
+        SettingsEvent::DeletedLinesPopupHeight(lines) => {
+            settings.deleted_lines_popup_height = *lines
+        }
         SettingsEvent::CodeSize(size) => settings.code_size = *size,
         SettingsEvent::InterfaceFont(id) => settings.interface_font.clone_from(id),
         SettingsEvent::CodeFont(id) => settings.code_font.clone_from(id),
-        SettingsEvent::CustomPullWidth(value) => settings.custom_pull_width = *value,
-        SettingsEvent::PullPageWidth(value) => settings.pull_page_width = *value,
-        SettingsEvent::ReviewFileComments(value) => settings.review_file_comments = *value,
-        SettingsEvent::ReviewAttribution(value) => settings.review_attribution = *value,
+        SettingsEvent::CustomPrWidth(value) => settings.custom_pr_width = *value,
+        SettingsEvent::PrPageWidth(value) => settings.pr_page_width = *value,
+        SettingsEvent::AllowOutsideDiffFileComments(value) => {
+            settings.allow_outside_diff_file_comments = *value
+        }
+        SettingsEvent::GithubReviewAttribution(value) => {
+            settings.github_review_attribution = *value
+        }
         SettingsEvent::MarkdownViews(views) => settings.markdown_views = *views,
         SettingsEvent::ZenHud(hud) => settings.zen_hud = *hud,
         SettingsEvent::DeleteLocalBranch(value) => settings.delete_local_branch = *value,

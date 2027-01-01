@@ -123,8 +123,8 @@ fn overview() -> Vec<Story> {
             || {
                 let mut state = State::sample();
                 state.sync_pull_settings(&crate::settings::UserSettings {
-                    pull_page_width: crate::settings::PullPageWidth::Custom,
-                    custom_pull_width: 1120,
+                    pr_page_width: crate::settings::PrPageWidth::Custom,
+                    custom_pr_width: 1120,
                     ..Default::default()
                 });
                 Box::new(Fixture(state, Layout::Page))
@@ -138,7 +138,7 @@ fn overview() -> Vec<Story> {
             || {
                 let mut state = State::sample();
                 state.sync_pull_settings(&crate::settings::UserSettings {
-                    pull_page_width: crate::settings::PullPageWidth::Full,
+                    pr_page_width: crate::settings::PrPageWidth::Full,
                     ..Default::default()
                 });
                 Box::new(Fixture(state, Layout::Page))

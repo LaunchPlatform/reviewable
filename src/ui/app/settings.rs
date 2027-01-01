@@ -27,7 +27,7 @@ struct SaveFailure {
     message: String,
 }
 
-/// Background save of `settings.json`, and the font files found on this machine.
+/// Background save of `user-settings.json`, and the font files found on this machine.
 pub(in crate::ui) struct Preferences {
     pub(super) metrics: super::metrics::Recorder,
     settings: UserSettings,
@@ -132,15 +132,21 @@ impl Preferences {
             SettingsEvent::Theme(theme) => self.settings.theme = theme,
             SettingsEvent::InterfaceSize(size) => self.settings.interface_size = size,
             SettingsEvent::AnnotationWidth(width) => self.settings.annotation_width = width,
-            SettingsEvent::HoverDelay(ms) => self.settings.hover_delay_ms = ms,
-            SettingsEvent::DeletionLines(lines) => self.settings.deletion_lines = lines,
+            SettingsEvent::SymbolHoverDelay(ms) => self.settings.symbol_hover_delay_ms = ms,
+            SettingsEvent::DeletedLinesPopupHeight(lines) => {
+                self.settings.deleted_lines_popup_height = lines
+            }
             SettingsEvent::CodeSize(size) => self.settings.code_size = size,
             SettingsEvent::InterfaceFont(id) => self.settings.interface_font = id,
             SettingsEvent::CodeFont(id) => self.settings.code_font = id,
-            SettingsEvent::CustomPullWidth(value) => self.settings.custom_pull_width = value,
-            SettingsEvent::PullPageWidth(value) => self.settings.pull_page_width = value,
-            SettingsEvent::ReviewFileComments(value) => self.settings.review_file_comments = value,
-            SettingsEvent::ReviewAttribution(value) => self.settings.review_attribution = value,
+            SettingsEvent::CustomPrWidth(value) => self.settings.custom_pr_width = value,
+            SettingsEvent::PrPageWidth(value) => self.settings.pr_page_width = value,
+            SettingsEvent::AllowOutsideDiffFileComments(value) => {
+                self.settings.allow_outside_diff_file_comments = value
+            }
+            SettingsEvent::GithubReviewAttribution(value) => {
+                self.settings.github_review_attribution = value
+            }
             SettingsEvent::MarkdownViews(views) => self.settings.markdown_views = views,
             SettingsEvent::ZenHud(hud) => self.settings.zen_hud = hud,
             SettingsEvent::DeleteLocalBranch(value) => self.settings.delete_local_branch = value,
