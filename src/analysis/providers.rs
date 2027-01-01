@@ -68,8 +68,8 @@ pub(crate) enum Workspace<'a> {
 
 pub(crate) struct Provider {
     pub(crate) kind: AnalyzerKind,
-    files: Vec<(String, String)>,
-    queries: Vec<AnalysisQuery>,
+    pub(super) files: Vec<(String, String)>,
+    pub(super) queries: Vec<AnalysisQuery>,
 }
 
 impl AnalyzerKind {
@@ -167,7 +167,7 @@ impl AnalyzerKind {
         }
     }
 
-    fn source(self, path: &str) -> bool {
+    pub(super) fn source(self, path: &str) -> bool {
         Self::for_file(path) == Some(self)
     }
 
@@ -233,15 +233,18 @@ impl Provider {
         }
     }
 
+    pub(super) fn rust(index: &SymbolIndex) -> Self {
+        Self {
+            kind: AnalyzerKind::Rust,
+            files: index.rust_sources(),
+            queries: index.semantic_queries().to_vec(),
+        }
+    }
+
     pub(crate) fn available(index: &SymbolIndex, swift_build: SwiftBuildDescription) -> Vec<Self> {
         let mut jobs = Vec::new();
-        let files = index.rust_sources();
-        if !files.is_empty() {
-            jobs.push(Self {
-                kind: AnalyzerKind::Rust,
-                files,
-                queries: index.semantic_queries().to_vec(),
-            });
+        if index.has_rust_sources() {
+            jobs.push(Self::rust(index));
         }
         if swift_build == SwiftBuildDescription::Present && index.has_swift_sources() {
             jobs.push(Self {
@@ -288,7 +291,7 @@ impl Provider {
             .then(|| super::hover::Inbox::new(self.files.clone()));
         let mut publish = inbox.as_ref().map(|i| (ready, Arc::clone(&i.client)));
         let mut connection = None;
-        let outcome = self.checked_with(root, oid, cancel, |valid| match self.kind {
+        let outcome = self.checked_with(root, oid, cancel, |valid, config| match self.kind {
             AnalyzerKind::Rust => {
                 let active = sweep.is_some();
                 let mut forward = |mut links: Vec<crate::symbols::SemanticLink>| {
@@ -323,7 +326,10 @@ impl Provider {
                         }
                         report(progress);
                     },
-                    |conn| connection = Some(conn),
+                    |mut conn| {
+                        conn.rust.config.clone_from(config);
+                        connection = Some(conn);
+                    },
                 )
             }
             AnalyzerKind::Swift => crate::sourcekit::index_with_hover(
@@ -366,7 +372,7 @@ impl Provider {
         cancel: &AtomicBool,
         run: impl FnOnce() -> AnalysisOutcome,
     ) -> AnalysisOutcome {
-        self.checked_with(root, oid, cancel, |_| run())
+        self.checked_with(root, oid, cancel, |_, _| run())
     }
 
     fn checked_with(
@@ -374,7 +380,7 @@ impl Provider {
         root: &Path,
         oid: Option<&str>,
         cancel: &AtomicBool,
-        run: impl FnOnce(&dyn Fn() -> bool) -> AnalysisOutcome,
+        run: impl FnOnce(&dyn Fn() -> bool, &super::recovery::Config) -> AnalysisOutcome,
     ) -> AnalysisOutcome {
         let incompatible = || {
             if cancel.load(Ordering::Relaxed) {
@@ -421,7 +427,7 @@ impl Provider {
             invalid.set(!matches);
             matches
         };
-        let mut result = run(&valid);
+        let mut result = run(&valid, &before);
         if invalid.get() {
             return incompatible();
         }
@@ -494,7 +500,11 @@ impl Provider {
 
     // Check indexed directories, including newly added files that could change
     // resolution in a byte-identical caller. Never follow checkout symlinks.
-    fn checkout(&self, root: &Path, cancel: &AtomicBool) -> Option<BTreeMap<String, String>> {
+    pub(super) fn checkout(
+        &self,
+        root: &Path,
+        cancel: &AtomicBool,
+    ) -> Option<BTreeMap<String, String>> {
         let mut expected: BTreeMap<_, _> = self
             .files
             .iter()
@@ -663,7 +673,7 @@ mod tests {
             &crate::symbols::index_repo(&dir),
             SwiftBuildDescription::Absent,
         );
-        let outcome = jobs[0].checked_with(&dir, None, &AtomicBool::default(), |valid| {
+        let outcome = jobs[0].checked_with(&dir, None, &AtomicBool::default(), |valid, _| {
             dir.write("lib.rs", "fn changed() {}");
             assert!(!valid());
             dir.write("lib.rs", source);

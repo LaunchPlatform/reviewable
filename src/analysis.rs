@@ -11,6 +11,7 @@
 pub(crate) mod hover;
 pub(crate) mod interaction;
 mod metrics;
+pub(crate) mod recovery;
 pub(crate) mod schedule;
 mod services;
 use crate::timing::detail;
@@ -607,6 +608,10 @@ where
         next: 1,
         deferred: std::collections::BTreeMap::new(),
         quiescent: false,
+        rust: recovery::Workspace {
+            toolchain: launch.toolchain,
+            ..Default::default()
+        },
         stderr: stderr_log,
     };
     let mut server = Server(child);
@@ -659,6 +664,7 @@ pub(crate) struct Conn {
     // while an interactive request owns the reader.
     deferred: std::collections::BTreeMap<i64, Option<Value>>,
     quiescent: bool,
+    rust: recovery::Workspace,
     stderr: Arc<Mutex<String>>,
 }
 
@@ -980,7 +986,6 @@ fn query_definitions(
     let mut links: Vec<(usize, SemanticLink)> = Vec::new();
     // Keep a single reader. wait_id parks replies from this bounded window
     // during hover, including out-of-order replies.
-    let mut inbox = conn.inbox.take();
     let mut completed = 0;
     let mut checkpoint = 128;
     let mut published = 0;
@@ -991,12 +996,13 @@ fn query_definitions(
         if cancel.load(Ordering::Relaxed) {
             return Err(DriveError::Cancelled);
         }
-        let interactive = inbox.as_mut().is_some_and(hover::Inbox::requested);
-        if interactive && let Some(active) = &mut inbox {
+        let interactive = conn.inbox.as_mut().is_some_and(hover::Inbox::requested);
+        if interactive && let Some(mut active) = conn.inbox.take() {
             for id in pending.keys() {
                 conn.deferred.entry(*id).or_default();
             }
             active.serve(conn, root);
+            conn.inbox = Some(active);
         }
         // Drain before rebuilding so the time spent publishing never counts
         // against the deadline of a request in flight.
@@ -1048,7 +1054,7 @@ fn query_definitions(
             break;
         };
         let deadline = sent + Duration::from_secs(20);
-        let reply = conn.definition_reply(cancel, deadline, inbox.as_ref())?;
+        let reply = conn.definition_reply(cancel, deadline)?;
         let Some((id, message)) = reply else {
             if Instant::now() < deadline {
                 continue;
@@ -1115,7 +1121,6 @@ fn query_definitions(
     if cancel.load(Ordering::Relaxed) {
         return Err(DriveError::Cancelled);
     }
-    conn.inbox = inbox;
     links.sort_unstable_by_key(|(slot, _)| *slot);
     Ok(links.into_iter().map(|(_, link)| link).collect())
 }
@@ -1160,7 +1165,6 @@ impl Conn {
         &mut self,
         cancel: &AtomicBool,
         deadline: Instant,
-        inbox: Option<&hover::Inbox>,
     ) -> Result<Option<(i64, Value)>, DriveError> {
         if let Some(reply) = self
             .deferred
@@ -1169,7 +1173,7 @@ impl Conn {
         {
             return Ok(Some(reply));
         }
-        let until = if inbox.is_some() {
+        let until = if self.inbox.is_some() {
             deadline.min(Instant::now() + Duration::from_millis(50))
         } else {
             deadline
@@ -1268,6 +1272,10 @@ impl Conn {
         if message.get("method").and_then(Value::as_str) != Some("experimental/serverStatus") {
             return;
         }
+        self.rust.missing = message
+            .pointer("/params/message")
+            .and_then(Value::as_str)
+            .is_some_and(recovery::missing_dependencies);
         if let Some(quiescent) = message
             .pointer("/params/quiescent")
             .and_then(Value::as_bool)
@@ -1561,6 +1569,7 @@ mod tests {
             next: 1,
             deferred: std::collections::BTreeMap::new(),
             quiescent: false,
+            rust: Default::default(),
             stderr: Arc::new(Mutex::new(String::new())),
         };
         let docs = std::collections::HashMap::from([("lib.rs", super::Document::new("foo", uri))]);
@@ -1618,6 +1627,7 @@ mod tests {
             next: 1,
             deferred: std::collections::BTreeMap::new(),
             quiescent: false,
+            rust: Default::default(),
             stderr: Arc::new(Mutex::new(String::new())),
         };
         let doc = super::Document::new("a\r\n😀b", uri);
@@ -1669,8 +1679,60 @@ mod tests {
             next: 1,
             deferred: std::collections::BTreeMap::new(),
             quiescent: false,
+            rust: Default::default(),
             stderr: Arc::new(Mutex::new(String::new())),
         }
+    }
+    #[test]
+    fn dependency_reload_reuses_the_live_client_and_retries_the_closure() {
+        use super::recovery::{Job, Update};
+        use std::sync::{Arc, atomic::AtomicBool, mpsc};
+        use std::time::Duration;
+        let root = crate::test_support::TempDir::new("dependency-reload");
+        let src = "fn sample(ctx: &egui::Context) { ctx.input(|i| i.time); }";
+        let column = u32::try_from(src.find("i|").unwrap()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut conn = test_connection(rx);
+        conn.note(&json!({"method":"experimental/serverStatus","params":{
+            "quiescent":true, "message":"cargo metadata: no matching package named egui found in offline mode (--offline)"
+        }}));
+        let client =
+            super::hover::start(conn, root.to_path_buf(), &[("lib.rs".into(), src.into())])
+                .unwrap();
+        assert!(client.recovery.missing());
+        let mut index = crate::symbols::SymbolIndex::default();
+        index.rust_hover = Some(client.clone());
+        let (updates, changes) = mpsc::channel();
+        let submit = |download| {
+            client.recovery.submit(Job {
+                index: Arc::new(index.clone()),
+                download,
+                cancel: Arc::new(AtomicBool::default()),
+                updates: updates.clone(),
+                wake: Box::new(|| {}),
+            })
+        };
+        let next = || changes.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(submit(true));
+        assert!(matches!(next(),Update::Done(Err(reason)) if reason.contains("lockfile")));
+        assert!(submit(false));
+        assert!(matches!(next(), Update::Reloading));
+        tx.send(json!({"id":1,"result":null})).unwrap();
+        tx.send(json!({"method":"experimental/serverStatus","params":{"quiescent":false,"message":null}})).unwrap();
+        tx.send(json!({"method":"experimental/serverStatus","params":{"quiescent":true,"message":null}})).unwrap();
+        assert!(matches!(next(), Update::Refreshing));
+        assert!(!client.recovery.missing());
+        assert_eq!(client.recovery.epoch(), 1);
+        assert!(matches!(next(), Update::Done(Ok(_))));
+        let (wake, done) = mpsc::channel();
+        let ticket = client
+            .request("lib.rs", 0, column, move || wake.send(()).unwrap())
+            .unwrap();
+        tx.send(json!({"id":2,"result":{"contents":{"kind":"markdown","value":"```rust\ni: &InputState\n```"}}})).unwrap();
+        tx.send(json!({"id":3,"result":null})).unwrap();
+        tx.send(json!({"id":4,"result":null})).unwrap();
+        done.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(ticket.text(), Some("i: &InputState"));
     }
     #[test]
     fn cold_hover_drain_preserves_only_pending_replies() {

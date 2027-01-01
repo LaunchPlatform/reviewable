@@ -31,6 +31,7 @@ pub(super) mod events;
 pub(super) mod find_bar;
 pub(super) mod github;
 mod jobs;
+pub(super) mod recovery;
 mod zen_search;
 pub(in crate::ui) use jobs::format_analysis_progress;
 mod layout;
@@ -112,6 +113,7 @@ impl super::ReviewApp {
                 .filter(|label| !label.trim().is_empty() && !label.contains(char::is_control)),
             path_input,
             session: None,
+            dependency_refresh: None,
             error: None,
             sidebar_tab: SidebarTab::Pulls,
             pulls: super::pulls::State::default(),
@@ -254,6 +256,16 @@ impl super::ReviewApp {
 
     fn active_background_progress(&self) -> Option<events::BackgroundProgress<'_>> {
         let delay = self.progress_show_delay();
+        if let Some(refresh) = &self.dependency_refresh
+            && refresh.started.elapsed() >= delay
+        {
+            return Some(events::BackgroundProgress {
+                title: refresh.title,
+                detail: "",
+                fraction: None,
+                cancel: events::ProgressCancel::Dependencies,
+            });
+        }
         if let Some(wait) = &self.open_wait
             && wait.progress_visible(delay)
         {
@@ -690,13 +702,13 @@ pub(super) fn update_hover_toolbar(
     } else {
         events::hover_toolbar(ui, current.as_ref(), signature, cmds)
     };
-    if toolbar
-        .as_ref()
-        .is_some_and(|r| r.event == Some(super::hover_toolbar::HoverToolbarEvent::Retry))
-        && let Some(pending) = &mut code.type_hover
-    {
-        pending.retry();
-        ui.ctx().request_repaint();
+    if let Some(pending) = &mut code.type_hover {
+        events::dependency_action(
+            ui.ctx(),
+            toolbar.as_ref().and_then(|r| r.event),
+            pending,
+            cmds,
+        );
     }
     *current =
         super::text_view::finish_hover(current.take(), pointer, toolbar.map(|r| r.rect), scroll);
@@ -1803,6 +1815,12 @@ impl super::ReviewApp {
         self.poll_hover_probe(ctx);
         self.poll_index(ctx);
         self.poll_analysis(ctx);
+        if self.in_review()
+            && let Some(cmd) = self.pulls.take_recovery()
+        {
+            self.apply(cmd);
+        }
+        self.poll_dependencies(ctx);
         self.poll_highlight(ctx);
         self.poll_scopes(ctx);
         self.poll_minimap(ctx);

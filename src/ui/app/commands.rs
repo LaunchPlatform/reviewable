@@ -25,6 +25,8 @@ impl Cmd {
             Self::Drop(..) => "drop",
             Self::CancelOpen => "cancel_open",
             Self::CancelAnalysis => "cancel_analysis",
+            Self::RecoverDependencies(..) => "recover_dependencies",
+            Self::CancelDependencies => "cancel_dependencies",
             Self::CancelReviewAnalysis => "cancel_review_analysis",
             Self::CancelViewLoad => "cancel_view_load",
             Self::Browse => "browse",
@@ -104,6 +106,10 @@ impl crate::ui::ReviewApp {
             Cmd::Drop(outcome) => self.apply_drop(outcome),
             Cmd::CancelOpen => self.cancel_open_repo(),
             Cmd::CancelAnalysis => self.cancel_analysis(),
+            Cmd::RecoverDependencies(client, download) => {
+                self.recover_dependencies(&client, download)
+            }
+            Cmd::CancelDependencies => self.dependency_refresh = None,
             Cmd::CancelReviewAnalysis => self.pulls.cancel_review_analysis(),
             Cmd::CancelViewLoad => self.cancel_view_load(),
             Cmd::Browse => self.open_picker(),

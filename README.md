@@ -360,11 +360,18 @@ toolchain overrides. Check `rustup show active-toolchain` outside the checkout a
 install the components for that toolchain too if it differs. Fetch dependencies
 from a trusted checkout matching the After revision.
 
-If `let mut event = None` shows **Type unavailable** while other variables work,
-check that the analyzer can see the standard library sources for `Option`. If only
-dependency methods fail, check the Cargo cache. Reopen the review after changing
-the setup so a fresh server loads it. **Retry** repeats a query on the existing
-server. On the Before side of a diff, navigation uses syntax only.
+When Cargo reports missing dependencies on a trusted review, hover over an
+unresolved type and choose **Download dependencies**. **Allow once** runs
+`cargo fetch --locked` for that revision. It may contact registries and Git
+hosts and requires a workspace lockfile. The language server stays offline.
+You can also choose **Copy command**, run it in a matching trusted checkout,
+then choose **Retry**. Reviewable reloads the existing Rust workspace, retries
+the active hover and refreshes navigation in the background. You can cancel
+from the progress indicator.
+
+For other unavailable types, **Retry** repeats the hover query. If standard
+types such as `Option` are missing, check `rust-src` and reopen the review after
+installing it. The Before side of a diff uses syntax only.
 
 ## Indexing performance
 

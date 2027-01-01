@@ -49,6 +49,13 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             folder: "Components/Code",
+            tags: &["inspection", "hover"],
+            group: "Type hover",
+            name: "Missing Rust dependencies",
+            make: || Box::new(Fixture::new(Placement::Missing(false))),
+        },
+        Story {
+            folder: "Components/Code",
             tags: &["inspection", "hover", "empty"],
             group: "Type hover",
             name: "Type unavailable",
@@ -120,6 +127,7 @@ pub(super) fn stories() -> Vec<Story> {
 #[derive(Clone, Copy)]
 enum Placement {
     Unavailable,
+    Missing(bool),
     Project(Phase),
     Loading,
     Inline,
@@ -315,11 +323,23 @@ impl StoryState for Fixture {
         let status = match self.placement {
             Placement::Script | Placement::Updates(2 | 3) => Some(Header::Ready(&signature)),
             Placement::Project(phase) => Some(Header::Project(phase)),
+            Placement::Missing(confirm) => Some(Header::Dependencies { confirm }),
             Placement::Unavailable => Some(Header::Unavailable),
             Placement::Loading | Placement::Updates(1) => Some(Header::Loading),
             _ => info.as_ref().map(Header::Ready),
         };
         let report = crate::ui::hover_toolbar::show(ui, &props, status);
+        if let Some(HoverToolbarEvent::Dependencies(action)) = report.event {
+            use crate::ui::hover_toolbar::DependencyAction;
+            match action {
+                DependencyAction::Ask => self.placement = Placement::Missing(true),
+                DependencyAction::Cancel => self.placement = Placement::Missing(false),
+                DependencyAction::Allow | DependencyAction::Reload => {
+                    self.placement = Placement::Typed
+                }
+                DependencyAction::Copy => ui.ctx().copy_text("cargo fetch --locked".into()),
+            }
+        }
         if report.event == Some(HoverToolbarEvent::Retry) {
             self.placement = Placement::Typed;
         }

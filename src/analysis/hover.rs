@@ -45,6 +45,7 @@ pub(crate) fn hover_position(
 
 #[derive(Debug)]
 pub(crate) struct Client {
+    pub(crate) recovery: super::recovery::Control,
     pub(crate) focus: super::schedule::Focus,
     tx: mpsc::SyncSender<Request>,
     #[cfg(test)]
@@ -111,6 +112,7 @@ impl Client {
             #[cfg(test)]
             worker: None,
             focus: super::schedule::Focus::default(),
+            recovery: Default::default(),
         }
     }
 
@@ -170,6 +172,7 @@ impl Inbox {
         Self {
             client: Arc::new(Client {
                 focus: super::schedule::Focus::default(),
+                recovery: Default::default(),
                 tx,
                 #[cfg(test)]
                 worker: None,
@@ -211,13 +214,14 @@ pub(super) fn start(
 ) -> Option<Arc<Client>> {
     let Inbox {
         client,
-        rx,
+        mut rx,
         mut sources,
         waiting,
     } = conn
         .inbox
         .take()
         .unwrap_or_else(|| Inbox::new(files.to_vec()));
+    let jobs = client.recovery.connect(conn.rust.missing);
     let worker = std::thread::Builder::new()
         .name("language-hover".into())
         .spawn(move || {
@@ -225,6 +229,25 @@ pub(super) fn start(
                 answer(&mut conn, &root, &mut sources, req);
             }
             loop {
+                if let Ok(job) = jobs.try_recv() {
+                    // Lend the same interactive queue to the definition sweep. Holding
+                    // the client between jobs would prevent disconnect on tab close.
+                    if let Some(client) = job.index.rust_hover.clone() {
+                        conn.inbox = Some(Inbox {
+                            client,
+                            rx,
+                            sources,
+                            waiting: None,
+                        });
+                        job.run(&mut conn, &root);
+                        let inbox = conn
+                            .inbox
+                            .take()
+                            .expect("refresh preserves the hover queue");
+                        rx = inbox.rx;
+                        sources = inbox.sources;
+                    }
+                }
                 let req = match rx.recv_timeout(Duration::from_millis(200)) {
                     Ok(req) => req,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,

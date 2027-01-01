@@ -88,6 +88,7 @@ pub(in crate::ui) struct PatchState {
     pub(in crate::ui) initial_comment: Option<String>,
     pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
     pub(in crate::ui) initial_source: Option<InspectionSource>,
+    pub(in crate::ui) recovery: Option<(std::sync::Weak<crate::analysis::hover::Client>, bool)>,
     chrome: DocumentChrome,
     pub(in crate::ui) project: Option<Arc<SymbolIndex>>,
     pub(in crate::ui) interactive: std::sync::Weak<crate::analysis::hover::Client>,
@@ -2066,6 +2067,91 @@ fn pr_type_hover_skips_strings_and_comments_in_rust_macros() {
             );
         }
     }
+}
+
+#[test]
+fn pr_closure_hover_requires_explicit_approval_before_fetch() {
+    let ctx = immediate_hover_context();
+    crate::ui::kit::install_fonts(&ctx);
+    let path = "src/lib.rs";
+    let parsed = crate::diff::parse_unified(
+        "@@ -0,0 +1,3 @@\n+fn sample(ctx: &egui::Context) {\n+    ctx.input(|i| i.time);\n+}",
+    );
+    let (colors, mut reviewed) = review_document(
+        path.into(),
+        path.into(),
+        "abc",
+        "def",
+        &parsed,
+        &AtomicBool::new(false),
+    );
+    let (client, reply) = crate::analysis::hover::fixture();
+    Arc::make_mut(&mut reviewed.current).rust_hover = Some(client.clone());
+    let _jobs = client.recovery.connect(true);
+    let center = Center::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let mut viewer = PatchState {
+        document: Some(center.id()),
+        reviewed,
+        colors: Some(colors),
+        ..Default::default()
+    };
+    let frame = |v: &mut PatchState, events| hover_frame(&ctx, &center, v, events);
+    frame(&mut viewer, vec![]);
+    let row = viewer
+        .code
+        .geoms
+        .iter()
+        .find(|g| g.line_no == Some(2))
+        .unwrap();
+    let pos = row.origin
+        + row
+            .galley
+            .pos_from_cursor(egui::text::CCursor::new(15))
+            .center()
+            .to_vec2();
+    frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
+    std::thread::sleep(std::time::Duration::from_millis(210));
+    frame(&mut viewer, vec![]);
+
+    assert_eq!(reply(""), (path.into(), 1, 15));
+    let click = |viewer: &mut PatchState, name: &str| {
+        for _ in 0..3 {
+            frame(viewer, vec![]);
+        }
+        let labels = frame(viewer, vec![]);
+        let pos = labels
+            .iter()
+            .find(|(label, _)| label.contains(name))
+            .unwrap_or_else(|| panic!("{name} missing from {labels:?}"))
+            .1;
+        for pressed in [true, false] {
+            frame(
+                viewer,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    };
+    click(&mut viewer, "Download dependencies");
+    assert!(viewer.recovery.is_none());
+    click(&mut viewer, "Cancel");
+    assert!(viewer.recovery.is_none());
+    click(&mut viewer, "Copy command");
+    assert!(viewer.recovery.is_none());
+    click(&mut viewer, "Retry");
+    let (server, download) = viewer.recovery.take().unwrap();
+    assert!(!download && server.ptr_eq(&Arc::downgrade(&client)));
+    click(&mut viewer, "Download dependencies");
+    click(&mut viewer, "Allow once");
+    let (server, download) = viewer.recovery.take().unwrap();
+    assert!(download && server.ptr_eq(&Arc::downgrade(&client)));
 }
 
 #[test]

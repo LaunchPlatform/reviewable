@@ -18,7 +18,9 @@ enum Stage {
 }
 
 pub(super) struct Pending {
-    client: Weak<Client>,
+    pub(super) client: Weak<Client>,
+    pub(super) confirm: bool,
+    epoch: u64,
     file: String,
     pub(super) line: u32,
     column: u32,
@@ -107,6 +109,8 @@ pub(super) fn update<'a>(
     }) {
         *pending = Some(Pending {
             client: Arc::downgrade(client),
+            confirm: false,
+            epoch: client.recovery.epoch(),
             file: hover.file.clone(),
             line,
             column,
@@ -117,6 +121,11 @@ pub(super) fn update<'a>(
         });
     }
     let state = pending.as_mut()?;
+    let epoch = client.recovery.epoch();
+    if state.epoch != epoch {
+        state.epoch = epoch;
+        state.retry();
+    }
     if ctx.input(|i| {
         super::text_view::jump_modifiers(i.modifiers)
             && i.modifiers.shift
@@ -189,7 +198,16 @@ impl Pending {
         }
         let info = match self.visible {
             Stage::Hidden => return None,
-            Stage::Unavailable => return Some((Header::Unavailable, false)),
+            Stage::Unavailable => {
+                let header = if self.client.upgrade().is_some_and(|c| c.recovery.missing()) {
+                    Header::Dependencies {
+                        confirm: self.confirm,
+                    }
+                } else {
+                    Header::Unavailable
+                };
+                return Some((header, false));
+            }
             Stage::Loading => return Some((Header::Loading, false)),
             Stage::Signature => ticket.preview()?,
             Stage::Linked => ticket.info()?,
