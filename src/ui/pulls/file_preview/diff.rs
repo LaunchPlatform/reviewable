@@ -860,6 +860,7 @@ mod tests {
 
     #[test]
     fn destination_edits_keep_the_label_once_and_mark_only_changed_path_words() {
+        use crate::shell::markdown::Link;
         for (old, new) in [
             ("../src/context/chat_store.rs", "../src/ai/chat_store.rs"),
             (
@@ -880,22 +881,41 @@ mod tests {
                 panic!("duplicated list item")
             };
             let text: String = cell.spans.iter().map(|s| s.text.as_str()).collect();
-            assert_eq!(
-                text,
-                source(old)
-                    .replace("[**chat**`_store.rs`](", "chat_store.rs (")
-                    .replace("context", "context ai")
-                    .replace("[docs](guide.md)", "docs")
-            );
-            let marks: Vec<_> = cell
+            assert_eq!(text, "1. Store settings like chat_store.rs. See docs.");
+            let labels: Vec<_> = cell
                 .spans
                 .iter()
-                .filter_map(|s| Some((s.revision?, s.text.as_str())))
+                .filter_map(|s| {
+                    let Some(Link::Changed(change)) = &s.link else {
+                        return None;
+                    };
+                    assert_eq!(change.before.as_ref(), old);
+                    assert_eq!(change.after.as_ref(), new);
+                    assert_eq!(
+                        change
+                            .removed
+                            .iter()
+                            .map(|r| &old[r.clone()])
+                            .collect::<Vec<_>>(),
+                        ["context"]
+                    );
+                    assert_eq!(
+                        change
+                            .added
+                            .iter()
+                            .map(|r| &new[r.clone()])
+                            .collect::<Vec<_>>(),
+                        ["ai"]
+                    );
+                    assert_eq!(
+                        change.web_target(),
+                        new.starts_with("https://").then_some(new)
+                    );
+                    Some(s.text.as_str())
+                })
                 .collect();
-            assert_eq!(
-                marks,
-                [(LineKind::Removed, "context"), (LineKind::Added, "ai")]
-            );
+            assert_eq!(labels, ["chat", "_store.rs"]);
+            assert!(cell.spans.iter().all(|s| s.revision.is_none()));
         }
     }
 

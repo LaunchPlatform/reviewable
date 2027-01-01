@@ -200,48 +200,24 @@ fn context(
 }
 
 pub(super) fn merge(a: &Cell, b: &Cell) -> Option<(usize, Cell)> {
+    const LONG_MATCH: usize = 32;
     if !super::compatible_cells(a, b) {
         return None;
     }
-    if let Some((left, right)) = super::destinations::comparison(a, b) {
-        // Only rendered words establish a match. A shared URL prefix can
-        // otherwise pair unrelated blocks, or a long path drown out a short label.
-        let (old, new) = (visible_text(a), visible_text(b));
-        let score = if old == new {
-            letters(&old).max(1)
-        } else {
-            let edits = changes(a, b, &old, &new);
-            if edits.is_empty() {
-                return None;
-            }
-            let (kept, longest, merged) = compose(a, b, &new, edits)?;
-            // An altered web link alone is not evidence of shared prose.
-            if !merged
-                .spans
-                .iter()
-                .any(|s| s.revision.is_none() && s.link.is_none() && letters(&s.text) > 0)
-            {
-                return None;
-            }
-            similarity(kept, longest, &old, &new)?
-        };
-        return merge_text(&left, &right, Some(score));
-    }
-    merge_text(a, b, None)
-}
-
-const LONG_MATCH: usize = 32;
-
-fn similarity(kept: usize, longest: usize, old: &str, new: &str) -> Option<usize> {
-    (kept > 0 && (longest >= LONG_MATCH || kept * 3 >= letters(old).min(letters(new))))
-        .then_some(kept)
-}
-
-fn merge_text(a: &Cell, b: &Cell, score: Option<usize>) -> Option<(usize, Cell)> {
     let (old, new) = (visible_text(a), visible_text(b));
+    let annotated = super::destinations::comparison(a, b);
     if old == new {
-        return None;
+        let (left, right) = annotated?;
+        let cell = if right.destinations.len() < left.destinations.len() {
+            left
+        } else {
+            right
+        };
+        return Some((letters(&old).max(1), cell));
     }
+    let (a, b) = annotated
+        .as_ref()
+        .map_or((a, b), |(left, right)| (left, right));
     let edits = changes(a, b, &old, &new);
     if edits.is_empty() {
         return None;
@@ -249,7 +225,17 @@ fn merge_text(a: &Cell, b: &Cell, score: Option<usize>) -> Option<(usize, Cell)>
     // A few scattered words of boilerplate do not make two paragraphs
     // related. A long contiguous passage is strong evidence on its own.
     let (kept, longest, merged) = compose(a, b, &new, edits)?;
-    let kept = score.or_else(|| similarity(kept, longest, &old, &new))?;
+    if kept == 0 || (longest < LONG_MATCH && kept * 3 < letters(&old).min(letters(&new))) {
+        return None;
+    }
+    if annotated.is_some()
+        && !merged
+            .spans
+            .iter()
+            .any(|s| s.revision.is_none() && s.link.is_none() && letters(&s.text) > 0)
+    {
+        return None;
+    }
     if context(a).eq(context(&merged)) {
         return Some((kept, separate_replacements(merged)));
     }

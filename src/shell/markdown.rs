@@ -50,7 +50,23 @@ pub(crate) struct Destination {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Link {
     Web(Arc<str>),
+    Changed(Arc<UrlChange>),
     Citation(Arc<crate::exploration::LineLink>),
+}
+
+/// Prepared on the comparison worker. The two sides are passive tooltip text.
+#[derive(Debug, PartialEq)]
+pub(crate) struct UrlChange {
+    pub(crate) before: Arc<str>,
+    pub(crate) after: Arc<str>,
+    pub(crate) removed: Vec<std::ops::Range<usize>>,
+    pub(crate) added: Vec<std::ops::Range<usize>>,
+}
+
+impl UrlChange {
+    pub(crate) fn web_target(&self) -> Option<&str> {
+        inline::web_url(&self.after)
+    }
 }
 
 #[derive(Debug, PartialEq, Clone)]

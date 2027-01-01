@@ -245,8 +245,8 @@ mod tests {
             "| Term | Source |\n| --- | --- |\n| Chat | [store](ui/context/store.rs) |",
             "| Term | Source |\n| --- | --- |\n| Chat | [store](ui/ai/store.rs) |",
         );
-        assert_eq!(text(&rows[1][1]), "store (ui/context ai/store.rs)");
-        assert!(rows[1][1].spans.iter().all(|s| s.link.is_none()));
+        assert_eq!(text(&rows[1][1]), "store");
+        assert!(rows[1][1].spans.iter().all(|s| s.link.is_some()));
     }
 
     #[test]

@@ -89,6 +89,22 @@ fn terminology_story() -> Story {
     }
 }
 
+fn link_hover_story() -> Story {
+    Story {
+        folder: "Integrations/Files",
+        tags: &["markdown", "preview", "diff"],
+        group: "Markdown",
+        name: "Changed link on hover",
+        make: || {
+            linked_diff(
+                "README.md",
+                "Read the [provider guide](https://example.org/docs/vendors) today.\n\n| File | Source |\n| --- | --- |\n| Chat | [store](ui/context/store.rs) |",
+                "Read the [provider guide](https://example.org/docs/providers) tomorrow.\n\n| File | Source |\n| --- | --- |\n| Chat | [store](ui/ai/store.rs) |",
+            )
+        },
+    }
+}
+
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
@@ -121,6 +137,7 @@ pub(super) fn stories() -> Vec<Story> {
         },
         diagram_story(),
         terminology_story(),
+        link_hover_story(),
         Story {
             folder: "Integrations/Files",
             tags: &["markdown", "preview", "diff"],

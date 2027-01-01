@@ -1,7 +1,8 @@
-//! Expose changed inline targets to the same word comparison as their labels.
-//! Never turn a relative path or a composite diff into a clickable URL.
-use super::{Cell, Style, align};
-use crate::shell::markdown::Span;
+//! Attach the same change to both labels so the word matcher can retain
+//! their shared text. URLs never participate in paragraph matching.
+use super::{Cell, align};
+use crate::shell::markdown::{Link, UrlChange};
+use std::sync::Arc;
 
 pub(super) fn comparison(a: &Cell, b: &Cell) -> Option<(Cell, Cell)> {
     fn urls(cell: &Cell) -> Vec<&str> {
@@ -20,8 +21,7 @@ pub(super) fn comparison(a: &Cell, b: &Cell) -> Option<(Cell, Cell)> {
         return None;
     }
     let same_text = super::visible_text(a) == super::visible_text(b);
-    let mut old = Vec::new();
-    let mut new = Vec::new();
+    let mut annotated = None;
     // A destination can move from one label to another. Prefer the label
     // sequence when it is stable, even if two targets have traded places.
     let pairs = if labels(a).eq(labels(b)) {
@@ -39,30 +39,45 @@ pub(super) fn comparison(a: &Cell, b: &Cell) -> Option<(Cell, Cell)> {
         if !same_text && (i.is_none() || j.is_none()) {
             continue;
         }
-        old.extend(i);
-        new.extend(j);
+        let (old, new) = annotated.get_or_insert_with(|| (a.clone(), b.clone()));
+        let before = i
+            .map(|k| Arc::clone(&a.destinations[k].url))
+            .unwrap_or_default();
+        let after = j
+            .map(|k| Arc::clone(&b.destinations[k].url))
+            .unwrap_or_default();
+        let link = Link::Changed(Arc::new(change(before, after)));
+        for (cell, index) in [(old, i), (new, j)] {
+            if let Some(index) = index {
+                for span in &mut cell.spans[cell.destinations[index].label.clone()] {
+                    span.link = Some(link.clone());
+                }
+            }
+        }
     }
-    (!old.is_empty() || !new.is_empty()).then(|| (expand(a, old), expand(b, new)))
+    annotated
 }
 
-fn expand(cell: &Cell, indices: Vec<usize>) -> Cell {
-    let mut result = cell.clone();
-    for i in indices.into_iter().rev() {
-        let target = &cell.destinations[i];
-        for span in &mut result.spans[target.label.clone()] {
-            span.link = None;
+fn change(before: Arc<str>, after: Arc<str>) -> UrlChange {
+    let mut removed = Vec::new();
+    let mut added = Vec::new();
+    for ((_, old), (_, new)) in crate::diff::word_pairs(&before, &after) {
+        if !old.is_empty() {
+            removed.push(old);
         }
-        result.spans.insert(
-            target.label.end,
-            Span {
-                text: format!(" ({})", target.url),
-                style: Style::Code,
-                link: None,
-                edits: None,
-                revision: None,
-            },
-        );
+        if !new.is_empty() {
+            added.push(new);
+        }
     }
-    result.destinations.clear();
-    result
+    // The bounded word matcher can decline very large edits.
+    if removed.is_empty() && added.is_empty() {
+        removed.push(0..before.len());
+        added.push(0..after.len());
+    }
+    UrlChange {
+        before,
+        after,
+        removed,
+        added,
+    }
 }

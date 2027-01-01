@@ -724,6 +724,70 @@ fn split_overlong_run(
     Some((prefix, rest))
 }
 
+fn changed_link(
+    ui: &mut Ui,
+    mut job: egui::text::LayoutJob,
+    change: &crate::shell::markdown::UrlChange,
+) {
+    let accent = ui.visuals().warn_fg_color;
+    for section in &mut job.sections {
+        section.format.background = accent.gamma_multiply(0.22);
+        if section.format.underline.is_empty() {
+            section.format.underline = egui::Stroke::new(1.5, accent);
+        }
+    }
+    let response = if let Some(url) = change.web_target() {
+        let response = ui.link(job);
+        if response.clicked_with_open_in_background() || response.clicked() {
+            ui.open_url(egui::OpenUrl {
+                url: url.to_owned(),
+                new_tab: response.clicked_with_open_in_background(),
+            });
+        }
+        response.context_menu(|ui| copy_link(ui, url));
+        response
+    } else {
+        ui.add(egui::Label::new(job).wrap())
+    };
+    response.on_hover_ui(|ui| {
+        ui.set_max_width(460.);
+        ui.horizontal(|ui| {
+            if let Some((glyph, font)) = kit::phosphor_icon("link") {
+                ui.label(RichText::new(glyph).font(font).color(accent));
+            }
+            ui.strong("Link destination changed");
+        });
+        for (label, url, kind, ranges) in [
+            (
+                "Before",
+                &change.before,
+                crate::diff::LineKind::Removed,
+                &change.removed,
+            ),
+            (
+                "After",
+                &change.after,
+                crate::diff::LineKind::Added,
+                &change.added,
+            ),
+        ] {
+            ui.label(RichText::new(label).small());
+            if url.is_empty() {
+                ui.weak("No destination");
+            } else {
+                let mut line = egui::text::LayoutJob::simple(
+                    url.to_string(),
+                    egui::TextStyle::Monospace.resolve(ui.style()),
+                    ui.visuals().strong_text_color(),
+                    ui.available_width(),
+                );
+                edits::highlight(ui.style(), &mut line, 0, 0, kind, ranges);
+                ui.add(egui::Label::new(line).wrap());
+            }
+        }
+    });
+}
+
 fn paint_run(
     ui: &mut Ui,
     job: egui::text::LayoutJob,
@@ -754,6 +818,7 @@ fn paint_run(
             ui.hyperlink_to(job, link.as_ref())
                 .context_menu(|ui| copy_link(ui, link));
         }
+        Some(Link::Changed(change)) => changed_link(ui, job, change),
         Some(Link::Citation(target)) => {
             if ui.link(job).on_hover_text(&target.address).clicked() {
                 clicked.line = Some(Arc::clone(target));
@@ -768,6 +833,72 @@ fn paint_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changed_link_opens_only_the_allowed_after_url() {
+        use egui::{Event, OutputCommand, PointerButton, Shape};
+        for (url, expected) in [
+            ("https://example.org/new", Some("https://example.org/new")),
+            ("../new", None),
+            ("file:///new", None),
+        ] {
+            let old = Document::parse("[guide](https://example.org/old)");
+            let new = Document::parse(&format!("[guide]({url})"));
+            let Some(edits::Revision::Prose(cells)) =
+                edits::Revision::merge(&old.0[0], &new.0[0], std::iter::empty())
+            else {
+                panic!("expected a tracked link");
+            };
+            let ctx = egui::Context::default();
+            kit::install_fonts(&ctx);
+            let frame = |events| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        show_cell(
+                            ui,
+                            &cells[0],
+                            None,
+                            egui::Align::Min,
+                            &mut Clicked::default(),
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+                output
+            };
+            let first = frame(vec![]);
+            let pos = first
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(t) if t.galley.text() == "guide" => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let out = frame(vec![Event::PointerMoved(pos), button(true), button(false)]);
+            let opened = out
+                .platform_output
+                .commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    OutputCommand::OpenUrl(target) => Some(target.url.as_str()),
+                    _ => None,
+                });
+            assert_eq!(opened, expected);
+        }
+    }
 
     #[test]
     fn chat_path_after_a_link_wraps_inside_the_answer() {

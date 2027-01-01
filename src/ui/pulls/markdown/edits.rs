@@ -1,5 +1,4 @@
-//! Compare rendered text on the preview worker. Only the tracked revision
-//! exposes changed destinations alongside their labels.
+//! Compare rendered text on the preview worker and retain URL edits for hover.
 mod destinations;
 mod prose;
 mod table;
@@ -336,12 +335,25 @@ mod tests {
     use super::*;
     use crate::shell::markdown::Markdown;
 
+    fn targets(cell: &Cell) -> Vec<(&str, &str)> {
+        cell.spans
+            .iter()
+            .filter_map(|s| {
+                let Some(crate::shell::markdown::Link::Changed(change)) = &s.link else {
+                    return None;
+                };
+                Some((change.before.as_ref(), change.after.as_ref()))
+            })
+            .collect()
+    }
+
     #[test]
     fn short_label_anchors_unrelated_paths() {
         let old = Markdown::parse("[x](oldname)");
         let new = Markdown::parse("[x](newpath)");
         let cell = revision(&old.0[0], &new.0[0]).unwrap();
-        assert_eq!(visible_text(&cell), "x (oldname newpath)");
+        assert_eq!(visible_text(&cell), "x");
+        assert_eq!(targets(&cell), [("oldname", "newpath")]);
     }
 
     #[test]
@@ -349,10 +361,7 @@ mod tests {
         let old = Markdown::parse("Read [docs](https://example.org/old) today.");
         let new = Markdown::parse("Read [docs](https://example.org/new) tomorrow.");
         let cell = revision(&old.0[0], &new.0[0]).unwrap();
-        assert_eq!(
-            visible_text(&cell),
-            "Read docs (https://example.org/old new) today tomorrow."
-        );
+        assert_eq!(visible_text(&cell), "Read docs today tomorrow.");
     }
 
     #[test]
@@ -360,7 +369,8 @@ mod tests {
         let old = Markdown::parse("See [one](a) and [two](b).");
         let new = Markdown::parse("See [one](b) and [two](a).");
         let cell = revision(&old.0[0], &new.0[0]).unwrap();
-        assert_eq!(visible_text(&cell), "See one (a b) and two (b a).");
+        assert_eq!(visible_text(&cell), "See one and two.");
+        assert_eq!(targets(&cell), [("a", "b"), ("b", "a")]);
     }
 
     #[test]
@@ -372,9 +382,10 @@ mod tests {
             "See the billing restrictions in [CLI provider support](docs/cli-providers.md).",
         );
         let cell = revision(&old.0[0], &new.0[0]).unwrap();
-        for (kind, label, path) in [
-            (LineKind::Removed, "subscription", "subscription-agents"),
-            (LineKind::Added, "CLI provider", "cli-providers"),
+        assert!(targets(&cell).contains(&("docs/subscription-agents.md", "docs/cli-providers.md")));
+        for (kind, label) in [
+            (LineKind::Removed, "subscription"),
+            (LineKind::Added, "CLI provider"),
         ] {
             let side: String = cell
                 .spans
@@ -386,7 +397,7 @@ mod tests {
                 .collect();
             assert_eq!(
                 side,
-                format!("See the billing restrictions in {label} support (docs/{path}.md).")
+                format!("See the billing restrictions in {label} support.")
             );
         }
     }

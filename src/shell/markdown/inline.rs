@@ -5,7 +5,11 @@ use html5gum::{Token, Tokenizer};
 use std::sync::{Arc, LazyLock};
 
 pub(super) fn link(url: &str) -> Option<Link> {
-    (url.starts_with("https://") || url.starts_with("http://")).then(|| Link::Web(Arc::from(url)))
+    web_url(url).map(|url| Link::Web(Arc::from(url)))
+}
+
+pub(super) fn web_url(url: &str) -> Option<&str> {
+    (url.starts_with("https://") || url.starts_with("http://")).then_some(url)
 }
 
 impl Cell {
