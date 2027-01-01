@@ -120,7 +120,7 @@ fn pane_layouts() -> Vec<Story> {
             name: "Single",
             make: || {
                 let panes = InspectionPanes {
-                    current: Some(parse_cursor()),
+                    primary: Some(parse_cursor()),
                     ..Default::default()
                 };
                 Box::new(Fixture::new(panes, None))
@@ -213,7 +213,7 @@ fn symbol_examples() -> Vec<Story> {
                 let mut path = fixtures::call_path_view("parse", &[&["compile"]]);
                 path.path.definitions = 13;
                 let mut panes = InspectionPanes {
-                    current: Some(cursor),
+                    primary: Some(cursor),
                     ..Default::default()
                 };
                 crate::ui::inspection::place_call_path(&mut panes, InspectionSource::After, path);
@@ -237,7 +237,7 @@ fn both_sides() -> InspectionPanes {
         ..fixtures::cursor_named("old_parse")
     };
     InspectionPanes {
-        current: Some(parse_cursor()),
+        primary: Some(parse_cursor()),
         before: Some(before),
         ..Default::default()
     }

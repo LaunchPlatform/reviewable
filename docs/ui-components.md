@@ -5,7 +5,7 @@ A component is a widget that paints from borrowed props and reports what the use
 In a devenv shell, `storybook` is shorthand for `cargo run --features storybook --bin storybook --`. On Linux both forms use the shell’s Cargo runner to load the GUI libraries.
 
 ```sh
-devenv shell -- storybook --review --component "Context" --story "Thinking" --component "Context" --story "Linked chat"
+devenv shell -- storybook --review --component "Tool dock" --story "Thinking" --component "Tool dock" --story "Linked chat"
 ```
 
 ## Layout
@@ -24,9 +24,9 @@ src/ui/command_panel.rs    command panel: files, git diffs, and window commands
 src/ui/nav/                keyboard navigation: NavState reducer, floating navigation map
 src/ui/hover_toolbar.rs    the floating bar over a hovered name
 src/ui/sticky_scope.rs     pinned scope names over the code viewport
-src/ui/context/            inspection tabs, shared test visibility, conversations and local history
-src/ui/context/dock.rs     Context and AI icon rail, drag targets and stack divider
-src/ui/context/panel.rs    Context inspections, ContextUiState, the change classifiers
+src/ui/ai/                 chats, notes, model setup and the AI request console
+src/ui/tool_dock.rs        tool rail, detached windows, drag targets and tool divider
+src/ui/inspection.rs       symbol inspection, source panes and change classifiers
 src/ui/call_path.rs        call path file map, CallPathView
 src/ui/call_path/          layered and radial file maps, target focus, animated branch expansion, layout transitions and ordered call routes
 src/ui/inline_annotations.rs  line annotations and threaded replies
@@ -50,13 +50,13 @@ The code view (`src/ui/text_view/`) stays app code. It reads the session directl
 ## The pattern
 
 1. The host builds props that borrow its own state: `SidebarProps { tab, repo: Some(SidebarRepo { changes: &session.changes, .. }) }`. Anything expensive is computed before paint. The folder picker gets a listing read when the folder changed, and the call-path diagram gets a `CallPathView` laid out when the path was stored.
-2. `show(ui, &props)` paints and returns the component's own event type: `SidebarEvent`, `TabBarEvent`, and so on. A component with more than one output returns a report, such as `ContextReport { events, node_hover }` or `HoverToolbarReport { rect, event }`.
-3. The host applies the events. In the review window, `app::events` maps them to `Cmd` in one function per component. A component that owns window state has a small reducer: `ContextUiState::on_event` handles Hide, Expand, Restore, and the divider share, and `FindState::on_report` handles the find bar.
+2. `show(ui, &props)` paints and returns the component's own event type: `SidebarEvent`, `TabBarEvent`, and so on. A component with more than one output returns a report, such as `ToolDockReport { dock_event, tab, events, node_hover }` or `HoverToolbarReport { rect, event }`.
+3. The host applies the events. In the review window, `app::events` maps them to `Cmd` in one function per component. A component that owns window state has a small reducer: `ToolDockState::on_event` handles Hide, Expand, Restore, and the divider share, and `FindState::on_report` handles the find bar.
 4. A click that depends on Ctrl or Cmd reports the modifier (`command: bool`). The host decides what it means, for example a new tab.
 
 The find bar owns its keyboard scope. Enter and Escape go to the bar while its field has focus, or while the pointer is over the bar and no other widget had focus when the frame began. The host does not pass in the ids of other fields.
 
-Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `id_salt`), never from a global `Id`. Two hosts, two stories, or the two Context panes do not share widget memory. Wrap the call in `ui.push_id(...)` when one window shows a component more than once; Context does this for each pane's diagram.
+Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `id_salt`), never from a global `Id`. Two hosts, two stories, or the two inspection panes do not share widget memory. Wrap the call in `ui.push_id(...)` when one window shows a component more than once; Inspection does this for each pane's diagram.
 
 ## Choosing a shared control
 
@@ -91,8 +91,8 @@ The new fades use the theme animation duration capped at 140 ms. Setting it to z
 | Hunk actions (`CodeState::show_hunk_actions`) | Changed line numbers in the unified or split gutter | Ask AI or Comment on the changed lines on that side | Hover or drag line numbers |
 | Hover toolbar (`hover_toolbar::show`) | `HoverToolbarProps { token, previous, offer }` and an optional Rust signature | `HoverToolbarReport { rect, event: CallPath, References, Definition, or Explain }` | Rust type on hover, Signature updates, Above the name, Below the name at the top edge, References only, References and Explain |
 | Sticky scopes (`sticky_scope::show`) | `StickyScopeProps { viewport, lines, text_inset, row_height, avoid, edge, column_left }` | `StickyScopeReport { rect, event: Activate { index } }` | Three innermost scopes, Split focus with review comment, Method under a pinned impl |
-| Context inspections (`context::panel::show`) | `ContextUiState`, `ContextProps`, `ContextRepo` | `ContextReport` (`ContextEvent`s, node hover) | Empty; Single; Stacked; Expanded; With graph; Many definitions |
-| Test filter (`context::widgets::test_filter`) | Shared Context visibility | Toggle test callers and references | Symbol inspection → Test filter, Context → Caller navigation, Reference filters |
+| Inspection panel (`inspection::show`) | `ToolDockState`, `InspectionProps`, `InspectionRepo` | `ToolDockReport` (dock event, selected tab, `InspectionEvent`s, node hover) | Empty; Single; Stacked; Expanded; With graph; Many definitions |
+| Test filter (`ai::widgets::test_filter`) | Shared inspection visibility | Toggle test callers and references | Symbol inspection → Test filter, Tool dock → Caller navigation, Reference filters |
 | Call path (`call_path::show`) | `CallPathProps { view: &CallPathView, editor_symbol }` | `CallPathReport` (`CallPathEvent::{Open, Retarget, CycleEdge}`, node hover) | File map, Hop sequence, One caller; Several paths; Shared edge; Recursive visit; No callers; Scan stopped early |
 | References (`references::show`) | `ReferenceProps { list: &ReferenceList }` | `ReferenceReport` (`ReferenceEvent::{OpenDefinition, OpenSite}`) | Reads and writes; Calls and values |
 | Annotation card (`kit::AnnotationKind::show`) | Review comment or AI annotation, content | Code-aligned content with a gutter accent and shared reading width, with optional full width | Annotation identity, AI annotation and review comment, Both sides annotated |
@@ -136,20 +136,20 @@ Open **Foundations → Colors** to inspect the active theme. Select a swatch to 
 
 The hue stays the same across themes. The light theme uses darker ink. **Code annotations → AI annotation and review comment** shows both kinds in code. **Mini-map → Split diff (two bars)** shows both markers on the live rail. Hover a marker for its name or click to jump.
 
-## Context
+## Tool dock
 
-Run `cargo run --features storybook --bin storybook -- --component Context`. The application and stories share the tab reducer, header, mode buttons, AI annotation card, model selector and submission controls. These stories use local examples and scripted replies. They do not change the review shell or contact a model.
+Run `cargo run --features storybook --bin storybook -- --component "Tool dock"`. The application and stories share the tab reducer, header, mode buttons, AI annotation card, model selector and submission controls. These stories use local examples and scripted replies. They do not change the review shell or contact a model.
 
 - **Reference filters** and **Caller navigation** use the existing widgets. Toggle Reads or Writes, or click the arrow from helper to target twice to visit both calls.
 - In **Code annotations → AI annotation and review comment**, choose **New annotation** to open **Ask AI** with a fixture model. Switch to **Review comment**, discard the empty draft and open another annotation. It should reopen in **Review comment**. Type a draft and switch between **Review comment** and **Ask AI** by clicking or pressing **Tab**. Both modes keep the text.
 - In **Code annotations → Ask AI question**, try **Shift+Enter** for a line break, then **Enter** or **Send** for a simulated request. Clear the draft to disable sending. Use a narrow window to put the button below the model picker.
-- In **Thinking**, step from Waiting through Answered. Expand the latest tool to see the ordered calls and their statuses. The list stays open as the answer arrives. Tool arguments and results stay in Agent console.
+- In **Thinking**, step from Waiting through Answered. Expand the latest tool to see the ordered calls and their statuses. The list stays open as the answer arrives. Tool arguments and results stay in AI request console.
 - In **Chat bubble** → **Explain selection**, the request, linked source and selected text share one bubble. Click the source to test the link.
 - In **Quote pills** → **Multiple sources**, type a question and remove one quote with **×**. The other quote and the question stay in the composer. Use **Restore quotes** to repeat the check.
-- In **Context and AI** → **Title bars**, hover over a heading or tab to an action. The controls fade in without shifting the heading. The detached example shows only the inward arrow.
-- In **Linked chat**, drag AI by its grip or toolbar icon. The preview fills the column and Context stays hidden. Drag the Context icon into the column to preview a stack, then drop it above or below AI.
+- In **Inspection and AI** → **Title bars**, hover over a heading or tab to an action. The controls fade in without shifting the heading. The detached example shows only the inward arrow.
+- In **Linked chat**, drag AI by its grip or toolbar icon. The preview fills the tool dock and Inspection stays hidden. Drag the Inspect button into the tool dock to preview a stack, then drop it above or below AI.
 - In **Linked chat**, click the ellipsis below the question to reveal the answer and its tool history. Hover over the card or tab to its top-right caret to expand or collapse both. Hover over the filename for the full path. Click the filename to visit the selection or **Asked in code** to open the annotation. Expand **Thinking** to inspect the details above the answer. Then select Parser and then References. The dot stays on Parser. Submitting the inline reply sends it to Parser. The underlined model name returns to the original Cache lookup conversation. Hover over the AI title bar to reveal its controls. Pop out the panel, then hover over its title bar and click the inward arrow to dock it again.
-- In **Pop-out windows**, pop out AI, hide Context, select **Split** and hover over the inline annotation. The header buttons and timestamp should fade fully into view, then fade away when you leave the card.
+- In **Pop-out windows**, pop out AI, hide Inspection, select **Split** and hover over the inline annotation. The header buttons and timestamp should fade fully into view, then fade away when you leave the card.
 - In **Dismissed annotation**, the file link visits the source line. Restore in code brings the annotation back.
 - **Expanded chat** fills the story area. Restore the split view with the corners button and drag the divider to change the panel width.
 
@@ -217,5 +217,5 @@ Stories are compiled only with the `storybook` feature. Give new widgets a stand
 ## Not done yet
 
 - The inline annotation edits `InlineAnnotationUi` through mutable references instead of returning events.
-- `ContextRepo` borrows the whole `SymbolIndex` for its status line.
+- `InspectionRepo` borrows the whole `SymbolIndex` for its status line.
 - The code view, including the unified deletion frame, is app code with no stories.

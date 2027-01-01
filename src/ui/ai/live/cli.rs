@@ -124,7 +124,7 @@ mod tests {
     }
 
     #[test]
-    fn original_file_never_searches_the_snapshot_tree() {
+    fn before_file_never_searches_the_after_tree() {
         let mut host = fixture(Permission::Allow);
         let files = host.files.as_mut().unwrap();
         files.side = SourceSide::Before;

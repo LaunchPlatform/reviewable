@@ -348,7 +348,7 @@ fn inline_annotations_share_reading_width_and_content_edges() {
 }
 
 #[test]
-fn permanent_tab_icons_remain_visible_in_a_narrow_inspection_sourcel() {
+fn permanent_tab_icons_remain_visible_in_a_narrow_inspection_panel() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
     for width in [235., 360., 570.] {

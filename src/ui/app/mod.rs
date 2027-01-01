@@ -1249,7 +1249,7 @@ impl super::ReviewApp {
         metrics.sidebar = start.elapsed();
     }
 
-    fn paint_columns(
+    fn paint_workspace(
         &mut self,
         ui: &mut egui::Ui,
         area: egui::Rect,
@@ -1363,7 +1363,7 @@ impl super::ReviewApp {
             .as_deref()
             .map(crate::shell::symbol_name_from_node)
             .map(str::to_owned);
-        self.paint_column_dividers(ui, area, &rects);
+        self.paint_workspace_dividers(ui, area, &rects);
         hit
     }
 
@@ -1497,7 +1497,7 @@ impl super::ReviewApp {
         }
     }
 
-    fn paint_column_dividers(
+    fn paint_workspace_dividers(
         &mut self,
         ui: &mut egui::Ui,
         area: egui::Rect,
@@ -1963,7 +1963,7 @@ impl super::ReviewApp {
             .as_ref()
             .is_some_and(|draft| draft.source == crate::shell::DraftSource::Zen);
         self.prepare_ai(ui.ctx());
-        let hit = self.paint_columns(
+        let hit = self.paint_workspace(
             ui,
             area,
             jump,

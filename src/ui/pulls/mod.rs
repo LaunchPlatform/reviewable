@@ -37,7 +37,7 @@ pub(super) use view::page;
 #[cfg(feature = "storybook")]
 pub(super) use view::{CopyLabels, action_colors};
 pub(super) use view::{
-    cleanup_status, column, context_header, page_with_history, review_files, review_git, status,
+    cleanup_status, page_with_history, pr_sidebar, review_files, review_git, review_header, status,
 };
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

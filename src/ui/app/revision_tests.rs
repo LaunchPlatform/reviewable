@@ -106,7 +106,7 @@ fn check_pane(
     .unwrap();
     let panes = &session.inspections;
     let refs = match pane {
-        InspectionSource::After | InspectionSource::File => &panes.current_refs,
+        InspectionSource::After | InspectionSource::File => &panes.primary_refs,
         InspectionSource::Before => &panes.before_refs,
     }
     .as_ref()
@@ -212,7 +212,7 @@ fn stale_worktree_reference_preserves_the_editor_and_history() {
         .as_ref()
         .unwrap()
         .inspections
-        .current_refs
+        .primary_refs
         .as_ref()
         .unwrap();
     let site = &refs.sites[0];

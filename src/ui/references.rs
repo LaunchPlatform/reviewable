@@ -733,7 +733,7 @@ fn target() {}
         assert_eq!(app.tabs.earlier().len(), earlier);
         let (path, line, name, start, end, saw_read) = {
             let panes = &app.session.as_ref().unwrap().inspections;
-            let list = panes.current_refs.as_ref().expect("references");
+            let list = panes.primary_refs.as_ref().expect("references");
             let site = &list.sites[0];
             (
                 site.path.clone(),
@@ -752,7 +752,7 @@ fn target() {}
                 .as_ref()
                 .unwrap()
                 .inspections
-                .current_path
+                .primary_path
                 .is_none()
         );
         assert!(app.error.is_none());
@@ -779,7 +779,7 @@ fn target() {}
             inspection_source: None,
         });
         let panes = &app.session.as_ref().unwrap().inspections;
-        assert!(panes.current_refs.is_some());
-        assert!(panes.current_path.is_some());
+        assert!(panes.primary_refs.is_some());
+        assert!(panes.primary_path.is_some());
     }
 }

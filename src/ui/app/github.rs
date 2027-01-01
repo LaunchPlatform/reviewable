@@ -294,7 +294,7 @@ mod tests {
         }
 
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            pulls::column(ui, &app.pulls, 0.5);
+            pulls::pr_sidebar(ui, &app.pulls, 0.5);
         });
         output.textures_delta.clear();
         let labels: Vec<_> = output

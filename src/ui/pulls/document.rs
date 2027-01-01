@@ -690,7 +690,7 @@ fn disconnected_worker_is_not_successful_warming() {
 }
 
 #[test]
-fn original_annotation_path_is_available_before_symbol_indexing() {
+fn before_path_for_annotations_is_available_without_symbol_indexing() {
     let mut state = State::sample();
     let changes = Arc::make_mut(&mut state.details.as_mut().unwrap().changes);
     changes.files[0].old_path = Some("src/old.rs".into());

@@ -13,7 +13,7 @@ Reviewable does not substitute raw server references or call hierarchy results.
 Hover reuses that session after indexing. Positions use UTF-16 units. Type links
 require a supported typeDefinition request and a single local target with an
 identifier range that appears once in the signature. Swift currently uses
-signature hover only. The original side of a diff remains syntax only.
+signature hover only. The Before side of a diff remains syntax only.
 A missing server, failed initialization or incompatible checkout leaves syntax
 available. The checkout checks cover indexed files and known configuration
 files. They cannot verify arbitrary transitive dependencies or toolchains.

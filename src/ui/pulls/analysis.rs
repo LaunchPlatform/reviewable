@@ -86,7 +86,7 @@ impl State {
             let mut viewer = self.viewer.borrow_mut();
             let target = viewer
                 .inspection_mut()
-                .current_path
+                .primary_path
                 .as_ref()
                 .map_or("", |view| view.path.target.as_str());
             client.focus.update(file, target);
@@ -377,7 +377,7 @@ mod tests {
             let mut s = trusted();
             let (tx, rx) = std::sync::mpsc::channel();
             s.source_index.analysis.worker = Some(Worker::fixture(Arc::default(), rx));
-            s.viewer.get_mut().inspection_mut().current_path = Some(
+            s.viewer.get_mut().inspection_mut().primary_path = Some(
                 crate::ui::fixtures::call_path_view("target", &[&["caller"]]),
             );
             if cancel {
@@ -390,7 +390,7 @@ mod tests {
                     TrustChoice::Trusted,
                 );
             }
-            assert!(s.viewer.get_mut().inspection_mut().current_path.is_some());
+            assert!(s.viewer.get_mut().inspection_mut().primary_path.is_some());
         }
     }
 
@@ -398,7 +398,7 @@ mod tests {
     fn revocation_clears_the_partially_enriched_inspection() {
         let mut s = trusted();
         s.source_index.analysis.result = Some(Ok(Arc::default()));
-        s.viewer.get_mut().inspection_mut().current_path = Some(
+        s.viewer.get_mut().inspection_mut().primary_path = Some(
             crate::ui::fixtures::call_path_view("target", &[&["caller"]]),
         );
         s.poll_review_analysis(
@@ -406,7 +406,7 @@ mod tests {
             Path::new("."),
             TrustChoice::Syntax,
         );
-        assert!(s.viewer.get_mut().inspection_mut().current_path.is_none());
+        assert!(s.viewer.get_mut().inspection_mut().primary_path.is_none());
     }
 
     #[test]

@@ -35,10 +35,11 @@ impl Default for InspectionLayoutState {
 /// Which inspection a click or a link belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum InspectionSource {
-    /// Current commit. Upper pane, or the right column when expanded.
+    /// After side of a comparison.
     After,
+    /// Standalone file without a comparison.
     File,
-    /// Structure before the commit. Lower pane, or the left column when expanded.
+    /// Before side of a comparison.
     Before,
 }
 
@@ -51,12 +52,12 @@ pub(in crate::ui) enum InspectionRegion {
     Right,
 }
 
-/// Stacked panes, or the expanded before | current columns.
+/// Placement of paired inspections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum InspectionLayout {
-    /// Current commit above the structure before the commit.
+    /// After above Before.
     Stacked,
-    /// Structure before the commit on the left, current commit on the right.
+    /// Before on the left and After on the right.
     SideBySide,
 }
 
@@ -87,17 +88,17 @@ pub(in crate::ui) struct InspectionPanes {
     pub(in crate::ui) refresh: Option<Worker<Inspection>>,
     pub(in crate::ui) refreshing_path: Option<u64>,
     pub(in crate::ui) requested: std::cell::Cell<Option<ToolTab>>,
-    /// Current commit.
-    pub(in crate::ui) current: Option<CursorInfo>,
-    /// Structure before the commit.
+    /// After in a comparison, or the standalone file.
+    pub(in crate::ui) primary: Option<CursorInfo>,
+    /// Before in a comparison.
     pub(in crate::ui) before: Option<CursorInfo>,
-    /// Call path for the current commit. Independent of `before_path`.
-    pub(in crate::ui) current_path: Option<CallPathView>,
-    /// Call path for the structure before the commit.
+    /// Call path for the primary source. Independent of `before_path`.
+    pub(in crate::ui) primary_path: Option<CallPathView>,
+    /// Call path for Before.
     pub(in crate::ui) before_path: Option<CallPathView>,
-    /// References for the current commit. Independent of call paths.
-    pub(in crate::ui) current_refs: Option<ReferenceList>,
-    /// References for the structure before the commit.
+    /// References for the primary source. Independent of call paths.
+    pub(in crate::ui) primary_refs: Option<ReferenceList>,
+    /// References for Before.
     pub(in crate::ui) before_refs: Option<ReferenceList>,
 }
 
@@ -210,24 +211,21 @@ pub(in crate::ui) fn pane_in_region(
     }
 }
 
-/// Pane a diff click should fill. `layout` distinguishes side-by-side from unified view.
-/// `side` 0 is the left pane. A context line updates the current commit only.
+/// Split context belongs to the pane's own side. In Unified the line kind
+/// distinguishes deleted text from additions and unchanged lines.
 pub(in crate::ui) fn inspection_source_for_span(
-    layout: crate::diff::DiffLayout,
-    side: u8,
+    pane: crate::ui::CodePane,
     kind: Option<LineKind>,
 ) -> Option<InspectionSource> {
-    if layout == crate::diff::DiffLayout::Split {
-        return match side {
-            0 => Some(InspectionSource::Before),
-            1 => Some(InspectionSource::After),
-            _ => None,
-        };
-    }
-    match kind {
-        Some(LineKind::Added | LineKind::Context) => Some(InspectionSource::After),
-        Some(LineKind::Removed) => Some(InspectionSource::Before),
-        Some(LineKind::HunkHeader) | None => None,
+    use crate::ui::CodePane;
+    match pane {
+        CodePane::Left => Some(InspectionSource::Before),
+        CodePane::Right => Some(InspectionSource::After),
+        CodePane::Single => match kind {
+            Some(LineKind::Added | LineKind::Context) => Some(InspectionSource::After),
+            Some(LineKind::Removed) => Some(InspectionSource::Before),
+            Some(LineKind::HunkHeader) | None => None,
+        },
     }
 }
 
@@ -238,7 +236,7 @@ pub(in crate::ui) fn place_inspection_click(
     info: CursorInfo,
 ) {
     match pane {
-        InspectionSource::After | InspectionSource::File => panes.current = Some(info),
+        InspectionSource::After | InspectionSource::File => panes.primary = Some(info),
         InspectionSource::Before => panes.before = Some(info),
     }
 }
@@ -271,7 +269,7 @@ pub(in crate::ui) fn place_call_path(
 ) {
     panes.requested.set(Some(ToolTab::CallPaths));
     match pane {
-        InspectionSource::After | InspectionSource::File => panes.current_path = Some(path),
+        InspectionSource::After | InspectionSource::File => panes.primary_path = Some(path),
         InspectionSource::Before => panes.before_path = Some(path),
     }
 }
@@ -282,7 +280,7 @@ pub(in crate::ui) fn place_references(
 ) {
     panes.requested.set(Some(ToolTab::References));
     match pane {
-        InspectionSource::After | InspectionSource::File => panes.current_refs = Some(list),
+        InspectionSource::After | InspectionSource::File => panes.primary_refs = Some(list),
         InspectionSource::Before => panes.before_refs = Some(list),
     }
 }
@@ -305,7 +303,7 @@ impl InspectionPanes {
     }
 
     pub(in crate::ui) fn refresh_path(&mut self) {
-        if let Some(view) = &mut self.current_path {
+        if let Some(view) = &mut self.primary_path {
             view.apply_update();
         }
     }
@@ -314,18 +312,18 @@ impl InspectionPanes {
     /// previous worker. Never install a result into a different inspection.
     pub(in crate::ui) fn refresh_async(&mut self, ctx: &egui::Context, index: &Arc<SymbolIndex>) {
         self.refresh = None;
-        self.current = None;
+        self.primary = None;
         // Supersede the staged snapshot before cloning the visible map.
-        if let Some(view) = &mut self.current_path {
+        if let Some(view) = &mut self.primary_path {
             view.discard_update();
         }
         let mut path = self
-            .current_path
+            .primary_path
             .clone()
             .filter(|v| !v.path.address.is_empty());
         self.refreshing_path = path.as_ref().map(|view| view.generation);
         let address = self
-            .current_refs
+            .primary_refs
             .as_ref()
             .map(|v| v.address.clone())
             .filter(|a| !a.is_empty());
@@ -361,37 +359,37 @@ impl InspectionPanes {
         }
         if let Some(mut path) = update.path
             && self
-                .current_path
+                .primary_path
                 .as_ref()
                 .is_some_and(|v| v.same_view(&path))
         {
             path.bind_update(index);
-            self.current_path = Some(path);
+            self.primary_path = Some(path);
         }
         if let Some((address, refs)) = update.refs
             && self
-                .current_refs
+                .primary_refs
                 .as_ref()
                 .is_some_and(|v| v.address == address)
         {
-            self.current_refs = refs;
+            self.primary_refs = refs;
         }
     }
 }
 
-/// Checkout-backed providers only enrich the current index. Preserve the
+/// Checkout-backed providers only enrich the primary index. Preserve the
 /// independent inspection of the Before side.
-pub(in crate::ui) fn refresh_current(panes: &mut InspectionPanes, index: &Arc<SymbolIndex>) {
+pub(in crate::ui) fn refresh_primary(panes: &mut InspectionPanes, index: &Arc<SymbolIndex>) {
     panes.refresh = None;
     // CursorInfo stores resolved declarations, but not the original query
     // coordinates needed to recompute them under different provider links.
-    panes.current = None;
-    if let Some(list) = &panes.current_refs
+    panes.primary = None;
+    if let Some(list) = &panes.primary_refs
         && !list.address.is_empty()
     {
-        panes.current_refs = index.references_for_address(&list.address);
+        panes.primary_refs = index.references_for_address(&list.address);
     }
-    if let Some(view) = &mut panes.current_path
+    if let Some(view) = &mut panes.primary_path
         && !view.path.address.is_empty()
     {
         view.refresh(index);
@@ -404,7 +402,7 @@ pub(in crate::ui) fn call_path_in(
     pane: InspectionSource,
 ) -> Option<&CallPathView> {
     match pane {
-        InspectionSource::After | InspectionSource::File => panes.current_path.as_ref(),
+        InspectionSource::After | InspectionSource::File => panes.primary_path.as_ref(),
         InspectionSource::Before => panes.before_path.as_ref(),
     }
 }
@@ -414,7 +412,7 @@ pub(in crate::ui) fn refs_in(
     pane: InspectionSource,
 ) -> Option<&ReferenceList> {
     match pane {
-        InspectionSource::After | InspectionSource::File => panes.current_refs.as_ref(),
+        InspectionSource::After | InspectionSource::File => panes.primary_refs.as_ref(),
         InspectionSource::Before => panes.before_refs.as_ref(),
     }
 }
@@ -951,7 +949,7 @@ fn pane_title(pane: InspectionSource) -> &'static str {
 
 fn cursor_in(panes: &InspectionPanes, pane: InspectionSource) -> Option<&CursorInfo> {
     match pane {
-        InspectionSource::After | InspectionSource::File => panes.current.as_ref(),
+        InspectionSource::After | InspectionSource::File => panes.primary.as_ref(),
         InspectionSource::Before => panes.before.as_ref(),
     }
 }
@@ -1371,9 +1369,9 @@ fn paint_index_status(ui: &mut egui::Ui, repo: &InspectionRepo<'_>) -> bool {
         }
     } else if repo.diff.is_some() && repo.before_index.is_none() {
         if repo.indexing {
-            "Indexing the original revision…"
+            "Indexing the Before revision…"
         } else {
-            "Original revision index unavailable."
+            "Before revision index unavailable."
         }
     } else if partial(repo.index) || repo.before_index.is_some_and(partial) {
         "Some files were not indexed."
@@ -1405,20 +1403,18 @@ mod tests {
     use super::place_inspection_click;
     use super::symbol_tone;
     use super::tone_rgb;
-    use crate::diff::DiffLayout;
     use crate::diff::LineKind;
     use crate::diff::parse_unified;
+    use crate::ui::CodePane;
     use crate::ui::fixtures::cursor_named;
     use crate::ui::fixtures::cursor_symbol;
     use crate::ui::fixtures::symbol;
 
     #[test]
-    fn current_click_fills_the_upper_pane_and_before_click_fills_the_lower() {
+    fn after_click_fills_the_upper_pane_and_before_click_fills_the_lower() {
         let mut panes = super::InspectionPanes::default();
-        let right =
-            inspection_source_for_span(DiffLayout::Split, 1, Some(LineKind::Context)).unwrap();
-        let left =
-            inspection_source_for_span(DiffLayout::Split, 0, Some(LineKind::Removed)).unwrap();
+        let right = inspection_source_for_span(CodePane::Right, Some(LineKind::Context)).unwrap();
+        let left = inspection_source_for_span(CodePane::Left, Some(LineKind::Removed)).unwrap();
         place_inspection_click(&mut panes, right, cursor_named("right_fn"));
         place_inspection_click(&mut panes, left, cursor_named("left_fn"));
 
@@ -1432,32 +1428,31 @@ mod tests {
             pane_in_region(stacked, InspectionRegion::Lower),
             Some(InspectionSource::Before)
         );
-        assert_eq!(panes.current.as_ref().unwrap().query, "right_fn");
+        assert_eq!(panes.primary.as_ref().unwrap().query, "right_fn");
         assert_eq!(panes.before.as_ref().unwrap().query, "left_fn");
 
-        let added =
-            inspection_source_for_span(DiffLayout::Unified, 0, Some(LineKind::Added)).unwrap();
+        let added = inspection_source_for_span(CodePane::Single, Some(LineKind::Added)).unwrap();
         place_inspection_click(&mut panes, added, cursor_named("added_line"));
         assert_eq!(added, InspectionSource::After);
-        assert_eq!(panes.current.as_ref().unwrap().query, "added_line");
+        assert_eq!(panes.primary.as_ref().unwrap().query, "added_line");
         assert_eq!(panes.before.as_ref().unwrap().query, "left_fn");
 
         let context =
-            inspection_source_for_span(DiffLayout::Unified, 0, Some(LineKind::Context)).unwrap();
+            inspection_source_for_span(CodePane::Single, Some(LineKind::Context)).unwrap();
         place_inspection_click(&mut panes, context, cursor_named("context_line"));
-        assert_eq!(panes.current.as_ref().unwrap().query, "context_line");
+        assert_eq!(panes.primary.as_ref().unwrap().query, "context_line");
         assert_eq!(panes.before.as_ref().unwrap().query, "left_fn");
 
         let removed =
-            inspection_source_for_span(DiffLayout::Unified, 0, Some(LineKind::Removed)).unwrap();
+            inspection_source_for_span(CodePane::Single, Some(LineKind::Removed)).unwrap();
         place_inspection_click(&mut panes, removed, cursor_named("deleted_line"));
         assert_eq!(removed, InspectionSource::Before);
         assert_eq!(panes.before.as_ref().unwrap().query, "deleted_line");
-        assert_eq!(panes.current.as_ref().unwrap().query, "context_line");
+        assert_eq!(panes.primary.as_ref().unwrap().query, "context_line");
     }
 
     #[test]
-    fn expand_switches_to_a_vertical_before_current_layout() {
+    fn expand_switches_to_a_vertical_before_after_layout() {
         let stacked = inspection_layout(PanelExpansion::Normal);
         assert_eq!(
             pane_in_region(stacked, InspectionRegion::Upper),
@@ -1571,7 +1566,7 @@ mod tests {
     fn a_link_while_expanded_leaves_the_split_and_selects_that_target() {
         let mut expanded = true;
         let mut panes = super::InspectionPanes {
-            current: Some(cursor_named("current_fn")),
+            primary: Some(cursor_named("current_fn")),
             before: Some(cursor_named("before_fn")),
             ..Default::default()
         };
@@ -1593,7 +1588,7 @@ mod tests {
             pane_in_region(layout, InspectionRegion::Upper),
             Some(InspectionSource::After)
         );
-        let current = panes.current.as_ref().unwrap();
+        let current = panes.primary.as_ref().unwrap();
         assert_eq!(current.best.as_ref().unwrap().name, "parse");
         assert_eq!(current.best.as_ref().unwrap().path, "src/lib.rs");
         assert_eq!(current.best.as_ref().unwrap().start_line, 40);
@@ -1622,7 +1617,7 @@ mod tests {
             "old_parse"
         );
         assert_eq!(
-            panes.current.as_ref().unwrap().best.as_ref().unwrap().name,
+            panes.primary.as_ref().unwrap().best.as_ref().unwrap().name,
             "parse"
         );
     }
@@ -1657,7 +1652,7 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(
-            panes.current_path.as_ref().unwrap().path.chains.is_empty(),
+            panes.primary_path.as_ref().unwrap().path.chains.is_empty(),
             "a background update replaced the map before Refresh"
         );
     }
@@ -1819,10 +1814,8 @@ mod tests {
     #[test]
     fn call_path_from_each_side_keeps_its_own_graph() {
         let mut panes = super::InspectionPanes::default();
-        let before =
-            inspection_source_for_span(DiffLayout::Split, 0, Some(LineKind::Removed)).unwrap();
-        let current =
-            inspection_source_for_span(DiffLayout::Split, 1, Some(LineKind::Context)).unwrap();
+        let before = inspection_source_for_span(CodePane::Left, Some(LineKind::Removed)).unwrap();
+        let current = inspection_source_for_span(CodePane::Right, Some(LineKind::Context)).unwrap();
         place_call_path(&mut panes, before, path_for("resolve_role", "from_left"));
         place_call_path(&mut panes, current, path_for("resolve_role", "from_right"));
 
@@ -1848,11 +1841,10 @@ mod tests {
         );
 
         let mut panes = super::InspectionPanes::default();
-        let added =
-            inspection_source_for_span(DiffLayout::Unified, 0, Some(LineKind::Added)).unwrap();
+        let added = inspection_source_for_span(CodePane::Single, Some(LineKind::Added)).unwrap();
         place_call_path(&mut panes, added, path_for("resolve_role", "from_added"));
         let removed =
-            inspection_source_for_span(DiffLayout::Unified, 0, Some(LineKind::Removed)).unwrap();
+            inspection_source_for_span(CodePane::Single, Some(LineKind::Removed)).unwrap();
         place_call_path(
             &mut panes,
             removed,
@@ -2008,7 +2000,7 @@ mod tests {
     }
 
     #[test]
-    fn dragging_the_stack_divider_grows_the_current_pane() {
+    fn dragging_the_stack_divider_grows_the_after_pane() {
         let ctx = egui::Context::default();
         let mut ratio = 0.5;
         let (area, _) = run_stack_frame(&ctx, &mut ratio, 0.1, None, None);
@@ -2054,12 +2046,12 @@ mod tests {
         );
         assert!(
             (ratio - kept).abs() < f32::EPSILON,
-            "a drag inside the current pane moved the divider"
+            "a drag inside the After pane moved the divider"
         );
     }
 
     #[test]
-    fn a_deleted_function_on_the_base_side_still_offers_the_toolbar() {
+    fn a_deleted_function_on_the_before_side_still_offers_the_toolbar() {
         let temp = crate::test_support::TempDir::new("deleted-fn");
         let source = "fn first_line() {}\nfn clip_line(line: &str) -> &str { line }\n";
         std::fs::write(temp.join("lib.rs"), source).unwrap();

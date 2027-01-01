@@ -35,27 +35,27 @@ Swift support from #75 merged at `7923181` with branch tip `603c388`.
 The rollout below reuses its trust prompt, server discovery, readiness
 protocol and stub servers.
 
-## Proposed source ownership
+## Source ownership
 
 | Consumer | Input |
 | --- | --- |
-| Current commit, split right, unified additions and context | Pinned review commit |
-| Before, split left, removed lines | Pinned merge base for three-dot comparisons, explicit base for two-dot comparisons |
+| After, Split right, Unified additions and context | Resolved After commit |
+| Before, Split left, Unified deletions | Pinned merge base for three-dot comparisons, explicit base for two-dot comparisons |
 | Historical commit or range | Selected endpoints, with an empty tree before a root commit |
 | Files, command panel file catalog and project search | Local working tree |
 | In-file find and minimap | Loaded document or pane |
 | Highlighting and scope headers | Loaded file lines or pinned blobs with their respective paths |
-| Context, Ctrl/Cmd-click, references, pins, edge and call-path navigation | Index of the originating pane |
+| Inspection, Ctrl/Cmd-click, references, pins, edge and call-path navigation | Index of the originating source side |
 
-Workers resolve branch labels before loading a comparison. The original path
-of a rename is used on the left. Gitoxide reads regular files from the pinned
+Workers resolve branch labels before loading a comparison. Renames use the Before path
+for deleted lines in both Unified and Split. Gitoxide reads regular files from the pinned
 tree with Git as fallback. A missing blob never authorizes a checkout read.
 The indexer collects Cargo manifests alongside source files. Raw UTF-8 byte
 offsets identify names in Git objects. Display selections use character
 columns. LSP requests use UTF-16 positions. The CR in CRLF belongs to the raw
 blob. Files with unsupported text or sizes can make an index partial.
 
-The current index is published first. The same worker builds the original
+The After index is published first. The same worker builds the Before
 index next. Switching between Files and a diff, changing endpoints or replacing
 the session cancels obsolete work and drops its receiver. Generations guard
 completion. A refresh after a pull or a worktree edit resolves fresh inputs.
@@ -101,7 +101,7 @@ Python uses the built-in language registry for detection, grammar, definitions,
 scopes and reference roles. The common extractor produces packed facts. Shared
 resolution and the UI consume those facts for any snapshot without starting
 a server. Rust adds a module walk, receiver types and enum qualification.
-Swift and Rust can request semantic enrichment of the current index.
+Swift and Rust can request semantic enrichment of the working tree or After index.
 
 Trust permits execution. It does not establish compatibility or readiness.
 The provider worker checks indexed sources for its language and known build
@@ -118,7 +118,7 @@ The session generation, root, active revision and trust guard installation.
 Switching to syntax only cancels analysis and clears semantic links, the
 current cursor target and transient hover actions. A pending refresh cannot
 restore a trust grant revoked while the repository was opening.
-The original pane uses syntax. Reviewable does not prepare or execute a
+The Before side uses syntax. Reviewable does not prepare or execute a
 historical Swift package to answer a query.
 
 After trusted Rust analysis, resting the pointer on a name for 200 ms
@@ -132,7 +132,7 @@ disk until the worker stops the server and removes that snapshot. After closing
 the window, Reviewable allows up to half a second for pending PR cleanup.
 A crash, slow cleanup or a busy analyzer can leave a `reviewable-pr-*` directory
 in the system temporary folder. Hovering never starts a server or changes trust.
-Only the current pane supports Rust type information.
+In a comparison, only the After side supports Rust type information.
 
 Opening dependency source keeps the local diff's revision index alive.
 Returning to the same comparison reuses it. Changing the source revisions

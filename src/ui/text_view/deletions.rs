@@ -591,8 +591,7 @@ fn deleted_hit(file: &str, line: &DeletedLine, token: egui::Rect) -> Option<Iden
         jump: false,
         new_tab: false,
         inspection_source: crate::ui::inspection::inspection_source_for_span(
-            crate::diff::DiffLayout::Unified,
-            0,
+            crate::ui::CodePane::Single,
             Some(LineKind::Removed),
         ),
         removed_line: Some(line.text.clone()),
