@@ -68,7 +68,8 @@ A standalone file uses the current file's inspection without a second revision.
 | **PR snapshot** | Locally available Git data pinned to a PR revision. Files, Search and the command panel can use the PR head, selected commit or range head. Choose **Working tree** for local files. |
 | **File view / diff view** | One source file versus a comparison of versions. A **changed file** belongs to the comparison. A file reached via a definition jump can have an unchanged diff. |
 | **Unified / Split** | Diff layouts. Unified shows the file on the After side with deletion markers that open a deleted-lines popup. Split aligns the Before diff pane on the left with the After diff pane on the right. The **diff divider** changes their widths. |
-| **Source side / display pane** | A side tells you which version owns the text. A pane tells you where the app draws it. A deleted line in Unified belongs to the Before side even without a left pane. |
+| **Source side** | The version of the file a line comes from in a comparison, either **Before** or **After**. |
+| **Display pane** | An area on screen that shows code. Split has two panes. Unified has one main pane. |
 | **Navigation hunk / patch hunk** | A navigation hunk groups adjacent edits. A patch hunk starts with an `@@` header and can contain multiple edit groups separated by unchanged **context lines**. |
 | **Source line / display row** | A source line is numbered from 1 on a particular side and path. A display row is indexed from 0 in a layout. An alignment gap can occupy a row without a source line. |
 | **Text column** | A position within a source line. Specify the unit in code. Zen tracks grapheme clusters, inline excerpts use half-open Unicode scalar offsets, and symbol addresses use byte offsets. |
@@ -76,6 +77,23 @@ A standalone file uses the current file's inspection without a second revision.
 For a rename from `old.rs` to `new.rs`, say “open line 12 on the Before side in
 `old.rs`” even if the document tab displays `new.rs`. Include the comparison
 when the same file appears in several tabs.
+
+### Where does each line appear?
+
+In the [window illustration](#window-and-tools), the retry limit changes from 3 to 5.
+
+```diff
+- let limit = 3;
++ let limit = 5;
+```
+
+| Code | Source side | Split | Unified |
+| --- | --- | --- | --- |
+| `let limit = 3;` | Before | Left pane | Deleted-lines popup (click the deletion marker) |
+| `let limit = 5;` | After | Right pane | Main pane |
+
+Switching layouts changes where you see each line. The line with `3` still
+comes from **Before**, even when you open it in the Unified popup.
 
 ## Navigation and search
 
