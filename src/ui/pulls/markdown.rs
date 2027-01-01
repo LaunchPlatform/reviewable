@@ -673,7 +673,65 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align, clicked: &mut Clicked) {
     let job = text_job(ui.style(), Markup::current(ui), spans, || {
         ui.text_style_height(&egui::TextStyle::Body)
     });
-    match &spans[0].link {
+    let link = spans[0].link.as_ref();
+    if let Some((prefix, rest)) = split_overlong_run(ui, &job) {
+        paint_run(ui, prefix, link, align, clicked);
+        paint_run(ui, rest, link, align, clicked);
+    } else {
+        paint_run(ui, job, link, align, clicked);
+    }
+}
+
+// epaint 0.37 can apply a label's first-row indent again on a later row
+// with no word boundary. It inserts an empty row and shifts the next glyphs
+// left of the paragraph. Start a fresh label at that word so only its first
+// row has to clear the preceding text.
+fn split_overlong_run(
+    ui: &Ui,
+    job: &egui::text::LayoutJob,
+) -> Option<(egui::text::LayoutJob, egui::text::LayoutJob)> {
+    let width = ui.available_width();
+    let indent = width - ui.available_size_before_wrap().x;
+    if !ui.layout().main_wrap() || !width.is_finite() || indent <= 0. {
+        return None;
+    }
+    let mut probe = job.clone();
+    probe.wrap.max_width = width;
+    probe.first_row_min_height = ui.cursor().height();
+    probe.sections.first_mut()?.leading_space = indent;
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(probe));
+    let empty = galley.rows.iter().position(|row| row.glyphs.is_empty())?;
+    if empty == 0 || galley.rows[empty].ends_with_newline {
+        return None;
+    }
+    let chars = galley.rows[..empty]
+        .iter()
+        .map(|row| row.char_count_including_newline().0)
+        .sum();
+    let (at, _) = job.text.char_indices().nth(chars)?;
+    let mut prefix = egui::text::LayoutJob::default();
+    let mut rest = egui::text::LayoutJob::default();
+    for section in &job.sections {
+        let start = section.byte_range.start.0;
+        let end = section.byte_range.end.0;
+        if start < at {
+            prefix.append(&job.text[start..end.min(at)], 0., section.format.clone());
+        }
+        if at < end {
+            rest.append(&job.text[start.max(at)..end], 0., section.format.clone());
+        }
+    }
+    Some((prefix, rest))
+}
+
+fn paint_run(
+    ui: &mut Ui,
+    job: egui::text::LayoutJob,
+    link: Option<&Link>,
+    align: egui::Align,
+    clicked: &mut Clicked,
+) {
+    match link {
         Some(Link::Web(link)) if clicked.answer && link.starts_with("https://github.com/") => {
             let mut job = job;
             for section in &mut job.sections {
@@ -710,6 +768,48 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align, clicked: &mut Clicked) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_path_after_a_link_wraps_inside_the_answer() {
+        let doc = Document::parse(
+            "In [PR #385](https://github.com/LaunchPlatform/reviewable/pull/385), see (`reviewable-ai/src/installation.rs:44–50,67–105`).",
+        );
+        let ctx = egui::Context::default();
+        for width in [240., 320., 520.] {
+            let mut bounds = egui::Rect::NOTHING;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.add_space(10.);
+                ui.set_width(width);
+                bounds = ui.max_rect();
+                let mut rows = Rows::default();
+                let _ = doc.show_answer(ui, Some((&mut rows, Reflow::Measure)));
+            });
+            output.textures_delta.clear();
+            let mut rendered = String::new();
+            for shape in output.shapes {
+                if let egui::Shape::Text(text) = shape.shape {
+                    for row in &text.galley.rows {
+                        for glyph in &row.glyphs {
+                            let x = text.pos.x + row.pos.x;
+                            assert!(
+                                x + glyph.pos.x >= bounds.left() - 1.
+                                    && x + glyph.max_x() <= bounds.right() + 1.,
+                                "glyph {:?} at {}..{} outside {bounds:?}",
+                                glyph.chr,
+                                x + glyph.pos.x,
+                                x + glyph.max_x()
+                            );
+                            rendered.push(glyph.chr);
+                        }
+                    }
+                }
+            }
+            assert_eq!(
+                rendered,
+                "In PR #385, see (reviewable-ai/src/installation.rs:44–50,67–105)."
+            );
+        }
+    }
 
     #[test]
     fn quoted_tasks_keep_icon_metrics_and_emphasis_on_the_body_line() {

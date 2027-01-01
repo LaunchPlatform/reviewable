@@ -84,6 +84,13 @@ pub(super) fn stories() -> Vec<Story> {
     let mut stories = vec![
         Story {
             folder: "Components/Review",
+            tags: &["ai", "markdown", "chat"],
+            group: "Code annotations",
+            name: "Long path in chat",
+            make: || Box::new(ChatPath::default()),
+        },
+        Story {
+            folder: "Components/Review",
             tags: &["ai", "markdown"],
             group: "Code annotations",
             name: "Quoted handoff",
@@ -436,6 +443,42 @@ impl StoryState for Handoff {
                 )
             })
             .ok();
+        }
+    }
+}
+
+#[derive(Default)]
+struct ChatPath {
+    job: Option<crate::ui::worker::Worker<crate::shell::markdown::Markdown>>,
+    answer: Option<crate::shell::markdown::Markdown>,
+}
+
+impl StoryState for ChatPath {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        use crate::ui::{ai::widgets, worker::Worker};
+        if let Some(Ok(reply)) = Worker::poll(&mut self.job) {
+            self.answer = Some(reply);
+        }
+        if let Some(body) = &self.answer {
+            widgets::style(ui);
+            ui.set_max_width(348.);
+            widgets::ChatAnnotation {
+                question: "?",
+                source: "reviewable-ai/src/installation.rs:44–48",
+                collapsible: false,
+            }
+            .show(ui, |ui, _| {
+                let mut rows = widgets::Rows::default();
+                let _ = body.show_answer(ui, Some((&mut rows, widgets::Reflow::Measure)));
+            });
+        } else if self.job.is_none() {
+            self.job = Worker::start("chat-path-story", ui.ctx().clone(), |cancel| {
+                crate::shell::markdown::Markdown::ai_reply(
+                    r"In [PR #385](https://github.com/LaunchPlatform/reviewable/pull/385), `fallback_dirs()` builds a list of extra places to look for command-line tools when `PATH` is incomplete. On Windows, it adds `%APPDATA%\npm` if the user’s data directory is available. On Unix, it adds standard executable directories instead. The `#[cfg(...)]` attributes select which code gets compiled. These paths are later searched for executables, including Codex, without running them (`reviewable-ai/src/installation.rs:44–50,67–105`).",
+                    cancel,
+                    |_| None,
+                )
+            }).ok();
         }
     }
 }
