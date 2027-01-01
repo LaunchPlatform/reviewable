@@ -1,5 +1,5 @@
 //! Passive CLI discovery. Only approved programs may run.
-use crate::Agent;
+use crate::{Agent, platform};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -10,43 +10,18 @@ pub(crate) use preferences::login::Login;
 pub use preferences::login::SavedLogin;
 pub use preferences::{discover, forget, remember};
 
+/// Whether this target supports isolated subscription CLI sessions.
+pub const SUPPORTED: bool = cfg!(any(unix, windows));
+
 /// Desktop applications may inherit a minimal PATH. These are search hints
 /// only. Every candidate goes through the same inspection and approval.
 fn fallback_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(home) = std::env::home_dir() {
+    let home = std::env::home_dir();
+    if let Some(home) = &home {
         dirs.extend([".local/bin", "bin", ".cargo/bin"].map(|p| home.join(p)));
-        #[cfg(target_os = "linux")]
-        {
-            dirs.push(home.join(".nix-profile/bin"));
-            let state = std::env::var_os("XDG_STATE_HOME")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .unwrap_or_else(|| home.join(".local/state"));
-            dirs.push(state.join("nix/profiles/profile/bin"));
-        }
     }
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(user) = std::env::var_os("USER").filter(|u| Path::new(u).file_name() == Some(u))
-        {
-            dirs.push(Path::new("/etc/profiles/per-user").join(&user).join("bin"));
-            dirs.push(
-                Path::new("/nix/var/nix/profiles/per-user")
-                    .join(user)
-                    .join("profile/bin"),
-            );
-        }
-        dirs.push("/run/current-system/sw/bin".into());
-    }
-    #[cfg(target_os = "macos")]
-    dirs.push("/opt/homebrew/bin".into());
-    #[cfg(windows)]
-    if let Some(base) = directories::BaseDirs::new() {
-        dirs.push(base.data_dir().join("npm"));
-    }
-    #[cfg(unix)]
-    dirs.extend(["/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+    platform::extend_fallback_dirs(&mut dirs, home.as_deref());
     dirs
 }
 
@@ -68,39 +43,15 @@ fn find(
         .filter(|dir| dir.is_absolute())
         .take(128)
         .chain(fallback);
-    // npm exposes a shell shim. Look for its platform package directly
-    // so approval and execution always refer to the native binary.
-    #[cfg(windows)]
-    let search = search.flat_map(|dir| {
-        let package = (agent == Agent::Codex).then(|| {
-            let (platform, arch) = if cfg!(target_arch = "aarch64") {
-                ("arm64", "aarch64")
-            } else {
-                ("x64", "x86_64")
-            };
-            let modules = dir.join("node_modules/@openai");
-            let vendor = format!("codex-win32-{platform}/vendor/{arch}-pc-windows-msvc");
-            let nested = modules.join("codex/node_modules/@openai").join(&vendor);
-            let hoisted = modules.join(vendor);
-            // Current packages use bin, older releases use codex.
-            [
-                nested.join("bin"),
-                nested.join("codex"),
-                hoisted.join("bin"),
-                hoisted.join("codex"),
-            ]
-        });
-        std::iter::once(dir).chain(package.into_iter().flatten())
-    });
     let mut reason = "CLI not found. Enter a custom path or see the installation guide.";
-    for dir in search {
+    for dir in search.flat_map(|dir| platform::search_dirs(agent, dir)) {
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled");
         }
-        let entry = dir.join(binary(agent));
-        #[cfg(windows)]
-        let entry = entry.with_extension("exe");
-        if executable(&entry) {
+        let entry = dir
+            .join(binary(agent))
+            .with_extension(std::env::consts::EXE_EXTENSION);
+        if platform::executable(&entry) {
             match Installation::inspect(agent, entry, repository) {
                 Ok(cli) => return Ok(cli),
                 Err(error) => reason = error,
@@ -110,47 +61,6 @@ fn find(
     Err(reason)
 }
 
-fn executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(windows)]
-    {
-        path.extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-            && path.is_file()
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = path;
-        false
-    }
-}
-
-#[cfg(unix)]
-type Identity = (u64, u64, i64, i64);
-#[cfg(windows)]
-type Identity = (u64, u64, [u8; 32]);
-#[cfg(not(any(unix, windows)))]
-type Identity = ();
-
-#[cfg(windows)]
-fn windows_identity(path: &Path) -> std::io::Result<Identity> {
-    use sha2::{Digest, Sha256};
-    let mut file = std::fs::File::open(path)?;
-    let info = winapi_util::file::information(&file)?;
-    let mut hash = Sha256::new();
-    std::io::copy(&mut file, &mut hash)?;
-    Ok((
-        info.volume_serial_number(),
-        info.file_index(),
-        hash.finalize().into(),
-    ))
-}
-
 /// One window's choice of an executable. Approval never applies to another
 /// provider, a retargeted symlink or a replacement file.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,7 +68,7 @@ pub struct Installation {
     agent: Agent,
     entry: PathBuf,
     target: PathBuf,
-    identity: Identity,
+    identity: platform::Identity,
     approved: bool,
 }
 
@@ -172,7 +82,7 @@ impl Installation {
         entry: PathBuf,
         repository: &Checkout,
     ) -> Result<Self, &'static str> {
-        if !entry.is_absolute() || !executable(&entry) {
+        if !entry.is_absolute() || !platform::executable(&entry) {
             return Err("Enter an absolute path to an executable file.");
         }
         let target = crate::worker::resolve(&entry, repository).map_err(
@@ -184,19 +94,7 @@ impl Installation {
         {
             return Err("Choose a readable CLI path without control characters.");
         }
-        #[cfg(unix)]
-        let identity = {
-            use std::os::unix::fs::MetadataExt;
-            let meta = target
-                .metadata()
-                .map_err(|_| "Check the installation again.")?;
-            (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
-        };
-
-        #[cfg(windows)]
-        let identity = windows_identity(&target).map_err(|_| "Check the installation again.")?;
-        #[cfg(not(any(unix, windows)))]
-        let identity = ();
+        let identity = platform::identity(&target).map_err(|_| "Check the installation again.")?;
         Ok(Self {
             agent,
             entry,

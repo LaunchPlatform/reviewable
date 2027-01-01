@@ -5,6 +5,12 @@ pub mod codex;
 pub mod connection;
 mod models;
 pub mod openrouter;
+// Select the native CLI implementation once. Discovery, approval and launch
+// share the same checks and ordering on every supported target.
+#[cfg_attr(unix, path = "platform/unix.rs")]
+#[cfg_attr(windows, path = "platform/windows.rs")]
+#[cfg_attr(not(any(unix, windows)), path = "platform/unsupported.rs")]
+mod platform;
 pub mod provider;
 
 pub mod explore;

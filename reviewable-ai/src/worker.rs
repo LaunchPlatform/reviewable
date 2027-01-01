@@ -2,7 +2,7 @@
 //! A fresh home prevents reuse of user CLI routing, credentials and hooks.
 //! This is transport isolation, not a sandbox for arbitrary executables.
 
-use crate::{Agent, installation::Checkout};
+use crate::{Agent, installation::Checkout, platform};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -13,8 +13,8 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::runtime::Runtime;
 
-type Result<T> = std::result::Result<T, &'static str>;
-const LAUNCH: &str = "Could not start an isolated agent.";
+pub(crate) type Result<T> = std::result::Result<T, &'static str>;
+pub(crate) const LAUNCH: &str = "Could not start an isolated agent.";
 const STOPPED: &str = "Agent stopped unexpectedly.";
 const INVALID: &str = "Invalid agent message.";
 const LIMIT: &str = "Agent message limit exceeded.";
@@ -40,8 +40,7 @@ pub struct Process {
     pub(crate) paths: Arc<SessionPaths>,
     runtime: Runtime,
     child: Child,
-    #[cfg(windows)]
-    job: Option<win32job::Job>,
+    group: platform::ProcessGroup,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     home: tempfile::TempDir,
@@ -119,71 +118,8 @@ pub(crate) fn resolve(executable: &Path, checkout: &Checkout) -> Result<PathBuf>
     if !binary.is_file() {
         return Err(LAUNCH);
     }
-    #[cfg(unix)]
-    check_installation(&binary)?;
-    #[cfg(windows)]
-    {
-        use winapi_util::file::information;
-        for path in [executable, &binary] {
-            if !path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-            {
-                return Err(LAUNCH);
-            }
-        }
-        let file = std::fs::File::open(&binary).map_err(|_| LAUNCH)?;
-        if information(&file).map_err(|_| LAUNCH)?.number_of_links() != 1 {
-            return Err("Choose a CLI without mutable hard links.");
-        }
-    }
+    platform::check_binary(executable, &binary)?;
     Ok(binary)
-}
-
-#[cfg(windows)]
-fn windows_environment(command: &mut Command, home: &Path) -> Result<()> {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let root = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .ok_or(LAUNCH)?;
-    command
-        .creation_flags(CREATE_NO_WINDOW)
-        .env("SystemRoot", &root)
-        .env("WINDIR", &root)
-        .env("PATH", root.join("System32"));
-    for key in ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] {
-        command.env(key, home);
-    }
-    Ok(())
-}
-
-// Codex checks for bwrap on PATH even when it ships its own copy.
-// Nix links the resource to a separate bubblewrap package. Follow that link
-// only within the store, without inheriting the caller's PATH.
-#[cfg(not(windows))]
-fn agent_path(agent: Agent, binary: &Path, store: &Path) -> std::ffi::OsString {
-    const BASE: &str = "/usr/bin:/bin";
-    if agent == Agent::Codex
-        && let Some(package) = binary.parent().and_then(Path::parent)
-        && package.parent() == Some(store)
-        && binary == package.join("bin/codex")
-    {
-        let resource = package.join("codex-resources/bwrap");
-        if let Ok(sandbox) = resource.canonicalize()
-            && sandbox.is_file()
-            && sandbox.starts_with(store)
-            && sandbox.ends_with("bwrap")
-            && let Some(dir) = sandbox.parent()
-            && (sandbox == resource
-                || (sandbox.ends_with("bin/bwrap")
-                    && dir.parent().and_then(Path::parent) == Some(store)))
-            && let Ok(path) = std::env::join_paths([dir, Path::new("/usr/bin"), Path::new("/bin")])
-        {
-            return path;
-        }
-    }
-    BASE.into()
 }
 
 impl Process {
@@ -219,7 +155,7 @@ impl Process {
         if cancel.load(Ordering::Relaxed) {
             return Err(CANCELLED);
         }
-        if !cfg!(any(unix, windows))
+        if !crate::installation::SUPPORTED
             || !executable.is_absolute()
             || tokio::runtime::Handle::try_current().is_ok()
         {
@@ -228,28 +164,13 @@ impl Process {
         let generation = repository.generation();
         let binary = resolve(executable, repository)?;
         // Ignore TMPDIR from the invoking environment. Never nest in a checkout.
-        #[cfg(windows)]
-        let temp = directories::BaseDirs::new()
-            .ok_or(LAUNCH)?
-            .data_local_dir()
-            .to_owned();
-        #[cfg(not(windows))]
-        let temp = Path::new("/tmp").canonicalize().map_err(|_| LAUNCH)?;
+        let temp = platform::home_root()?;
         repository
             .boundary()
             .and_then(|b| b.outside(&temp))
             .map_err(|()| LAUNCH)?;
-        let mut builder = tempfile::Builder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(std::fs::Permissions::from_mode(0o700));
-        }
         let cleanup = Arc::clone(&HOMES);
-        let home = builder
-            .prefix("reviewable-agent-")
-            .tempdir_in(temp)
-            .map_err(|_| LAUNCH)?;
+        let home = platform::create_home(&temp).map_err(|_| LAUNCH)?;
         let paths = Arc::new(SessionPaths {
             checkout: repository.clone(),
             entry: executable.into(),
@@ -303,41 +224,27 @@ impl Process {
             // Explicit operator choice takes precedence over model-specific harnesses.
             command.env("GROK_AGENT", home.path().join("reviewable.md"));
         }
-        #[cfg(unix)]
-        command
-            .process_group(0)
-            .env("PATH", agent_path(agent, &binary, Path::new("/nix/store")));
-        #[cfg(windows)]
-        let job = {
-            windows_environment(&mut command, home.path())?;
-            let mut info = win32job::ExtendedLimitInfo::new();
-            info.limit_kill_on_job_close();
-            win32job::Job::create_with_limit_info(&info).map_err(|_| LAUNCH)?
-        };
-        if cancel.load(Ordering::Relaxed) {
-            return Err(CANCELLED);
-        }
-        let mut child = {
-            let _guard = runtime.enter();
-            // Check the approved file after all potentially slow setup.
-            verify(&binary)?;
-            paths.check()?;
-            if cancel.load(Ordering::Relaxed) {
-                return Err(CANCELLED);
-            }
-            command.spawn().map_err(|_| LAUNCH)?
-        };
-        #[cfg(windows)]
-        job.assign_process(child.raw_handle().ok_or(LAUNCH)?.addr().cast_signed())
-            .map_err(|_| LAUNCH)?;
+        let (mut child, group) =
+            platform::spawn(command, agent, &binary, home.path(), |command| {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(CANCELLED);
+                }
+                let _guard = runtime.enter();
+                // Check the approved file after all potentially slow setup.
+                verify(&binary)?;
+                paths.check()?;
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(CANCELLED);
+                }
+                command.spawn().map_err(|_| LAUNCH)
+            })?;
         let input = child.stdin.take().ok_or(LAUNCH)?;
         let output = BufReader::new(child.stdout.take().ok_or(LAUNCH)?);
         Ok(Self {
             paths,
             runtime,
             child,
-            #[cfg(windows)]
-            job: Some(job),
+            group,
             input,
             output,
             home,
@@ -490,20 +397,9 @@ impl Process {
     }
 
     fn stop(&mut self) {
-        #[cfg(windows)]
-        drop(self.job.take());
+        platform::stop_group(&mut self.group, &self.child);
         if self.child.id().is_none() {
             return;
-        }
-        // Signal before waiting so the group leader's PID cannot be recycled.
-        #[cfg(unix)]
-        if let Some(group) = self
-            .child
-            .id()
-            .and_then(|n| i32::try_from(n).ok())
-            .and_then(rustix::process::Pid::from_raw)
-        {
-            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
         }
         let _ = self.child.start_kill();
         self.runtime.block_on(async {
@@ -516,34 +412,6 @@ impl Drop for Process {
     fn drop(&mut self) {
         self.stop();
     }
-}
-
-#[cfg(unix)]
-pub(crate) fn check_installation(binary: &Path) -> Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let uid = rustix::process::geteuid().as_raw();
-    let system_uid = Path::new("/").metadata().map_err(|_| LAUNCH)?.uid();
-    let mut linked = false;
-    for path in binary.ancestors() {
-        let entry = path.metadata().map_err(|_| LAUNCH)?;
-        // Package stores may deduplicate root-owned, read-only executables.
-        // For multiple names require system ownership up the entire tree.
-        if entry.is_file() && entry.nlink() > 1 {
-            linked = true;
-        }
-        if linked && (entry.uid() != 0 || (entry.is_file() && entry.mode() & 0o222 != 0)) {
-            return Err("Choose a CLI without mutable hard links.");
-        }
-        if entry.is_dir() && entry.mode() & 0o1000 != 0 && entry.uid() == system_uid {
-            continue;
-        }
-        if (entry.uid() != 0 && entry.uid() != uid && entry.uid() != system_uid)
-            || entry.mode() & 0o022 != 0
-        {
-            return Err(LAUNCH);
-        }
-    }
-    Ok(())
 }
 
 async fn guarded<T>(
@@ -634,9 +502,9 @@ fn validate(value: &Value) -> Result<()> {
 #[cfg(all(test, unix))]
 mod tests;
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(unix, windows)))]
 #[test]
-fn windows_cancel_during_verification_prevents_spawn() {
+fn cancel_during_verification_prevents_spawn() {
     let temp = tempfile::tempdir().unwrap();
     let exe = temp.path().join("codex.exe");
     std::fs::write(&exe, "invalid executable").unwrap();

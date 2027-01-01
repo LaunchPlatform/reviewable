@@ -301,7 +301,7 @@ fn panel(ui: &mut Ui, prefs: &Preferences, preset: &Preset, setup: &mut Setup) -
         }
     });
     ui.add_space(4.);
-    if !cfg!(any(unix, windows)) {
+    if !installation::SUPPORTED {
         ui.weak("CLI sign-in is unavailable on this platform.");
         return None;
     }
@@ -693,7 +693,7 @@ impl Subscriptions {
                 .ok();
             }
         }
-        if self.started || self.codex.fixture || !cfg!(any(unix, windows)) {
+        if self.started || self.codex.fixture || !installation::SUPPORTED {
             return;
         }
         self.started = true;
@@ -838,7 +838,7 @@ impl Subscriptions {
         let (setup, preset) = self.setup(index);
         setup.draft = None;
         // An empty saved_login is conclusive only after the startup lookup.
-        if cfg!(any(unix, windows))
+        if installation::SUPPORTED
             && preset.agent == Agent::Codex
             && !setup.fixture
             && !setup.login_checked
