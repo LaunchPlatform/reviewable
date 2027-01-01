@@ -381,15 +381,9 @@ impl StoryState for Citations {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let _ = body.show_answer(ui, None);
-                if let Some((url, _)) = crate::ui::ai::take_github(ui.ctx()) {
-                    self.destination = Some(url);
-                }
                 crate::ui::ai::widgets::inline_copy(ui, text, Some(body));
             });
-            if let Some(url) = &self.destination {
-                ui.label("Reviewable destination");
-                ui.monospace(url);
-            }
+            preview_destination(ui, &mut self.destination);
         } else if self.job.is_none() {
             self.job = Worker::start("citation-story", ui.ctx().clone(), |cancel| {
                 crate::ui::ai::live::links::example(cancel)
@@ -447,8 +441,19 @@ impl StoryState for Handoff {
     }
 }
 
+fn preview_destination(ui: &mut egui::Ui, destination: &mut Option<String>) {
+    if let Some((url, _)) = crate::ui::ai::take_github(ui.ctx()) {
+        *destination = Some(url);
+    }
+    if let Some(url) = destination.as_deref() {
+        ui.label("Reviewable destination");
+        ui.monospace(url);
+    }
+}
+
 #[derive(Default)]
 struct ChatPath {
+    destination: Option<String>,
     job: Option<crate::ui::worker::Worker<crate::shell::markdown::Markdown>>,
     answer: Option<crate::shell::markdown::Markdown>,
 }
@@ -461,7 +466,7 @@ impl StoryState for ChatPath {
         }
         if let Some(body) = &self.answer {
             widgets::style(ui);
-            ui.set_max_width(348.);
+            ui.set_max_width(ui.available_width().min(348.));
             widgets::ChatAnnotation {
                 question: "?",
                 source: "reviewable-ai/src/installation.rs:44–48",
@@ -471,6 +476,7 @@ impl StoryState for ChatPath {
                 let mut rows = widgets::Rows::default();
                 let _ = body.show_answer(ui, Some((&mut rows, widgets::Reflow::Measure)));
             });
+            preview_destination(ui, &mut self.destination);
         } else if self.job.is_none() {
             self.job = Worker::start("chat-path-story", ui.ctx().clone(), |cancel| {
                 crate::shell::markdown::Markdown::ai_reply(
