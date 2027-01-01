@@ -1883,7 +1883,7 @@ diff --git a/a.rs b/a.rs
     }
 
     #[test]
-    fn labelless_hunk_starting_with_replacement_produces_single_new_side_mark() {
+    fn labelless_hunk_starting_with_replacement_produces_single_after_side_mark() {
         let diff = "\
 @@ -1,3 +1,3 @@
  a

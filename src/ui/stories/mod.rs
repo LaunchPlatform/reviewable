@@ -15,7 +15,6 @@ mod code_navigation;
 mod colors;
 mod command_panel;
 mod commits;
-mod context;
 mod controls;
 mod drop_overlay;
 mod find;
@@ -23,6 +22,7 @@ mod folder_picker;
 mod github;
 mod hover_toolbar;
 mod hunk_actions;
+mod inspection;
 mod markdown;
 mod mermaid;
 mod minimap;
@@ -55,7 +55,7 @@ struct CopyStory(String);
 
 impl StoryState for CopyStory {
     fn logic(&mut self, ctx: &egui::Context) {
-        super::context::poll(
+        super::ai::poll(
             ctx,
             &crate::shell::TabStrip::new(crate::shell::ViewSnapshot::blank()),
         );
@@ -66,11 +66,11 @@ impl StoryState for CopyStory {
         ui.label("Select different words in the same line and copy again, then try both lines.");
         ui.add_space(12.);
         ui.text_edit_multiline(&mut self.0);
-        if super::context::quotes::chat_open(ui.ctx()) {
+        if super::ai::quotes::chat_open(ui.ctx()) {
             ui.separator();
-            super::context::header(
+            super::ai::header(
                 ui,
-                super::context::panel::ContextUiState::default(),
+                super::tool_dock::ToolDockState::default(),
                 None,
                 &mut Vec::new(),
             );
@@ -169,11 +169,11 @@ pub fn all() -> Vec<Story> {
         code_navigation::stories(),
         sticky_scope::stories(),
         vec![syntax::STORY],
-        context::stories(),
+        inspection::stories(),
         call_path::stories(),
         references::stories(),
         annotations::stories(),
-        annotations::context::stories(),
+        annotations::tool_dock::stories(),
         folder_picker::stories(),
         drop_overlay::stories(),
         progress::stories(),
@@ -311,8 +311,8 @@ fn group_icon(group: &str) -> &'static str {
         "Call path" => "path",
         "References" => "link",
         "Code annotations" => "chat-text",
-        "Context" => "stack",
-        "Context and AI" => "sparkle",
+        "Tool dock" => "stack",
+        "Inspection and AI" => "sparkle",
         "Folder picker" => "folder-open",
         "Drop overlay" => "download-simple",
         "Progress" => "spinner-gap",
@@ -698,9 +698,9 @@ impl eframe::App for Browser {
         }
         super::copy_menu::show(ui.ctx());
         if story.name == COPY_STORY.name {
-            super::context::quotes::finish(ui.ctx());
+            super::ai::quotes::finish(ui.ctx());
         } else {
-            super::context::quotes::discard(ui.ctx());
+            super::ai::quotes::discard(ui.ctx());
         }
     }
 }
@@ -951,7 +951,7 @@ mod tests {
         crate::ui::kit::install_fonts(&ctx);
         let mut browser = super::Browser::default();
         browser
-            .select_story(Some("Context"), Some("Reference filters"))
+            .select_story(Some("Tool dock"), Some("Reference filters"))
             .unwrap();
         click(&ctx, &mut browser, "Search stories, folders and tags");
         send(&ctx, &mut browser, egui::Key::A, "#cha");

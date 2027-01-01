@@ -24,31 +24,26 @@ impl crate::ui::MinimapSourceKey {
                 } else {
                     crate::diff::DiffLayout::Unified
                 };
-                let (new_side, old_side) =
-                    highlights
-                        .filter(|hl| hl.path == *path)
-                        .map_or((None, None), |hl| {
-                            (
-                                hl.new_side
-                                    .as_ref()
-                                    .filter(|v| {
-                                        parsed.sources.is_none() || v.source_lines.is_none()
-                                    })
-                                    .map(Arc::clone),
-                                hl.old_side
-                                    .as_ref()
-                                    .filter(|v| {
-                                        parsed.sources.is_none() || v.source_lines.is_none()
-                                    })
-                                    .map(Arc::clone),
-                            )
-                        });
+                let (after_highlights, before_highlights) = highlights
+                    .filter(|hl| hl.path == *path)
+                    .map_or((None, None), |hl| {
+                        (
+                            hl.after_highlights
+                                .as_ref()
+                                .filter(|v| parsed.sources.is_none() || v.source_lines.is_none())
+                                .map(Arc::clone),
+                            hl.before_highlights
+                                .as_ref()
+                                .filter(|v| parsed.sources.is_none() || v.source_lines.is_none())
+                                .map(Arc::clone),
+                        )
+                    });
                 Some(Self::Diff {
                     shade,
                     parsed: Arc::clone(parsed),
                     layout,
-                    new_side,
-                    old_side,
+                    after_highlights,
+                    before_highlights,
                 })
             }
             SourceDocument::File { path, lines, .. } => {
@@ -57,7 +52,7 @@ impl crate::ui::MinimapSourceKey {
                 }
                 let colored = highlights
                     .filter(|hl| hl.path == *path)
-                    .and_then(|hl| hl.new_side.as_ref().map(Arc::clone));
+                    .and_then(|hl| hl.after_highlights.as_ref().map(Arc::clone));
                 Some(Self::File {
                     shade,
                     lines: Arc::clone(lines),
@@ -176,13 +171,13 @@ impl crate::ui::DocumentMinimap {
                 shade: _,
                 parsed,
                 layout,
-                new_side,
-                old_side,
+                after_highlights,
+                before_highlights,
             } => crate::ui::minimap::MinimapInput::Diff {
                 parsed,
                 layout,
-                new_side,
-                old_side,
+                after_highlights,
+                before_highlights,
             },
             crate::ui::MinimapSourceKey::File { lines, colored, .. } => {
                 crate::ui::minimap::MinimapInput::File { lines, colored }

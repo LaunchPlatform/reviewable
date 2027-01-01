@@ -1,4 +1,4 @@
-//! Context is a local interaction study. The story owns all chats and navigation.
+//! The tool dock story is a local interaction study. The story owns all chats and navigation.
 use super::{
     AFTER_LINE, AnnotationKind, Collapsed, Conversation, DiffMode, EXPLANATION_MODEL, Mode, SOURCE,
     Story, StoryState, View, accent, code_line, green,
@@ -7,20 +7,17 @@ use crate::ui::{call_path::CallPathView, fixtures};
 use egui::{Align, Color32, Frame, Layout, ScrollArea, Ui, vec2};
 
 mod inspection;
-use crate::ui::context::widgets::{
-    Chat, ChatAnnotation, ToolTab, ToolTabs, Transcript, answer, bubble,
-};
-use crate::ui::context::{
-    dock::{self, Tool},
-    motion::Motion,
-    panel::{ContextEvent, ContextUiState},
+use crate::ui::ai::widgets::{Chat, ChatAnnotation, ToolTab, ToolTabs, Transcript, answer, bubble};
+use crate::ui::{
+    ai::motion::Motion,
+    tool_dock::{self as dock, DockTool, ToolDockEvent, ToolDockState},
 };
 
 pub(in crate::ui::stories) fn stories() -> Vec<Story> {
     let story = |name, make| Story {
         folder: "Integrations/Review",
         tags: &["navigation", "chat"],
-        group: "Context",
+        group: "Tool dock",
         name,
         make,
     };
@@ -38,8 +35,8 @@ pub(in crate::ui::stories) fn stories() -> Vec<Story> {
             tags: &["navigation", "chat", "hover", "annotation"],
             ..story("Pop-out windows", || {
                 let mut preview = Preview::new(ToolTab::Chat(0));
-                preview.layout.top = Some(Tool::Ai);
-                preview.layout.dock_ratio = 0.43;
+                preview.layout.top = Some(DockTool::Ai);
+                preview.layout.top_tool_height_share = 0.43;
                 Box::new(preview)
             })
         },
@@ -71,7 +68,7 @@ const THINKING: &str = "Check whether the cached tree is reused after this looku
 struct Thinking(usize);
 
 fn activity(ui: &mut Ui, stage: usize) {
-    use crate::ui::context::{RequestStatus, ToolCall, widgets::thinking};
+    use crate::ui::ai::{RequestStatus, ToolCall, widgets::thinking};
     use std::sync::OnceLock;
     let calls = [
         OnceLock::from(ToolCall {
@@ -139,7 +136,7 @@ impl Queue {
 }
 impl StoryState for Queue {
     fn ui(&mut self, ui: &mut Ui) {
-        use crate::ui::context::widgets::{QueueAction, Row, queued};
+        use crate::ui::ai::widgets::{QueueAction, Row, queued};
         let rows = self.0.iter_mut().map(|(id, question, edit)| Row {
             id: *id,
             question,
@@ -168,7 +165,7 @@ struct Preview {
     queue: Queue,
     transcript: Transcript,
     tool_tabs: ToolTabs<Conversation, ChatTurn>,
-    layout: ContextUiState,
+    layout: ToolDockState,
     inline: Conversation,
     view: View,
     inspection: inspection::Inspection,
@@ -190,7 +187,7 @@ impl Preview {
                     Chat::new("Parser".into()),
                 ],
             },
-            layout: ContextUiState::default(),
+            layout: ToolDockState::default(),
             inline: Conversation {
                 mode: Mode::Editing,
                 draft: "What if the file changes?".into(),
@@ -213,12 +210,12 @@ impl Preview {
         }
     }
 
-    fn pane(&mut self, ui: &mut Ui, tool: Tool) -> Option<ContextEvent> {
+    fn pane(&mut self, ui: &mut Ui, tool: DockTool) -> Option<ToolDockEvent> {
         let event = self.tool_tabs.header(ui, self.layout, tool, |i| {
             i == 0 && !self.queue.0.is_empty()
         });
         let Some(tab) = self.tool_tabs.tab(tool) else {
-            return self.layout.top.map(|_| ContextEvent::Hide);
+            return self.layout.top.map(|_| ToolDockEvent::Hide);
         };
         match tab {
             ToolTab::CallPaths => self.inspection.paths(ui),
@@ -237,7 +234,7 @@ impl Preview {
         }
         if self.inspection.pending {
             self.layout.expanded = false;
-            self.layout.reveal(Tool::Context);
+            self.layout.reveal(DockTool::Inspection);
             self.inspection.pending = false;
             ui.ctx().request_repaint();
         }
@@ -307,7 +304,7 @@ impl Preview {
         });
         if self.reveal_code {
             self.layout.expanded = false;
-            self.layout.reveal(Tool::Ai);
+            self.layout.reveal(DockTool::Ai);
             self.inspection.location = None;
             self.inline.collapsed = false;
             ui.ctx().request_repaint();
@@ -340,7 +337,7 @@ impl Preview {
 
 impl StoryState for Preview {
     fn ui(&mut self, ui: &mut Ui) {
-        crate::ui::context::widgets::style(ui);
+        crate::ui::ai::widgets::style(ui);
         if self.layout.expanded {
             self.panel(ui);
             return;
@@ -399,15 +396,15 @@ impl Preview {
         } else {
             DiffMode::Unified
         };
-        if crate::ui::context::widgets::toolbar(
+        if crate::ui::ai::widgets::toolbar(
             ui,
-            &crate::ui::context::widgets::Title {
+            &crate::ui::ai::widgets::Title {
                 path: "src/cache.rs",
                 notice: "",
                 change: None,
             },
             Some(&mut mode),
-        ) == Some(crate::ui::context::widgets::ToolbarEvent::Ask)
+        ) == Some(crate::ui::ai::widgets::ToolbarEvent::Ask)
         {
             self.inline.dismissed = false;
             self.inline.collapsed = false;
@@ -499,13 +496,13 @@ impl Preview {
             if open_chat {
                 self.tool_tabs.select(ToolTab::Chat(0));
                 self.layout.expanded = false;
-                self.layout.reveal(Tool::Ai);
+                self.layout.reveal(DockTool::Ai);
                 self.reveal_chat = true;
             }
             Collapsed(self.inline.collapsed).show_body(ui, |ui| {
                 ui.scope(|ui| {
                     super::thread::body_text(ui, EXPLANATION);
-                    crate::ui::context::widgets::inline_copy(ui, EXPLANATION, None);
+                    crate::ui::ai::widgets::inline_copy(ui, EXPLANATION, None);
                 });
                 self.inline.show_turns(ui);
                 super::thread::ai_footer(
@@ -531,14 +528,14 @@ impl Preview {
                 inline: true,
             });
             self.layout.expanded = false;
-            self.layout.reveal(Tool::Ai);
+            self.layout.reveal(DockTool::Ai);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatTurn, Preview, Tool, ToolTab};
+    use super::{ChatTurn, DockTool, Preview, ToolTab};
 
     #[test]
     fn test_filter_carries_from_paths_to_reference_groups_and_totals() {
@@ -546,7 +543,7 @@ mod tests {
         struct Panel(Preview);
         impl super::StoryState for Panel {
             fn ui(&mut self, ui: &mut egui::Ui) {
-                self.0.pane(ui, Tool::Context);
+                self.0.pane(ui, DockTool::Inspection);
             }
         }
         let ctx = egui::Context::default();
@@ -558,7 +555,7 @@ mod tests {
         click_in(&ctx, &mut panel, "References", "References");
         let labels = |panel: &mut Panel| {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                panel.0.pane(ui, Tool::Context);
+                panel.0.pane(ui, DockTool::Inspection);
             });
             out.textures_delta.clear();
             out.shapes

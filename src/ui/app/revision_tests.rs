@@ -10,7 +10,7 @@ use crate::ui::Cmd;
 use crate::ui::DiffMode;
 use crate::ui::ReviewApp;
 use crate::ui::SourceDocument;
-use crate::ui::context::panel::ContextPane;
+use crate::ui::inspection::InspectionSource;
 
 const JOBS: &str = "src/ui/app/jobs.rs";
 const SESSION: &str = "src/ui/app/session.rs";
@@ -76,12 +76,12 @@ fn wait_for_sources(app: &mut ReviewApp, ctx: &egui::Context) {
 fn check_pane(
     app: &mut ReviewApp,
     ctx: &egui::Context,
-    pane: ContextPane,
+    pane: InspectionSource,
     [job, first, second]: [u32; 3],
 ) {
     let (side, present, absent) = match pane {
-        ContextPane::Current => (1, "review_only", "base_only"),
-        ContextPane::Before => (0, "base_only", "review_only"),
+        InspectionSource::After | InspectionSource::File => (1, "review_only", "base_only"),
+        InspectionSource::Before => (0, "base_only", "review_only"),
     };
     let index = app.session.as_ref().unwrap().index_for(pane).unwrap();
     let has = |name: &str| index.symbols.iter().any(|symbol| symbol.name == name);
@@ -96,18 +96,18 @@ fn check_pane(
         line: Some(1),
         column: Some(9),
         role: NameRole::Value,
-        context_pane: Some(pane),
+        inspection_source: Some(pane),
     });
     let session = app.session.as_ref().unwrap();
     let oid = match pane {
-        ContextPane::Current => session.index_oid(),
-        ContextPane::Before => session.before_oid(),
+        InspectionSource::After | InspectionSource::File => session.index_oid(),
+        InspectionSource::Before => session.before_oid(),
     }
     .unwrap();
-    let panes = &session.context;
+    let panes = &session.inspections;
     let refs = match pane {
-        ContextPane::Current => &panes.current_refs,
-        ContextPane::Before => &panes.before_refs,
+        InspectionSource::After | InspectionSource::File => &panes.current_refs,
+        InspectionSource::Before => &panes.before_refs,
     }
     .as_ref()
     .expect("OpenKind reference list");
@@ -179,8 +179,8 @@ fn open_kind_references_use_displayed_commits_on_both_sides() {
     wait_for_sources(&mut app, &ctx);
     app.open_diff("src/ui/mod.rs", None, "", crate::git::FULL_FILE_CONTEXT);
     wait_for_sources(&mut app, &ctx);
-    check_pane(&mut app, &ctx, ContextPane::Current, [595, 584, 686]);
-    check_pane(&mut app, &ctx, ContextPane::Before, [4, 6, 12]);
+    check_pane(&mut app, &ctx, InspectionSource::After, [595, 584, 686]);
+    check_pane(&mut app, &ctx, InspectionSource::Before, [4, 6, 12]);
 }
 
 #[test]
@@ -205,13 +205,13 @@ fn stale_worktree_reference_preserves_the_editor_and_history() {
         line: Some(1),
         column: Some(9),
         role: NameRole::Value,
-        context_pane: None,
+        inspection_source: None,
     });
     let refs = app
         .session
         .as_ref()
         .unwrap()
-        .context
+        .inspections
         .current_refs
         .as_ref()
         .unwrap();
@@ -225,7 +225,7 @@ fn stale_worktree_reference_preserves_the_editor_and_history() {
         name: refs.name.clone(),
         start: site.start,
         end: site.end,
-        pane: ContextPane::Current,
+        pane: InspectionSource::After,
     });
     drain_workers(&mut app, &egui::Context::default());
     assert!(
@@ -263,7 +263,7 @@ fn reopening_a_worktree_file_reindexes_even_if_the_use_line_is_identical() {
     wait_for_sources(&mut app, &ctx);
     assert!(app.index_generation > generation);
     let session = app.session.as_mut().unwrap();
-    let current = session.index_for(ContextPane::Current).unwrap();
+    let current = session.index_for(InspectionSource::After).unwrap();
     assert_eq!(current.line_text("lib.rs", 3), Some("fn helper() {}"));
 
     // A worker that saw a later edit cannot supply this displayed document.
@@ -271,7 +271,7 @@ fn reopening_a_worktree_file_reindexes_even_if_the_use_line_is_identical() {
     let incompatible = crate::symbols::index_repo(&dir);
     assert!(session.worktree_changed(&incompatible));
     session.index = std::sync::Arc::new(incompatible);
-    assert!(session.index_for(ContextPane::Current).is_none());
+    assert!(session.index_for(InspectionSource::After).is_none());
 }
 
 #[test]
@@ -329,7 +329,10 @@ fn module_segments_jump_to_the_start_of_the_file_in_the_clicked_revision() {
     app.diff_mode = DiffMode::Split;
     app.apply(Cmd::SelectBranch("review".to_owned()));
     wait_for_sources(&mut app, &ctx);
-    for (pane, side, line) in [(ContextPane::Current, 1, 595), (ContextPane::Before, 0, 4)] {
+    for (pane, side, line) in [
+        (InspectionSource::After, 1, 595),
+        (InspectionSource::Before, 0, 4),
+    ] {
         for (name, path) in [("crate", "src/lib.rs"), ("ui", "src/ui/mod.rs")] {
             app.open_diff(JOBS, None, "", crate::git::FULL_FILE_CONTEXT);
             wait_for_sources(&mut app, &ctx);
@@ -338,8 +341,8 @@ fn module_segments_jump_to_the_start_of_the_file_in_the_clicked_revision() {
             let source = index.line_text(JOBS, line).unwrap();
             let column = u32::try_from(source.find(name).unwrap()).unwrap();
             let oid = match pane {
-                ContextPane::Current => session.index_oid(),
-                ContextPane::Before => session.before_oid(),
+                InspectionSource::After | InspectionSource::File => session.index_oid(),
+                InspectionSource::Before => session.before_oid(),
             };
             let address = reviewable_model::line_address(oid, path, 1);
             app.apply(Cmd::Goto {
@@ -350,7 +353,7 @@ fn module_segments_jump_to_the_start_of_the_file_in_the_clicked_revision() {
                 from_diff: true,
                 new_tab: false,
                 role: NameRole::Value,
-                context_pane: Some(pane),
+                inspection_source: Some(pane),
             });
             wait_for_sources(&mut app, &ctx);
             let view = app.capture();

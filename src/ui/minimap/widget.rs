@@ -362,7 +362,7 @@ fn paint_minimap_content(
         data.bars.len(),
         hits.click.or(hits.hover),
     ) {
-        response.on_hover_text(if crate::ui::context::is_note(anchor.key) {
+        response.on_hover_text(if crate::ui::ai::is_note(anchor.key) {
             "Jump to AI annotation"
         } else {
             "Jump to review comment"
@@ -427,7 +427,7 @@ fn paint_annotations<'a>(
         }
         let inset = (rect.height() * 0.15).min(1.);
         let card = rect.shrink(inset.min(rect.width() * 0.2));
-        let kind = if crate::ui::context::is_note(anchor.key) {
+        let kind = if crate::ui::ai::is_note(anchor.key) {
             AnnotationKind::Ai
         } else {
             AnnotationKind::Review
@@ -1260,8 +1260,8 @@ mod tests {
             &MinimapInput::Diff {
                 parsed,
                 layout: DiffLayout::Unified,
-                new_side: None,
-                old_side: None,
+                after_highlights: None,
+                before_highlights: None,
             },
             &cancel,
         )
@@ -1333,8 +1333,8 @@ mod tests {
             &MinimapInput::Diff {
                 parsed,
                 layout: DiffLayout::Split,
-                new_side: None,
-                old_side: None,
+                after_highlights: None,
+                before_highlights: None,
             },
             &cancel,
         )
@@ -1408,8 +1408,8 @@ mod tests {
             &MinimapInput::Diff {
                 parsed,
                 layout: DiffLayout::Unified,
-                new_side: None,
-                old_side: None,
+                after_highlights: None,
+                before_highlights: None,
             },
             &cancel,
         )
@@ -1460,7 +1460,7 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap();
-        let keys = [0, crate::ui::context::FIRST];
+        let keys = [0, crate::ui::ai::FIRST];
         let annotations = keys.map(|key| AnnotationAnchor {
             strip_index: 0,
             key,

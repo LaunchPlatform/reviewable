@@ -61,7 +61,7 @@ fn value_hit(
         },
         column: None,
         role: crate::symbols::NameRole::Value,
-        context_pane: None,
+        inspection_source: None,
     }
 }
 
@@ -126,7 +126,7 @@ fn pointer_path_across_the_gap_keeps_the_toolbar() {
         },
         column: None,
         role: crate::symbols::NameRole::Value,
-        context_pane: None,
+        inspection_source: None,
     });
     let switched = step_hover(
         opened,
@@ -182,7 +182,7 @@ fn a_scroll_frame_keeps_the_toolbar_until_the_pane_settles() {
         },
         column: None,
         role: crate::symbols::NameRole::Value,
-        context_pane: None,
+        inspection_source: None,
     });
     let kept = super::hover::finish_hover(
         super::hover::settle_hover(
@@ -1063,7 +1063,7 @@ fn open_file_app() -> crate::ui::ReviewApp {
             lines,
             crate::ui::FileExtent::Full,
         ),
-        context: crate::ui::context::panel::ContextPanes::default(),
+        inspections: crate::ui::inspection::InspectionPanes::default(),
         highlights: None,
         scope_cache: None,
         highlight_line: None,
@@ -1228,7 +1228,7 @@ fn clicking_or_dragging_the_gutter_opens_a_note_draft() {
                 last,
             );
             let ctx = egui::Context::default();
-            crate::ui::context::select_fixture_model(&ctx);
+            crate::ui::ai::select_fixture_model(&ctx);
             check_gutter_draft(mode, &ctx, ComposerMode::AskAi, last);
         }
     }
@@ -1516,7 +1516,7 @@ fn wheel_delta(toolbar: WheelToolbar, pointer_target: WheelPointer) -> f32 {
             },
             column: None,
             role: crate::symbols::NameRole::Value,
-            context_pane: None,
+            inspection_source: None,
         });
         Some(painted)
     } else {
@@ -1909,7 +1909,7 @@ fn open(load: DeferredNavLoad) {
 const DOC_COMMENT_TEST_SOURCE: &str = "\
 /// Pane a diff click should fill. `split` is the side-by-side code view.
 /// `side` 0 is the left pane. A context line updates the current commit only.
-pub(super) fn context_pane_for_span(split: bool, side: u8) -> u8 {
+pub(super) fn inspection_source_for_span(split: bool, side: u8) -> u8 {
     if split {
         return side;
     }
@@ -1978,7 +1978,7 @@ fn doc_comment_mention_marks_that_parameter_and_not_another_split() {
     let index = crate::symbols::index_repo(&dir);
     let at = |line: &str, name: &str| marks_at_source_line(&index, source, line, name);
     let doc = "/// Pane a diff click should fill. `split` is the side-by-side code view.";
-    let signature = "pub(super) fn context_pane_for_span(split: bool, side: u8) -> u8 {";
+    let signature = "pub(super) fn inspection_source_for_span(split: bool, side: u8) -> u8 {";
     let use_split = "    if split {";
     let kept = "    let kept = split;";
     let string_line = "    let _ = \"split\";";
@@ -2495,7 +2495,7 @@ fn push_fills(shape: &egui::Shape, out: &mut Vec<(egui::Color32, f32)>) {
 }
 
 #[test]
-fn split_left_context_lines_use_old_side_after_line_shift() {
+fn split_left_context_lines_use_before_side_after_line_shift() {
     let old = "\
 use std::path::Path;
 
@@ -2533,7 +2533,7 @@ pub fn read_file(path: &Path) -> bool {
     let parsed = crate::diff::parse_unified(diff);
 
     // Line 4 on the left (`pub fn read_file(...)`) sits at line 5 on the right.
-    // Line 4 on the right is `/// Read a file.`, so indexing `new_side` with
+    // Line 4 on the right is `/// Read a file.`, so indexing `after_highlights` with
     // `left_no = 4` would color the function signature as a comment.
     let fn_row = parsed
         .rows
@@ -2561,8 +2561,8 @@ pub fn read_file(path: &Path) -> bool {
         left.tokens
     );
 
-    // When old_side is unavailable (for example, a renamed file), a left context
-    // row still falls back to new_side at right_no rather than left_no.
+    // When before_highlights is unavailable (for example, a renamed file), a left context
+    // row still falls back to after_highlights at right_no rather than left_no.
     let [left_fallback, right_fallback] = super::split_spans(fn_row, Some(&new_hl), None);
     assert_eq!(left_fallback.tokens, right_fallback.tokens);
 
@@ -3961,9 +3961,9 @@ fn deletion_frame_aligns_with_added_row_and_colors_old_source() {
             let source = format!("{}{old}\n", "\n".repeat(331));
             app.session.as_mut().expect("session").highlights = Some(crate::ui::FileHighlights {
                 path: "lib.rs".to_owned(),
-                old_side: crate::highlight::highlight_source("lib.rs", &source)
+                before_highlights: crate::highlight::highlight_source("lib.rs", &source)
                     .map(std::sync::Arc::new),
-                new_side: None,
+                after_highlights: None,
             });
         }
         let mut output = paint(&mut app);
@@ -4479,8 +4479,8 @@ fn pending_base_does_not_borrow_a_head_block_comment() {
     });
     let colors = crate::ui::FileHighlights {
         path: path.into(),
-        old_side: None,
-        new_side: Some(std::sync::Arc::new(
+        before_highlights: None,
+        after_highlights: Some(std::sync::Arc::new(
             crate::highlight::highlight_source(path, head).unwrap(),
         )),
     };
@@ -4490,7 +4490,7 @@ fn pending_base_does_not_borrow_a_head_block_comment() {
         .iter()
         .find(|row| row.left_no == Some(1))
         .unwrap();
-    let [left, right] = super::split_spans(context, hl.new_side, hl.old_side);
+    let [left, right] = super::split_spans(context, hl.after_highlights, hl.before_highlights);
     assert_ne!(right.tokens, []);
     assert!(
         left.tokens.is_empty(),
@@ -4621,12 +4621,12 @@ fn viewer_title_switches_counts_and_non_text_markers_with_the_file() {
     ]) {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(760.);
-            let props = crate::ui::context::widgets::Title {
+            let props = crate::ui::ai::widgets::Title {
                 path: &file.path,
                 change: Some(file),
                 notice: "",
             };
-            crate::ui::context::widgets::toolbar(ui, &props, Some(&mut super::DiffMode::Unified));
+            crate::ui::ai::widgets::toolbar(ui, &props, Some(&mut super::DiffMode::Unified));
         });
         output.textures_delta.clear();
         assert!(output.shapes.iter().any(|item|matches!(&item.shape,egui::Shape::Text(text) if text.galley.text()==expected && text.galley.rect.translate(text.pos.to_vec2()).right()<=760.)),"missing or clipped {expected}");
@@ -4635,7 +4635,7 @@ fn viewer_title_switches_counts_and_non_text_markers_with_the_file() {
 
 #[test]
 fn narrow_diff_toolbar_keeps_the_filename_and_actions_on_one_row() {
-    use crate::ui::context::widgets;
+    use crate::ui::ai::widgets;
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
     let mut file = crate::ui::fixtures::changes().remove(0);
@@ -4723,7 +4723,7 @@ fn intraline_fills_stand_out_without_obscuring_syntax() {
 
 #[test]
 fn renamed_diff_title_shows_both_paths_even_when_the_filename_is_unchanged() {
-    use crate::ui::context::widgets;
+    use crate::ui::ai::widgets;
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
     let file = crate::git::ChangedFile {

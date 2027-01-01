@@ -479,7 +479,7 @@ pub(super) mod tests {
     fn ready_with_main(main: &str) -> State {
         use crate::test_support::{TempDir, git};
         let root = TempDir::with_files(
-            "review-context",
+            "reviewable-ai-state",
             &[
                 ("src/helper.rs", "pub fn remote_only() {}\n"),
                 ("src/main.rs", main),
@@ -514,7 +514,8 @@ pub(super) mod tests {
 
     #[test]
     fn file_preview_picks_up_project_callers_on_refresh() {
-        use crate::ui::context::panel::{ContextPane, ContextUiState, place_call_path};
+        use crate::ui::inspection::{InspectionSource, place_call_path};
+        use crate::ui::tool_dock::ToolDockState;
         use std::time::{Duration, Instant};
         let mut state = ready();
         let path = "src/helper.rs";
@@ -533,7 +534,7 @@ pub(super) mod tests {
         let view = crate::ui::call_path::CallPathView::retarget(&index, &target.address).unwrap();
         place_call_path(
             state.viewer.get_mut().inspection_mut(),
-            ContextPane::Current,
+            InspectionSource::After,
             view,
         );
         let (tx, rx) = std::sync::mpsc::channel();
@@ -551,7 +552,7 @@ pub(super) mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| state.show_context(ui, &mut ContextUiState::default()),
+                |ui| state.show_tool_dock(ui, &mut ToolDockState::default()),
             );
             let mut labels = String::new();
             let mut button = None;
@@ -759,23 +760,23 @@ pub(super) mod tests {
 
     #[test]
     fn references_survive_a_jump_to_another_review_file() {
-        check_context_jump(ready(), Inspection::References);
+        check_inspection_jump(ready(), Inspection::References);
     }
 
     #[test]
     fn references_survive_a_jump_to_a_diff_and_back_to_the_definition() {
-        check_context_jump(with_main_diff(), Inspection::References);
+        check_inspection_jump(with_main_diff(), Inspection::References);
     }
 
     #[test]
     fn call_path_survives_a_call_site_jump_and_return_to_the_definition() {
-        check_context_jump(ready(), Inspection::Paths);
-        check_context_jump(with_main_diff(), Inspection::Paths);
+        check_inspection_jump(ready(), Inspection::Paths);
+        check_inspection_jump(with_main_diff(), Inspection::Paths);
     }
 
     #[test]
     fn call_path_survives_a_caller_with_no_displayable_diff() {
-        check_context_jump(with_main_patch(""), Inspection::Paths);
+        check_inspection_jump(with_main_patch(""), Inspection::Paths);
     }
 
     fn with_main_diff() -> State {
@@ -807,26 +808,26 @@ pub(super) mod tests {
         inspection: Inspection,
     ) -> (&'static str, &'static str, (usize, usize)) {
         use crate::ui::call_path::CallPathView;
-        use crate::ui::context::panel::{ContextPane, place_indexed_path, place_references};
+        use crate::ui::inspection::{InspectionSource, place_indexed_path, place_references};
         let index = state.project_index().unwrap();
         let symbol = index.symbol_at("src/helper.rs", 1, "remote_only").unwrap();
         let panes = state.viewer.get_mut().inspection_mut();
         let list = index.references_for_address(&symbol.address).unwrap();
-        place_references(panes, ContextPane::Current, list);
+        place_references(panes, InspectionSource::After, list);
         match inspection {
             Inspection::References => ("helper::remote_only", "src/helper.rs:1", (19, 30)),
             Inspection::Paths => {
                 // A path click should retain the graph even with references for the same symbol.
                 let view = CallPathView::new(index.call_path_for(&symbol.address), &index);
-                place_indexed_path(panes, ContextPane::Current, view, &index);
+                place_indexed_path(panes, InspectionSource::After, view, &index);
                 // Call sites select the qualified call, references select just the name.
                 ("→", "helper.rs\nremote_only", (11, 31))
             }
         }
     }
 
-    fn check_context_jump(mut state: State, inspection: Inspection) {
-        use crate::ui::context::panel::ContextUiState;
+    fn check_inspection_jump(mut state: State, inspection: Inspection) {
+        use crate::ui::tool_dock::ToolDockState;
         let ctx = egui::Context::default();
         state.remember(3);
         state.select_file(0);
@@ -846,7 +847,7 @@ pub(super) mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| state.show_context(ui, &mut ContextUiState::default()),
+                |ui| state.show_tool_dock(ui, &mut ToolDockState::default()),
             )
         };
         let click = |state: &State, pos| {
@@ -907,7 +908,7 @@ pub(super) mod tests {
             jumps.push((usage, "src/main.rs", 3, Some((4, 24))));
         }
         for (label, path, line, span) in jumps {
-            let pos = row(&state, label).expect("Context link");
+            let pos = row(&state, label).expect("Inspection link");
             let preview = matches!(inspection, Inspection::Paths) && label == usage;
             let index = state.project_index().unwrap();
             if preview {
@@ -919,10 +920,10 @@ pub(super) mod tests {
             let Some(crate::ui::text_view::PatchNavigation::File { file, .. }) =
                 state.take_navigation(3)
             else {
-                panic!("cross-file Context jump")
+                panic!("cross-file inspection jump")
             };
             let dest = state
-                .jump_view(crate::ui::context::panel::ContextPane::Current, file)
+                .jump_view(crate::ui::inspection::InspectionSource::After, file)
                 .unwrap();
             if matches!(inspection, Inspection::Paths) {
                 state
@@ -941,12 +942,12 @@ pub(super) mod tests {
                 );
             }
             assert!(
-                state.has_review_context(),
-                "Context hidden while opening {path}"
+                state.has_review_source(),
+                "Inspection hidden while opening {path}"
             );
             assert!(
                 row(&state, usage).is_some(),
-                "Context result missing while opening {path}"
+                "Inspection result missing while opening {path}"
             );
             for _ in 0..200 {
                 state.poll_browser(&ctx);
@@ -966,7 +967,7 @@ pub(super) mod tests {
             assert!(state.viewer.get_mut().initial_line.is_none());
             assert!(
                 row(&state, usage).is_some(),
-                "Context result missing after opening {path}"
+                "Inspection result missing after opening {path}"
             );
         }
         state.select_file(0);
@@ -1020,7 +1021,7 @@ pub(super) mod tests {
         let origin = state.snapshot().unwrap();
         let dest = state
             .jump_view(
-                crate::ui::context::panel::ContextPane::Current,
+                crate::ui::inspection::InspectionSource::After,
                 crate::shell::PullFile {
                     path: "src/helper.rs".into(),
                     line: 1,

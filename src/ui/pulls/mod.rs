@@ -555,11 +555,11 @@ impl State {
 
     // Available before the asynchronously prepared symbol index.
     pub(super) fn before_oid(&self) -> Option<&str> {
-        self.original_path()?;
+        self.before_path()?;
         Some(&self.changes()?.revisions.before_oid)
     }
 
-    pub(super) fn original_path(&self) -> Option<&str> {
+    pub(super) fn before_path(&self) -> Option<&str> {
         if self.visit.pending.is_some() || self.browser.target.is_some() {
             return None;
         }
@@ -580,18 +580,18 @@ impl State {
             .filter(|c| matches!(c, SourceDocument::Diff { .. }))
     }
 
-    pub(super) fn has_review_context(&self) -> bool {
+    pub(super) fn has_review_source(&self) -> bool {
         self.review_document().is_some() || self.viewer.borrow().has_project_inspection()
     }
 
-    pub(super) fn take_context_request(&self) -> bool {
-        self.viewer.borrow_mut().take_context_request()
+    pub(super) fn take_inspection_request(&self) -> bool {
+        self.viewer.borrow_mut().take_inspection_request()
     }
 
-    pub(super) fn show_context(
+    pub(super) fn show_tool_dock(
         &self,
         ui: &mut egui::Ui,
-        state: &mut super::context::panel::ContextUiState,
+        state: &mut super::tool_dock::ToolDockState,
     ) {
         use crate::ui::type_hover::Phase;
         let mut viewer = self.viewer.borrow_mut();
@@ -600,7 +600,7 @@ impl State {
             self.project_phase(crate::ui::app::PROGRESS_SHOW_DELAY),
             Some(Phase::Preparing | Phase::Indexing | Phase::Analyzing(_))
         );
-        viewer.show_context(ui, self.review_document(), state, processing.into());
+        viewer.show_tool_dock(ui, self.review_document(), state, processing.into());
     }
 
     fn select_file(&mut self, i: usize) {
@@ -3013,20 +3013,20 @@ mod tests {
 
     #[test]
     fn empty_patch_keeps_both_tools_available() {
-        use crate::ui::context::{dock::Tool, panel::ContextUiState};
+        use crate::ui::tool_dock::{DockTool, ToolDockState};
         let mut state = State::sample_with_patch("");
         state.file = Some(0);
-        assert!(state.has_review_context());
+        assert!(state.has_review_source());
         let ctx = egui::Context::default();
-        let mut layout = ContextUiState {
-            top: Some(Tool::Ai),
+        let mut layout = ToolDockState {
+            top: Some(DockTool::Ai),
             ..Default::default()
         };
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            state.show_context(ui, &mut layout);
+            state.show_tool_dock(ui, &mut layout);
         });
         output.textures_delta.clear();
-        for title in ["Context", "Chat 1"] {
+        for title in ["Inspection", "Chat 1"] {
             assert!(
                 output.shapes.iter().any(|shape| {
                     matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == title)
@@ -3037,7 +3037,7 @@ mod tests {
     }
 
     #[test]
-    fn pr_file_shows_context_column() {
+    fn pr_file_shows_tool_dock_mode() {
         use crate::ui::{Cmd, ReviewApp, fixtures};
         let ctx = egui::Context::default();
         let mut app = ReviewApp::new(None);
@@ -3063,7 +3063,7 @@ mod tests {
         )
         .textures_delta
         .clear();
-        assert!(app.context_handle_x.is_some());
+        assert!(app.dock_boundary_x.is_some());
     }
 
     #[test]

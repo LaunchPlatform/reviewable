@@ -192,21 +192,21 @@ const EXPLAIN_SELECTION: Story = Story {
     name: "Explain selection",
     make: || {
         Box::new(ExplainSelection {
-            quote: crate::ui::context::quotes::sample_selection(),
+            quote: crate::ui::ai::quotes::sample_selection(),
             visited: false,
         })
     },
 };
 
 struct ExplainSelection {
-    quote: crate::ui::context::quotes::Quote,
+    quote: crate::ui::ai::quotes::Quote,
     visited: bool,
 }
 
 impl StoryState for ExplainSelection {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.set_max_width(ui.available_width().min(340.));
-        if crate::ui::context::quotes::explain_block(ui, "Explain this selection.", &self.quote) {
+        if crate::ui::ai::quotes::explain_block(ui, "Explain this selection.", &self.quote) {
             self.visited = true;
         }
         if self.visited {
@@ -224,19 +224,19 @@ impl StoryState for Question {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.text_edit_multiline(&mut self.text);
         if let Some(source) = self.source {
-            let card = crate::ui::context::widgets::ChatAnnotation {
+            let card = crate::ui::ai::widgets::ChatAnnotation {
                 question: &self.text,
                 source,
                 collapsible: true,
             };
             self.visited |= card
                 .show(ui, |ui, disclosure| {
-                    crate::ui::context::widgets::answer(ui, disclosure, |ui| {
-                        crate::ui::context::widgets::thinking(
+                    crate::ui::ai::widgets::answer(ui, disclosure, |ui| {
+                        crate::ui::ai::widgets::thinking(
                             ui,
                             "Checked the fields on the key.",
                             &[],
-                            crate::ui::context::RequestStatus::Complete,
+                            crate::ui::ai::RequestStatus::Complete,
                         );
                         ui.label("The key is stored under name.");
                     });
@@ -244,7 +244,7 @@ impl StoryState for Question {
                 .inner
                 .is_some();
         } else {
-            crate::ui::context::widgets::bubble(ui, &self.text);
+            crate::ui::ai::widgets::bubble(ui, &self.text);
         }
         if self.visited {
             ui.monospace("cache.rs:43    let cache_id = key.name;");

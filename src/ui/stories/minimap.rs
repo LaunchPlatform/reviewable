@@ -93,15 +93,15 @@ impl Fixture {
         };
         let parsed = Arc::new(parse_unified(&diff_text));
         let (old_src, new_src) = reconstructed_sides(&parsed);
-        let new_side =
+        let after_highlights =
             crate::highlight::highlight_source("src/minimap_demo.rs", &new_src).map(Arc::new);
-        let old_side =
+        let before_highlights =
             crate::highlight::highlight_source("src/minimap_demo.rs", &old_src).map(Arc::new);
         let source = MinimapSourceKey::Diff {
             parsed,
             layout,
-            new_side,
-            old_side,
+            after_highlights,
+            before_highlights,
             shade: Shade::Dark,
         };
         let mode = match layout {
@@ -199,7 +199,7 @@ impl StoryState for Fixture {
                 },
             };
             let props = MinimapProps {
-                annotations: &[anchor(0, 14, 1), anchor(crate::ui::context::FIRST, 60, 0)],
+                annotations: &[anchor(0, 14, 1), anchor(crate::ui::ai::FIRST, 60, 0)],
                 alternate: None,
                 unified_to_split: None,
                 reveal: self.mode.resting_reveal(),
@@ -225,7 +225,7 @@ impl StoryState for Fixture {
                     MinimapEvent::JumpToAnnotation { row, key } => {
                         self.scroll_fraction =
                             crate::count_f32(crate::idx(row)) / crate::count_f32(total_rows);
-                        let kind = if crate::ui::context::is_note(key) {
+                        let kind = if crate::ui::ai::is_note(key) {
                             "AI annotation"
                         } else {
                             "review comment"

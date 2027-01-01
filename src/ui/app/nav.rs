@@ -1471,7 +1471,7 @@ impl crate::ui::ReviewApp {
 
     /// Paints a compact floating exit pill at the lower-right of the code column while
     /// Fullscreen is active. Sticky scope headers occupy the top of that column, and
-    /// the context column owns the right side, including its hide and expand buttons.
+    /// the tool dock owns the right side, including its hide and expand buttons.
     pub(super) fn paint_fullscreen_chip(
         &self,
         ui: &mut egui::Ui,
@@ -2568,7 +2568,7 @@ mod tests {
     #[test]
     fn zen_after_asking_resumes_at_the_last_selected_line() {
         let ctx = egui::Context::default();
-        crate::ui::context::select_fixture_model(&ctx);
+        crate::ui::ai::select_fixture_model(&ctx);
         crate::ui::kit::install_fonts(&ctx);
         let mut app = test_app();
         run_sized_frame(&ctx, &mut app, 800., vec![], 1.);
@@ -4240,13 +4240,13 @@ mod tests {
     #[test]
     fn fullscreen_hides_top_bar_and_sidebars_while_preserving_panel_state() {
         let mut app = test_app();
-        app.context_ui.open = true;
+        app.tool_dock.open = true;
         app.sidebar_width = 290.0;
         app.tool_dock_width = 370.0;
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
 
-        // Normal Zen frame paints top bar, left sidebar, and right Context handle.
+        // Normal Zen frame paints top bar, left sidebar, and dock boundary.
         let input = egui::RawInput {
             screen_rect: Some(screen),
             time: Some(1.0),
@@ -4259,11 +4259,11 @@ mod tests {
             "left sidebar visible before fullscreen"
         );
         assert!(
-            app.context_handle_x.is_some(),
-            "right Context sidebar visible before fullscreen"
+            app.dock_boundary_x.is_some(),
+            "tool dock visible before fullscreen"
         );
 
-        // Enter Fullscreen: top bar and left sidebar hide. Context stays at its width.
+        // Enter Fullscreen: top bar and left sidebar hide. The tool dock keeps its width.
         app.toggle_fullscreen();
         assert!(app.is_fullscreen());
         let mut output = ctx.run_ui(input.clone(), |ui| app.paint_ui(ui));
@@ -4274,16 +4274,16 @@ mod tests {
             "left sidebar hidden in Fullscreen: {}",
             app.left_handle_x
         );
-        let context_x = app
-            .context_handle_x
-            .expect("Context column stays visible in Fullscreen");
+        let dock_x = app
+            .dock_boundary_x
+            .expect("Tool dock stays visible in Fullscreen");
         assert!(
-            (context_x - (1280.0 - 370.0)).abs() < 2.0,
-            "Context keeps its width, divider at {context_x}"
+            (dock_x - (1280.0 - 370.0)).abs() < 2.0,
+            "Tool dock keeps its width, divider at {dock_x}"
         );
         assert!(
-            full_text.iter().any(|text| text == "Context"),
-            "Context column is painted in Fullscreen, got {full_text:?}"
+            full_text.iter().any(|text| text == "Inspection"),
+            "Tool dock is painted in Fullscreen, got {full_text:?}"
         );
         // The exit pill is hidden on its sizing pass. The next frame places it.
         let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
@@ -4294,13 +4294,13 @@ mod tests {
             .find(|(text, _)| text == "Fullscreen · F")
             .map(|(_, rect)| *rect)
             .expect("Fullscreen exit pill is painted");
-        let context_label = rects
+        let inspection_label = rects
             .iter()
-            .find(|(text, _)| text == "Context")
+            .find(|(text, _)| text == "Inspection")
             .map(|(_, rect)| *rect)
-            .expect("Context title is painted");
-        assert_exit_pill_sits_in_the_code_corner(chip, context_label, context_x, screen);
-        assert!(app.context_ui.open, "Context open state preserved");
+            .expect("Inspection title is painted");
+        assert_exit_pill_sits_in_the_code_corner(chip, inspection_label, dock_x, screen);
+        assert!(app.tool_dock.open, "Tool dock open state preserved");
         assert!((app.sidebar_width - 290.0).abs() < f32::EPSILON);
         assert!((app.tool_dock_width - 370.0).abs() < f32::EPSILON);
 
@@ -4321,21 +4321,21 @@ mod tests {
         let mut output = ctx.run_ui(restored, |ui| app.paint_ui(ui));
         output.textures_delta.clear();
         assert!(app.left_handle_x > 100.0);
-        assert!(app.context_handle_x.is_some());
+        assert!(app.dock_boundary_x.is_some());
     }
 
     fn assert_exit_pill_sits_in_the_code_corner(
         chip: egui::Rect,
-        context_label: egui::Rect,
-        context_x: f32,
+        inspection_label: egui::Rect,
+        dock_x: f32,
         screen: egui::Rect,
     ) {
         assert!(
-            chip.right() < context_x - 4.0,
-            "exit pill {chip:?} covers the context column, which starts at {context_x}"
+            chip.right() < dock_x - 4.0,
+            "exit pill {chip:?} covers the tool dock, which starts at {dock_x}"
         );
         assert!(
-            chip.left() > context_x * 0.5,
+            chip.left() > dock_x * 0.5,
             "exit pill should sit on the right of the code column, got {chip:?}"
         );
         assert!(
@@ -4343,12 +4343,12 @@ mod tests {
             "exit pill should sit at the bottom of the code column, got {chip:?}"
         );
         assert!(
-            context_label.left() + 1.0 > context_x,
-            "Context title {context_label:?} should stay in the column past {context_x}"
+            inspection_label.left() + 1.0 > dock_x,
+            "Inspection title {inspection_label:?} should stay in the column past {dock_x}"
         );
         assert!(
-            !chip.intersects(context_label),
-            "exit pill {chip:?} overlaps the Context title {context_label:?}"
+            !chip.intersects(inspection_label),
+            "exit pill {chip:?} overlaps the Inspection title {inspection_label:?}"
         );
     }
 
@@ -4458,8 +4458,8 @@ mod tests {
             "Fullscreen should keep the diff rows, got {full:?}"
         );
         assert!(
-            full.iter().any(|text| text == "Context"),
-            "Fullscreen should keep the context column, got {full:?}"
+            full.iter().any(|text| text == "Inspection"),
+            "Fullscreen should keep the tool dock, got {full:?}"
         );
         let full_viewport = app.code.viewport.expect("Fullscreen paints the code");
         assert!(
@@ -4623,7 +4623,7 @@ mod tests {
     #[test]
     fn exiting_os_fullscreen_externally_exits_fullscreen_and_restores_chrome() {
         let mut app = test_app();
-        app.context_ui.open = true;
+        app.tool_dock.open = true;
         let ctx = egui::Context::default();
 
         // Enter Fullscreen and observe OS fullscreen confirmation.
@@ -5942,7 +5942,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = split_test_app();
         let _ = paint_split_frame(&ctx, &mut app, 1.0, Vec::new());
-        crate::ui::context::deleted(&ctx, 2, 2);
+        crate::ui::ai::deleted(&ctx, 2, 2);
         let _ = paint_split_frame(&ctx, &mut app, 1.1, Vec::new());
         let output = paint_split_frame(&ctx, &mut app, 1.2, Vec::new());
         let track = app.code.split_track.unwrap();
@@ -5972,7 +5972,7 @@ mod tests {
         let mut app = split_test_app();
         let _ = paint_split_frame(&ctx, &mut app, 1.0, Vec::new());
         let initial = app.code.split_dividers[0];
-        crate::ui::context::whole(&ctx);
+        crate::ui::ai::whole(&ctx);
         let _ = paint_split_frame(&ctx, &mut app, 1.1, Vec::new());
         let _ = paint_split_frame(&ctx, &mut app, 1.2, Vec::new());
         assert_eq!(app.code.ai_annotations.len(), 1);

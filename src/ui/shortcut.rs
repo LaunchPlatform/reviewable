@@ -100,7 +100,7 @@ impl CommandKey {
         }
     }
 
-    /// Empty Context pane: how to underline a name and jump to it.
+    /// Empty inspection pane: how to underline a name and jump to it.
     pub(in crate::ui) fn hold_to_jump(self) -> &'static str {
         match self {
             Self::Ctrl => {

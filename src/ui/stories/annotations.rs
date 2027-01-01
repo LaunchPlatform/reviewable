@@ -7,15 +7,15 @@ use crate::ui::kit::{
 };
 use egui::{Align2, Color32, FontId, RichText, Stroke, Ui, vec2};
 
-pub(super) mod context;
 mod diagrams;
 mod review;
+pub(super) mod tool_dock;
 
 use crate::ui::inline_annotations::thread::{
     self, Anchor, Collapsed, annotation_question, composer, green, red,
 };
 
-use crate::ui::context::models::ModelRegistry;
+use crate::ui::ai::models::ModelRegistry;
 
 const EXPLANATION_MODEL: &str = "Example Local";
 const FOLLOW_UP_MODEL: &str = "Example Fast";
@@ -33,7 +33,7 @@ impl StoryState for Question {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let (_, send) =
             annotation_question(ui, &mut self.draft, "Ask a question…", |ui, ready| {
-                crate::ui::context::model_actions(ui, &mut self.selected, ready, &self.models)
+                crate::ui::ai::model_actions(ui, &mut self.selected, ready, &self.models)
             });
         if send {
             self.sent = std::mem::take(&mut self.draft);
@@ -69,7 +69,7 @@ impl StoryState for Identity {
 struct Suggestion;
 impl StoryState for Suggestion {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        crate::ui::context::annotations::example(ui, |ui| {
+        crate::ui::ai::annotations::example(ui, |ui| {
             let line = code_line(ui, 8, "let old = cache.take();", None);
             (line, at_code_start(ui))
         });
@@ -611,8 +611,8 @@ impl Example {
                     AFTER_LINE.line.into(),
                     crate::diff::SourceSide::After,
                 );
-                if !crate::ui::context::has_available_model(ui.ctx()) {
-                    crate::ui::context::select_fixture_model(ui.ctx());
+                if !crate::ui::ai::has_available_model(ui.ctx()) {
+                    crate::ui::ai::select_fixture_model(ui.ctx());
                 }
                 draft.mode = crate::ui::inline_annotations::initial_mode(ui.ctx());
                 draft.delivery = crate::shell::Delivery::Ready;
@@ -796,7 +796,7 @@ impl Conversation {
             View::provider(ui, AnnotationSource::Ai);
             model(ui);
             thread::header_tools(ui, |ui| {
-                crate::ui::context::widgets::ai_actions(
+                crate::ui::ai::widgets::ai_actions(
                     ui,
                     actions,
                     &mut self.collapsed,
@@ -814,7 +814,7 @@ impl Conversation {
             (self.mode == Mode::Editing).then_some(self.draft.as_str()),
             &self.draft,
         );
-        let (button, activated) = crate::ui::context::widgets::ai_reply(ui, actions, label);
+        let (button, activated) = crate::ui::ai::widgets::ai_reply(ui, actions, label);
         if activated {
             self.collapsed = false;
             self.mode = if self.mode != Mode::Editing {
@@ -843,7 +843,7 @@ impl Conversation {
                 .iter()
                 .find(|(_, name)| *name == self.model)
                 .map_or(0, |(id, _)| *id);
-            let send = crate::ui::context::model_actions(ui, &mut selected, ready, &models);
+            let send = crate::ui::ai::model_actions(ui, &mut selected, ready, &models);
             if let Some((_, name)) = options.into_iter().find(|(id, _)| *id == selected) {
                 self.model = name;
             }
@@ -911,7 +911,7 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
         }
         Format::Pending => {
             ui.colored_label(accent(ui), "You   Why clone the tree here?");
-            crate::ui::context::widgets::pending_reply(ui);
+            crate::ui::ai::widgets::pending_reply(ui);
         }
         Format::Upstream => {}
         Format::Brief | Format::Combined | Format::Diff(_) => {

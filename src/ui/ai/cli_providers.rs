@@ -1102,7 +1102,7 @@ mod tests {
 
     #[test]
     fn two_models_share_one_provider_row() {
-        use crate::ui::context::{models, with};
+        use crate::ui::ai::{models, with};
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         with(&ctx, |s| {
@@ -1209,7 +1209,7 @@ mod tests {
 
     #[test]
     fn saved_models_distinguish_a_missing_model_from_a_signed_out_account() {
-        use crate::ui::context::{models, with};
+        use crate::ui::ai::{models, with};
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let labels = || {

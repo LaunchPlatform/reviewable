@@ -10,7 +10,7 @@ use crate::ui::RepositorySession;
 use crate::ui::SourceDocument;
 use crate::ui::commits::CommitClick;
 use crate::ui::commits::CommitSelection;
-use crate::ui::context::panel::ContextPane;
+use crate::ui::inspection::InspectionSource;
 
 /// Initial number of commits loaded for a branch in the Git sidebar tab.
 const INITIAL_COMMITS_LIMIT: usize = 200;
@@ -994,7 +994,7 @@ fn build_session(
         swift_package,
         swift_build_description,
         center,
-        context: crate::ui::context::panel::ContextPanes::default(),
+        inspections: crate::ui::inspection::InspectionPanes::default(),
         highlights: None,
         scope_cache: None,
         highlight_line: None,
@@ -1634,7 +1634,7 @@ impl crate::ui::ReviewApp {
             session.syntax_index = None;
             session.index_ready = false;
             session.before_index = None;
-            session.context = crate::ui::context::panel::ContextPanes::default();
+            session.inspections = crate::ui::inspection::InspectionPanes::default();
             self.hover = None;
             self.occurrence = None;
             self.edge_cursor = None;
@@ -1796,12 +1796,12 @@ impl crate::ui::ReviewApp {
         line: Option<u32>,
         column: Option<u32>,
         role: NameRole,
-        pane: Option<ContextPane>,
+        pane: Option<InspectionSource>,
     ) -> CursorInfo {
         let Some(session) = &self.session else {
             return empty_cursor(name, file, IndexStatus::Ready);
         };
-        let pane = pane.unwrap_or(ContextPane::Current);
+        let pane = pane.unwrap_or(InspectionSource::After);
         let Some(index) = session.index_for(pane) else {
             return empty_cursor(name, file, IndexStatus::Pending);
         };
@@ -1814,12 +1814,12 @@ impl crate::ui::ReviewApp {
         name: &str,
         path: &str,
         line: u32,
-        pane: Option<ContextPane>,
+        pane: Option<InspectionSource>,
     ) -> CursorInfo {
         let Some(session) = &self.session else {
             return empty_cursor(name, path, IndexStatus::Ready);
         };
-        let side = pane.unwrap_or(ContextPane::Current);
+        let side = pane.unwrap_or(InspectionSource::After);
         let Some(index) = session.index_for(side) else {
             return empty_cursor(name, path, IndexStatus::Pending);
         };

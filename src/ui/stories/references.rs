@@ -1,4 +1,4 @@
-//! References list stories. The rows are the uses Context draws for one symbol.
+//! References list stories. The rows are the uses Inspection draws for one symbol.
 
 use super::Story;
 use super::StoryState;
@@ -164,7 +164,7 @@ impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(format!("Last: {}", self.last));
-            crate::ui::context::widgets::test_filter(ui);
+            crate::ui::ai::widgets::test_filter(ui);
         });
         let report = crate::ui::references::show(ui, &ReferenceProps { list: &self.list });
         if let Some(event) = report.events.last() {

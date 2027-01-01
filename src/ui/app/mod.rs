@@ -116,7 +116,7 @@ impl super::ReviewApp {
             sidebar_tab: SidebarTab::Pulls,
             pulls: super::pulls::State::default(),
             diff_mode: DiffMode::Unified,
-            context_ui: super::context::panel::ContextUiState::default(),
+            tool_dock: super::tool_dock::ToolDockState::default(),
             jump: None,
             picker: None,
             picker_wait: None,
@@ -153,7 +153,7 @@ impl super::ReviewApp {
             deferred_layout_scroll: None,
             split_path: String::new(),
             left_handle_x: f32::NAN,
-            context_handle_x: None,
+            dock_boundary_x: None,
             jump_span: None,
             edge_cursor: None,
             before_edge: None,
@@ -230,7 +230,7 @@ impl super::ReviewApp {
             document: self.menu_document(),
             wrap: self.line_wrap == super::text_view::LineWrap::Wrap,
             sidebar: !self.sidebar_hidden,
-            context: self.menu_context(),
+            tool_panels: self.menu_tool_panels(),
             review: self.in_review(),
             nav: self.nav_mode,
         };
@@ -512,8 +512,8 @@ impl super::ReviewApp {
             return ToolbarOffer::default();
         };
         let pane = hit
-            .context_pane
-            .unwrap_or(super::context::panel::ContextPane::Current);
+            .inspection_source
+            .unwrap_or(super::inspection::InspectionSource::After);
         let Some(index) = session.index_for(pane) else {
             return ToolbarOffer::default();
         };
@@ -535,8 +535,8 @@ impl super::ReviewApp {
             return Vec::new();
         };
         let pane = hover
-            .context_pane
-            .unwrap_or(super::context::panel::ContextPane::Current);
+            .inspection_source
+            .unwrap_or(super::inspection::InspectionSource::After);
         let Some(index) = session.index_for(pane) else {
             return Vec::new();
         };
@@ -628,7 +628,7 @@ pub(super) fn hover_hit(hit: &super::IdentHit, offer: ToolbarOffer) -> super::te
         },
         column: hit.column,
         role: hit.role,
-        context_pane: hit.context_pane,
+        inspection_source: hit.inspection_source,
     }
 }
 
@@ -754,12 +754,12 @@ pub(super) fn pin_washes<'a>(
     pins: &[super::SymbolPin],
     path: &str,
     source: impl Fn(
-        super::context::panel::ContextPane,
+        super::inspection::InspectionSource,
     ) -> Option<(&'a crate::symbols::SymbolIndex, &'a str)>,
 ) -> Vec<super::PinWash> {
-    use super::context::panel::ContextPane;
+    use super::inspection::InspectionSource;
     let mut washes = Vec::new();
-    for pane in [ContextPane::Current, ContextPane::Before] {
+    for pane in [InspectionSource::After, InspectionSource::Before] {
         let Some((index, file)) = source(pane) else {
             continue;
         };
@@ -823,7 +823,7 @@ pub(super) fn apply_menu(
             line,
             column,
             role,
-            context_pane,
+            inspection_source,
         } => {
             cmds.push(Cmd::CallPath {
                 name,
@@ -831,7 +831,7 @@ pub(super) fn apply_menu(
                 line,
                 column,
                 role,
-                context_pane,
+                inspection_source,
             });
         }
         MenuPick::References {
@@ -840,7 +840,7 @@ pub(super) fn apply_menu(
             line,
             column,
             role,
-            context_pane,
+            inspection_source,
         } => {
             cmds.push(Cmd::References {
                 name,
@@ -848,7 +848,7 @@ pub(super) fn apply_menu(
                 line,
                 column,
                 role,
-                context_pane,
+                inspection_source,
             });
         }
         MenuPick::Open {
@@ -858,7 +858,7 @@ pub(super) fn apply_menu(
             column,
             new_tab,
             role,
-            context_pane,
+            inspection_source,
         } => {
             let from_diff = matches!(center, Some(SourceDocument::Diff { .. }));
             cmds.push(Cmd::Goto {
@@ -869,7 +869,7 @@ pub(super) fn apply_menu(
                 from_diff,
                 new_tab,
                 role,
-                context_pane,
+                inspection_source,
             });
         }
         MenuPick::Pin {
@@ -1205,10 +1205,10 @@ impl super::ReviewApp {
             })
     }
 
-    fn context_column(&self) -> layout::ToolDockMode {
-        if self.context_ui.open && self.context_ui.expanded {
+    fn tool_dock_mode(&self) -> layout::ToolDockMode {
+        if self.tool_dock.open && self.tool_dock.expanded {
             layout::ToolDockMode::Expanded
-        } else if self.context_ui.open {
+        } else if self.tool_dock.open {
             layout::ToolDockMode::Open
         } else {
             layout::ToolDockMode::Collapsed
@@ -1217,16 +1217,16 @@ impl super::ReviewApp {
 
     /// Code column while Fullscreen is active. The exit chip anchors to its
     /// lower-right, and the progress pill sits just above that chip, so neither covers
-    /// Context or the floating scope headers at the top of the code.
-    /// When Context is expanded it covers the window, and the anchor is the whole area.
+    /// the tool dock or the floating scope headers at the top of the code.
+    /// When a tool panel is expanded it covers the window, and the anchor is the whole area.
     fn fullscreen_anchor(&self, area: egui::Rect) -> egui::Rect {
-        if let Some(context_x) = self.context_handle_x
-            && context_x - area.left() > 8.0
+        if let Some(dock_x) = self.dock_boundary_x
+            && dock_x - area.left() > 8.0
         {
-            return egui::Rect::from_min_max(area.left_top(), egui::pos2(context_x, area.bottom()));
+            return egui::Rect::from_min_max(area.left_top(), egui::pos2(dock_x, area.bottom()));
         }
         let widths =
-            layout::fullscreen_widths(area.width(), self.tool_dock_width, self.context_column());
+            layout::fullscreen_widths(area.width(), self.tool_dock_width, self.tool_dock_mode());
         let center = workspace_rects(area, &widths).document;
         if center.width() > 8.0 { center } else { area }
     }
@@ -1263,40 +1263,40 @@ impl super::ReviewApp {
         let reviewing_file = matches!(
             self.tabs.active().view.kind,
             crate::shell::ViewKind::PullDiff(n) if self.pulls.number() == Some(n)
-        ) && self.pulls.has_review_context();
-        if reviewing_file && self.pulls.take_context_request() {
-            self.context_ui
-                .reveal(crate::ui::context::dock::Tool::Context);
+        ) && self.pulls.has_review_source();
+        if reviewing_file && self.pulls.take_inspection_request() {
+            self.tool_dock
+                .reveal(crate::ui::tool_dock::DockTool::Inspection);
         }
         let page_only = page.is_some()
             && !reviewing_file
-            && self.context_ui.windows == super::context::dock::Windows::None
-            && !super::context::quotes::chat_open(ui.ctx());
-        let context_column = if page_only {
+            && self.tool_dock.windows == super::tool_dock::DetachedTools::None
+            && !super::ai::quotes::chat_open(ui.ctx());
+        let tool_dock_mode = if page_only {
             layout::ToolDockMode::Collapsed
         } else {
-            self.context_column()
+            self.tool_dock_mode()
         };
         let hide_sidebar = self.is_fullscreen() || self.sidebar_hidden;
         let widths = if hide_sidebar {
-            layout::fullscreen_widths(area.width(), self.tool_dock_width, context_column)
+            layout::fullscreen_widths(area.width(), self.tool_dock_width, tool_dock_mode)
         } else {
             workspace_widths(
                 area.width(),
                 self.sidebar_width,
                 self.tool_dock_width,
-                context_column,
+                tool_dock_mode,
             )
         };
         let rects = workspace_rects(area, &widths);
-        super::context::quotes::page_bounds(ui, rects.document, page_only.then_some(area.right()));
+        super::ai::quotes::page_bounds(ui, rects.document, page_only.then_some(area.right()));
         self.left_handle_x = if hide_sidebar {
             area.left()
         } else {
             rects.sidebar.right()
         };
-        self.context_handle_x =
-            (self.context_ui.open && !self.context_ui.expanded).then_some(rects.tool_dock.left());
+        self.dock_boundary_x =
+            (self.tool_dock.open && !self.tool_dock.expanded).then_some(rects.tool_dock.left());
         self.project_search.input_focused = false;
         if !hide_sidebar {
             self.paint_sidebar(ui, rects.sidebar, cmds, metrics);
@@ -1305,7 +1305,7 @@ impl super::ReviewApp {
         let (hit, editor_symbol) = if let Some(page) = page {
             let mut content = rects.document;
             if page_only {
-                self.context_handle_x = None;
+                self.dock_boundary_x = None;
                 content.set_right(area.right());
                 if !hide_sidebar {
                     ui.painter().vline(
@@ -1329,7 +1329,7 @@ impl super::ReviewApp {
                 });
             });
             if page_only {
-                metrics.center = start.elapsed();
+                metrics.document = start.elapsed();
                 ui.advance_cursor_after_rect(area);
                 return None;
             }
@@ -1337,16 +1337,16 @@ impl super::ReviewApp {
         } else {
             self.paint_document_area(ui, rects.document, scroll, pulse, open_path, cmds)
         };
-        metrics.center = start.elapsed();
+        metrics.document = start.elapsed();
         let start = metrics.clock();
         let mut node_hover = None;
         column_ui(ui, rects.tool_dock, "tool-dock", |ui| {
             if reviewing_file {
-                self.pulls.show_context(ui, &mut self.context_ui);
+                self.pulls.show_tool_dock(ui, &mut self.tool_dock);
             } else {
-                node_hover = events::show_context(
+                node_hover = events::show_tool_dock(
                     ui,
-                    &mut self.context_ui,
+                    &mut self.tool_dock,
                     self.index_wait.as_ref(),
                     self.analysis_wait
                         .as_ref()
@@ -1358,7 +1358,7 @@ impl super::ReviewApp {
                 );
             }
         });
-        metrics.context = start.elapsed();
+        metrics.tool_dock = start.elapsed();
         self.occurrence = node_hover
             .as_deref()
             .map(crate::shell::symbol_name_from_node)
@@ -1425,7 +1425,10 @@ impl super::ReviewApp {
                     cmds,
                     tab_id,
                     occurrence: occurrence.as_deref(),
-                    mark_pane: self.hover.as_ref().and_then(|hover| hover.context_pane),
+                    mark_pane: self
+                        .hover
+                        .as_ref()
+                        .and_then(|hover| hover.inspection_source),
                     symbol_marks: &symbol_marks,
                     pin_washes: &pin_washes,
                     pins: &pins,
@@ -1477,9 +1480,9 @@ impl super::ReviewApp {
     fn editor_symbol(&self, hit: &super::IdentHit) -> Option<String> {
         let session = self.session.as_ref()?;
         let pane = hit
-            .context_pane
-            .unwrap_or(super::context::panel::ContextPane::Current);
-        super::context::panel::call_path_in(&session.context, pane)?;
+            .inspection_source
+            .unwrap_or(super::inspection::InspectionSource::After);
+        super::inspection::call_path_in(&session.inspections, pane)?;
         let index = session.index_for(pane)?;
         let file = session.source_path(pane, &hit.file);
         index.symbol_address(file, hit.line?, hit.column?, &hit.name)
@@ -1502,7 +1505,7 @@ impl super::ReviewApp {
     ) {
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
         let hide_sidebar = self.is_fullscreen() || self.sidebar_hidden;
-        if !self.context_ui.expanded {
+        if !self.tool_dock.expanded {
             if !hide_sidebar {
                 ui.painter()
                     .vline(rects.sidebar.right(), area.y_range(), stroke);
@@ -1511,7 +1514,7 @@ impl super::ReviewApp {
                 .vline(rects.tool_dock.left(), area.y_range(), stroke);
         }
         if !hide_sidebar
-            && !self.context_ui.expanded
+            && !self.tool_dock.expanded
             && let Some(x) = workspace_drag(
                 ui,
                 "sidebar-boundary",
@@ -1520,8 +1523,8 @@ impl super::ReviewApp {
         {
             self.sidebar_width = (x - area.left()).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
         }
-        if self.context_ui.open
-            && !self.context_ui.expanded
+        if self.tool_dock.open
+            && !self.tool_dock.expanded
             && let Some(x) = workspace_drag(
                 ui,
                 "dock-boundary",
@@ -1529,8 +1532,8 @@ impl super::ReviewApp {
             )
         {
             let side = if hide_sidebar { 0.0 } else { SIDEBAR_MIN };
-            let max_context = (area.width() - side - DOCUMENT_MIN).max(TOOL_DOCK_MIN);
-            self.tool_dock_width = clamp_width(area.right() - x, TOOL_DOCK_MIN, max_context);
+            let max_tool_dock = (area.width() - side - DOCUMENT_MIN).max(TOOL_DOCK_MIN);
+            self.tool_dock_width = clamp_width(area.right() - x, TOOL_DOCK_MIN, max_tool_dock);
         }
         ui.advance_cursor_after_rect(area);
     }
@@ -1605,7 +1608,7 @@ impl super::ReviewApp {
                 hit,
                 self.session
                     .as_ref()
-                    .and_then(|s| s.index_for(super::context::panel::ContextPane::Current))
+                    .and_then(|s| s.index_for(super::inspection::InspectionSource::After))
                     .and_then(|idx| idx.hover_client(&hit.file)),
             )
         {
@@ -1622,7 +1625,7 @@ impl super::ReviewApp {
                     from_diff,
                     new_tab: hit.new_tab,
                     role: hit.role,
-                    context_pane: hit.context_pane,
+                    inspection_source: hit.inspection_source,
                 });
             } else if ui.input(|i| i.pointer.primary_clicked()) {
                 cmds.push(Cmd::Focus {
@@ -1631,7 +1634,7 @@ impl super::ReviewApp {
                     line: hit.line,
                     column: hit.column,
                     role: hit.role,
-                    context_pane: hit.context_pane,
+                    inspection_source: hit.inspection_source,
                 });
             }
         }
@@ -1651,7 +1654,7 @@ impl super::ReviewApp {
                 index: self
                     .session
                     .as_ref()
-                    .and_then(|s| s.index_for(super::context::panel::ContextPane::Current)),
+                    .and_then(|s| s.index_for(super::inspection::InspectionSource::After)),
                 phase,
             },
             hover_hit,
@@ -1785,7 +1788,7 @@ impl super::ReviewApp {
                 self.pulls.update_visit(tab.id, &mut tab.view);
                 self.pulls
                     .poll_images(ctx, n, &self.preferences.settings().image_repos);
-                // Context polling can install a file from the review tree.
+                // PR source polling can install a file from the review tree.
                 self.pulls
                     .poll_source_index(ctx, &session.root, session.trust);
                 action = self.pulls.poll_file_preview(ctx, tab.id, n, settings);
@@ -1936,7 +1939,7 @@ impl super::ReviewApp {
         }
         let jump = self.prepare_frame_jump(ui.ctx());
         let fullscreen = self.is_fullscreen();
-        if !fullscreen && !self.context_ui.expanded {
+        if !fullscreen && !self.tool_dock.expanded {
             let start = metrics.clock();
             egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
             metrics.top = start.elapsed();
@@ -1945,8 +1948,8 @@ impl super::ReviewApp {
             self.paint_status_bar(ui, &mut cmds);
             metrics.status = start.elapsed();
         }
-        if !self.context_ui.expanded {
-            super::context::console::drawer(ui, &mut self.console_open);
+        if !self.tool_dock.expanded {
+            super::ai::console::drawer(ui, &mut self.console_open);
         }
         let area = ui.available_rect_before_wrap();
         super::appearance::paint_column_ground(ui, area);
@@ -1959,7 +1962,7 @@ impl super::ReviewApp {
             .draft
             .as_ref()
             .is_some_and(|draft| draft.source == crate::shell::DraftSource::Zen);
-        self.prepare_context(ui.ctx());
+        self.prepare_ai(ui.ctx());
         let hit = self.paint_columns(
             ui,
             area,
@@ -1968,8 +1971,8 @@ impl super::ReviewApp {
             open_path.as_deref(),
             &mut cmds,
         );
-        self.finish_context(ui.ctx());
-        if let Some(placement) = super::context::take_settings(ui.ctx()) {
+        self.finish_ai(ui.ctx());
+        if let Some(placement) = super::ai::take_settings(ui.ctx()) {
             cmds.push(events::page_command(
                 crate::shell::InternalPage::AiModels,
                 placement,
@@ -2048,17 +2051,17 @@ impl super::ReviewApp {
 
 impl eframe::App for super::ReviewApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        super::context::poll(ctx, &self.tabs);
+        super::ai::poll(ctx, &self.tabs);
         self.github.sync_pages(&self.tabs);
         self.github.poll(ctx);
         self.poll_background(ctx);
-        super::context::providers(ctx, self.session.as_ref().map(|s| s.root.as_path()));
+        super::ai::providers(ctx, self.session.as_ref().map(|s| s.root.as_path()));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.paint_ui(ui);
         super::copy_menu::show(ui.ctx());
-        super::context::quotes::finish(ui.ctx());
+        super::ai::quotes::finish(ui.ctx());
     }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
@@ -2150,7 +2153,7 @@ mod occurrence_hover_tests {
                         ..Default::default()
                     },
                     role: NameRole::Value,
-                    context_pane: None,
+                    inspection_source: None,
                 };
                 super::update_hover_toolbar(
                     ui,
@@ -2390,9 +2393,9 @@ mod occurrence_hover_tests {
             "    match input {",
             "        MinimapInput::Diff {",
             "            layout,",
-            "            new_side,",
-            "            old_side,",
-            "        } => render(layout, new_side, old_side),",
+            "            after_highlights,",
+            "            before_highlights,",
+            "        } => render(layout, after_highlights, before_highlights),",
             "        _ => (),",
             "    }",
             "}",
@@ -2400,7 +2403,11 @@ mod occurrence_hover_tests {
         let (mut app, source, _dir) = open_diff(&lines, 3, "            layout: mode,");
         let ctx = egui::Context::default();
         let _ = paint_washes(&mut app, &ctx, 0.1, None, &[]);
-        for (row, name) in [(3, "layout"), (4, "new_side"), (5, "old_side")] {
+        for (row, name) in [
+            (3, "layout"),
+            (4, "after_highlights"),
+            (5, "before_highlights"),
+        ] {
             let line = line_no(&source, lines[row]);
             let pointer = identifier_point(&app, line, lines[row], name);
             let (hit, _) = paint_washes(&mut app, &ctx, 0.2, Some(pointer), &[]);
@@ -2731,7 +2738,7 @@ mod status_bar_about_tests {
         let mut cmds = Vec::new();
         let output = ctx.run_ui(input, |ui| {
             egui::Panel::bottom("status").show(ui, |ui| app.status_bar(ui, &mut cmds));
-            crate::ui::context::console::drawer(ui, &mut app.console_open);
+            crate::ui::ai::console::drawer(ui, &mut app.console_open);
             if app.about == AboutState::Open {
                 super::events::about_window(ui, &mut cmds);
             }
@@ -2784,7 +2791,7 @@ mod status_bar_about_tests {
         let mut app = ReviewApp::new(None);
         app.console_open = true;
         let mut console_visible = |expanded| {
-            app.context_ui.expanded = expanded;
+            app.tool_dock.expanded = expanded;
             let mut texts = Vec::new();
             let output = ctx.run_ui(
                 egui::RawInput {
@@ -3866,7 +3873,7 @@ mod project_search_tests {
             vec![key_event(egui::Key::S, egui::Modifiers::ALT)],
         );
         assert!(app.sidebar_hidden);
-        app.context_ui.expanded = true;
+        app.tool_dock.expanded = true;
 
         let ctrl_shift = egui::Modifiers {
             ctrl: true,
@@ -3882,8 +3889,8 @@ mod project_search_tests {
         assert_eq!(app.sidebar_tab, SidebarTab::Search);
         assert!(!app.sidebar_hidden);
         assert!(
-            !app.context_ui.expanded,
-            "Ctrl+Shift+F must restore the sidebar if Context was expanded"
+            !app.tool_dock.expanded,
+            "Ctrl+Shift+F must restore the sidebar if a tool panel was expanded"
         );
         assert!(
             !app.search.find.is_open(),

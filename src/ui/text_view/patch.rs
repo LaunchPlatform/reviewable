@@ -9,7 +9,7 @@ use super::{
 use crate::symbols::SymbolIndex;
 use crate::ui::{
     CursorInfo,
-    context::panel::{self, ContextEvent, ContextPane},
+    inspection::{self as panel, InspectionEvent, InspectionSource},
 };
 use crate::ui::{FileHighlights, ScrollPolicy, ScrollRequest, worker::Worker};
 use std::sync::{
@@ -27,14 +27,14 @@ pub(super) struct ComparisonIndexes {
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) struct Jump {
-    pub(in crate::ui) pane: ContextPane,
+    pub(in crate::ui) pane: InspectionSource,
     pub(in crate::ui) line: u32,
     pub(in crate::ui) span: Option<(usize, usize)>,
 }
 
 impl Jump {
     #[cfg(test)]
-    fn definition(pane: ContextPane, line: u32) -> Self {
+    fn definition(pane: InspectionSource, line: u32) -> Self {
         Self {
             pane,
             line,
@@ -45,7 +45,7 @@ impl Jump {
 
 pub(in crate::ui) enum PatchNavigation {
     Dependency(Box<crate::shell::ViewSnapshot>),
-    DefinitionTab(ContextPane, crate::shell::PullFile),
+    DefinitionTab(InspectionSource, crate::shell::PullFile),
     File {
         file: crate::shell::PullFile,
         from: Option<u32>,
@@ -87,7 +87,7 @@ pub(in crate::ui) enum ReviewAccess {
 pub(in crate::ui) struct PatchState {
     pub(in crate::ui) initial_comment: Option<String>,
     pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
-    pub(in crate::ui) initial_pane: Option<ContextPane>,
+    pub(in crate::ui) initial_pane: Option<InspectionSource>,
     chrome: DocumentChrome,
     pub(in crate::ui) project: Option<Arc<SymbolIndex>>,
     pub(in crate::ui) interactive: std::sync::Weak<crate::analysis::hover::Client>,
@@ -119,7 +119,7 @@ pub(in crate::ui) struct PatchState {
     paint_jobs: [Option<Worker<Option<Arc<crate::highlight::Highlighted>>>>; 2],
     scope_job: Option<Worker<crate::scope_headers::SideScopes>>,
     indexes: ComparisonIndexes,
-    panes: panel::ContextPanes,
+    panes: panel::InspectionPanes,
     interactions: inspection::Interactions,
     // Paint consumes the scroll independently of the shell consuming the visit.
     // Replaying history schedules only the scroll.
@@ -157,7 +157,7 @@ impl PatchState {
         }
     }
 
-    pub(in crate::ui) fn inspection_mut(&mut self) -> &mut panel::ContextPanes {
+    pub(in crate::ui) fn inspection_mut(&mut self) -> &mut panel::InspectionPanes {
         &mut self.panes
     }
 
@@ -400,7 +400,7 @@ impl PatchState {
                 cmds: &mut cmds,
                 tab_id: *id,
                 occurrence: self.interactions.occurrence.as_deref(),
-                mark_pane: hover.and_then(|h| h.context_pane),
+                mark_pane: hover.and_then(|h| h.inspection_source),
                 symbol_marks: &marks,
                 pin_washes: &washes,
                 pins: &self.interactions.pins,
@@ -500,9 +500,9 @@ impl PatchState {
         }
         if self.chrome != super::DocumentChrome::Code {
             history.placeholder(ui, |ui| {
-                crate::ui::context::widgets::title(
+                crate::ui::ai::widgets::title(
                     ui,
-                    &crate::ui::context::widgets::Title {
+                    &crate::ui::ai::widgets::Title {
                         path,
                         notice: "",
                         change,
@@ -609,9 +609,9 @@ impl PatchState {
                             from: None,
                             jump: Jump {
                                 pane: if side == Some(0) {
-                                    ContextPane::Before
+                                    InspectionSource::Before
                                 } else {
-                                    ContextPane::Current
+                                    InspectionSource::After
                                 },
                                 line,
                                 span: None,
@@ -668,7 +668,7 @@ impl PatchState {
             && line > 0
         {
             self.jump = Some(Jump {
-                pane: self.initial_pane.take().unwrap_or(ContextPane::Current),
+                pane: self.initial_pane.take().unwrap_or(InspectionSource::After),
                 line,
                 span,
             });
@@ -679,10 +679,14 @@ impl PatchState {
         if let Some(hit) = hit
             && self.job.is_none()
         {
-            let pane = hit.context_pane.unwrap_or(ContextPane::Current);
+            let pane = hit.inspection_source.unwrap_or(InspectionSource::After);
             let (symbols, file) = match pane {
-                ContextPane::Current => (self.indexes.after.as_ref(), path),
-                ContextPane::Before => (&self.indexes.before, self.indexes.before_path.as_str()),
+                InspectionSource::After | InspectionSource::File => {
+                    (self.indexes.after.as_ref(), path)
+                }
+                InspectionSource::Before => {
+                    (&self.indexes.before, self.indexes.before_path.as_str())
+                }
             };
             let info =
                 CursorInfo::resolve(symbols, &hit.name, file, hit.line, hit.column, hit.role);
@@ -693,7 +697,7 @@ impl PatchState {
                 ui.ctx().request_repaint();
             }
             if hit.jump || hit.new_tab || ui.input(|i| i.pointer.primary_clicked()) {
-                panel::place_context_click(&mut self.panes, pane, info);
+                panel::place_inspection_click(&mut self.panes, pane, info);
             }
         }
     }
@@ -701,7 +705,7 @@ impl PatchState {
     // Full-context unified rows map directly to head lines, even in split mode.
     pub(in crate::ui) fn initial_hunk(&self, center: &SourceDocument) -> Option<usize> {
         let (line, _) = self.initial_line?;
-        if self.initial_pane != Some(ContextPane::Current) {
+        if self.initial_pane != Some(InspectionSource::After) {
             return None;
         }
         let SourceDocument::Diff { cache, .. } = center else {
@@ -865,7 +869,7 @@ impl PatchState {
     ) -> Option<ScrollRequest> {
         let Jump { pane, line, span } = self.jump.take()?;
         self.code.preview.source(center);
-        let side = Some(u8::from(pane == ContextPane::Current));
+        let side = Some(u8::from(pane != InspectionSource::Before));
         let find = |mode| super::diff_row_for_side_line(parsed, &cache.unified, line, mode, side);
         if self.mode() == DiffMode::Unified && find(DiffMode::Unified).is_none() {
             // Only a removed definition should reverse a closing pane.
@@ -900,11 +904,11 @@ impl PatchState {
         Some(ScrollRequest::range(row, row, ScrollPolicy::Center))
     }
 
-    pub(in crate::ui) fn show_context(
+    pub(in crate::ui) fn show_tool_dock(
         &mut self,
         ui: &mut egui::Ui,
         center: Option<&SourceDocument>,
-        state: &mut panel::ContextUiState,
+        state: &mut crate::ui::tool_dock::ToolDockState,
         processing_paths: crate::ui::kit::Toggle,
     ) {
         let (path, diff) = match center {
@@ -917,8 +921,8 @@ impl PatchState {
             // clicks through the same cross-file navigation as the first.
             _ => ("", None),
         };
-        let props = panel::ContextProps {
-            repo: Some(panel::ContextRepo {
+        let props = panel::InspectionProps {
+            repo: Some(panel::InspectionRepo {
                 panes: &self.panes,
                 index: &self.indexes.after,
                 index_ready: self.job.is_none(),
@@ -935,8 +939,11 @@ impl PatchState {
             .as_deref()
             .map(crate::shell::symbol_name_from_node)
             .map(str::to_owned);
+        if let Some(action) = report.dock_event {
+            state.on_event(&action);
+        }
         for event in report.events {
-            if event == ContextEvent::RefreshPath {
+            if event == InspectionEvent::RefreshPath {
                 self.panes.refresh_path();
                 continue;
             }
@@ -944,8 +951,8 @@ impl PatchState {
                 ui.ctx().request_repaint();
                 continue;
             }
-            if !state.on_event(&event)
-                && let ContextEvent::OpenSymbol {
+            if !state.apply_inspection(&event)
+                && let InspectionEvent::OpenSymbol {
                     pane,
                     line,
                     address,
@@ -953,11 +960,11 @@ impl PatchState {
                 } = event
             {
                 let index = match pane {
-                    ContextPane::Before => &self.indexes.before,
-                    ContextPane::Current => &self.indexes.after,
+                    InspectionSource::Before => &self.indexes.before,
+                    InspectionSource::After | InspectionSource::File => &self.indexes.after,
                 };
                 if let Some(symbol) = index.symbol_by_address(&address) {
-                    panel::activate_context_link(
+                    panel::activate_inspection_link(
                         &mut state.expanded,
                         &mut self.panes,
                         pane,
@@ -988,7 +995,7 @@ impl PatchState {
         if self.document != Some(id) {
             // A fresh viewer may already hold the inspection that led to this document.
             if self.document.is_some() {
-                self.panes = panel::ContextPanes::default();
+                self.panes = panel::InspectionPanes::default();
                 self.interactions = inspection::Interactions::default();
             }
             self.park_review();
@@ -1041,21 +1048,21 @@ impl PatchState {
             .is_some_and(|s| s.old.is_some() && s.old == s.new)
             && let Some(colors) = self.colors.as_mut()
         {
-            colors.old_side = colors.new_side.clone();
+            colors.before_highlights = colors.after_highlights.clone();
         }
     }
 
     fn start_colors(&mut self, ctx: &egui::Context, input: &Input) {
         let mut colors = FileHighlights {
             path: input.path.clone(),
-            new_side: None,
-            old_side: None,
+            after_highlights: None,
+            before_highlights: None,
         };
         for (old, slot) in [
-            (ContextPane::Current, &mut colors.new_side),
-            (ContextPane::Before, &mut colors.old_side),
+            (InspectionSource::After, &mut colors.after_highlights),
+            (InspectionSource::Before, &mut colors.before_highlights),
         ] {
-            if old == ContextPane::Before
+            if old == InspectionSource::Before
                 && input
                     .parsed
                     .sources
@@ -1077,14 +1084,14 @@ impl PatchState {
             }
             let side = input.clone();
             let unified = self.mode() == DiffMode::Unified;
-            let index = usize::from(old == ContextPane::Before);
+            let index = usize::from(old == InspectionSource::Before);
             let (view, publisher) = crate::highlight::Viewport::pair(ctx.clone());
             self.viewports[index] = Some(view);
             self.paint_jobs[index] =
                 Worker::queued(Priority::Visible, ctx.clone(), move |cancel| {
                     if let Some(blob) = side.blob(old) {
-                        let head = if unified && old == ContextPane::Before {
-                            side.blob(ContextPane::Current)
+                        let head = if unified && old == InspectionSource::Before {
+                            side.blob(InspectionSource::After)
                         } else {
                             None
                         };
@@ -1103,7 +1110,7 @@ impl PatchState {
                 .paint_jobs
                 .iter_mut()
                 .zip(&mut self.viewports)
-                .zip([&mut colors.new_side, &mut colors.old_side])
+                .zip([&mut colors.after_highlights, &mut colors.before_highlights])
             {
                 if let Some(result) = Worker::poll(job) {
                     *side = result.ok().flatten();
@@ -1152,16 +1159,16 @@ struct Input {
 }
 
 impl Input {
-    fn blob(&self, old: ContextPane) -> Option<&crate::highlight::Blob> {
+    fn blob(&self, old: InspectionSource) -> Option<&crate::highlight::Blob> {
         let sources = self.parsed.sources.as_ref()?;
-        if old == ContextPane::Before {
+        if old == InspectionSource::Before {
             sources.old.as_deref()
         } else {
             sources.new.as_deref()
         }
     }
-    fn path(&self, old: ContextPane) -> &str {
-        if old == ContextPane::Before {
+    fn path(&self, old: InspectionSource) -> &str {
+        if old == InspectionSource::Before {
             &self.before_path
         } else {
             &self.path
@@ -1172,7 +1179,7 @@ impl Input {
     // Missing lines may close a scope or string, so never join across a gap.
     fn fragments(
         &self,
-        old: ContextPane,
+        old: InspectionSource,
         cancel: &AtomicBool,
     ) -> Vec<(u32, Arc<crate::highlight::Blob>)> {
         let mut chunks: Vec<(u32, String)> = Vec::new();
@@ -1181,7 +1188,7 @@ impl Input {
             if cancel.load(Ordering::Relaxed) {
                 return Vec::new();
             }
-            if let Some(n) = if old == ContextPane::Before {
+            if let Some(n) = if old == InspectionSource::Before {
                 line.old_no
             } else {
                 line.new_no
@@ -1211,7 +1218,7 @@ impl Input {
     }
     fn paint(
         &self,
-        old: ContextPane,
+        old: InspectionSource,
         cancel: &AtomicBool,
     ) -> Option<Arc<crate::highlight::Highlighted>> {
         let path = self.path(old);
@@ -1254,8 +1261,8 @@ impl Input {
             scopes
         };
         crate::scope_headers::SideScopes {
-            new: side(ContextPane::Current),
-            old: side(ContextPane::Before),
+            new: side(InspectionSource::After),
+            old: side(InspectionSource::Before),
             ..Default::default()
         }
     }
@@ -1264,7 +1271,7 @@ impl Input {
         let _timer = crate::timing::Stage::worker("file-index");
         let side = |old| {
             let path = self.path(old);
-            let oid = if old == ContextPane::Before {
+            let oid = if old == InspectionSource::Before {
                 &self.before_oid
             } else {
                 &self.after_oid
@@ -1282,8 +1289,8 @@ impl Input {
             SymbolIndex::default()
         };
         ComparisonIndexes {
-            after: Arc::new(side(ContextPane::Current)),
-            before: side(ContextPane::Before),
+            after: Arc::new(side(InspectionSource::After)),
+            before: side(InspectionSource::Before),
             before_path: self.before_path.clone(),
             ..Default::default()
         }
@@ -1311,8 +1318,8 @@ fn review_document(
     (
         FileHighlights {
             path,
-            new_side: input.paint(ContextPane::Current, cancel),
-            old_side: input.paint(ContextPane::Before, cancel),
+            after_highlights: input.paint(InspectionSource::After, cancel),
+            before_highlights: input.paint(InspectionSource::Before, cancel),
         },
         indexes,
     )
@@ -1353,7 +1360,10 @@ fn remote_patch_colors_use_original_numbers_on_both_sides() {
         &parsed,
         &AtomicBool::new(false),
     );
-    for (side, n) in [(colors.old_side, 200_000), (colors.new_side, 300_000)] {
+    for (side, n) in [
+        (colors.before_highlights, 200_000),
+        (colors.after_highlights, 300_000),
+    ] {
         assert_eq!(side.as_ref().unwrap().lines.len(), 1);
         assert!(
             super::line_tokens(side.as_deref(), Some(n))
@@ -1378,8 +1388,8 @@ fn renamed(before: &str, after: &str) -> crate::git::ChangedFile {
 #[cfg(test)]
 impl PatchState {
     pub(in crate::ui) fn open_before_reference(&mut self, path: &str, start: usize) {
-        let event = ContextEvent::OpenReference {
-            pane: ContextPane::Before,
+        let event = InspectionEvent::OpenReference {
+            pane: InspectionSource::Before,
             path: path.into(),
             line: 1,
             name: "go".into(),
@@ -1388,8 +1398,8 @@ impl PatchState {
         };
         assert!(self.follow_link(
             &event,
-            crate::ui::context::widgets::ToolTab::References,
-            &mut panel::ContextUiState::default(),
+            crate::ui::ai::widgets::ToolTab::References,
+            &mut crate::ui::tool_dock::ToolDockState::default(),
             path
         ));
     }
@@ -1525,7 +1535,7 @@ fn pr_context_inspects_both_sides_of_a_renamed_file() {
         }
     }
     viewer.split = false;
-    viewer.jump = Some(Jump::definition(ContextPane::Before, 1));
+    viewer.jump = Some(Jump::definition(InspectionSource::Before, 1));
     frame(&mut viewer, vec![]);
     assert!(viewer.split, "a deleted line requires the before pane");
     let before = viewer.panes.before.as_ref().unwrap().best.as_ref().unwrap();
@@ -1546,13 +1556,13 @@ fn pr_context_inspects_both_sides_of_a_renamed_file() {
         column: Some(4),
         new_tab: true,
         role: crate::symbols::NameRole::Value,
-        context_pane: Some(ContextPane::Before),
+        inspection_source: Some(InspectionSource::Before),
     });
     frame(&mut viewer, vec![]);
     let Some(PatchNavigation::DefinitionTab(pane, file)) = viewer.navigation.take() else {
         panic!("expected new definition tab")
     };
-    assert_eq!(pane, ContextPane::Before);
+    assert_eq!(pane, InspectionSource::Before);
     assert_eq!((file.path.as_str(), file.line), ("original.rs", 1));
     assert!(viewer.jump.is_none());
 }
@@ -1644,11 +1654,11 @@ fn reviewed_file_flashes_the_definition_when_it_first_comes_into_view() {
 #[test]
 fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
     for (pane, line, split, zen) in [
-        (ContextPane::Current, 2, false, false),
-        (ContextPane::Before, 1, false, false),
-        (ContextPane::Current, 2, true, false),
-        (ContextPane::Before, 1, true, false),
-        (ContextPane::Current, 2, true, true),
+        (InspectionSource::After, 2, false, false),
+        (InspectionSource::Before, 1, false, false),
+        (InspectionSource::After, 2, true, false),
+        (InspectionSource::Before, 1, true, false),
+        (InspectionSource::After, 2, true, true),
     ] {
         let ctx = egui::Context::default();
         let parsed = crate::diff::parse_unified(
@@ -1678,7 +1688,7 @@ fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
                 (rect.stroke.color == egui::Color32::from_rgb(132, 208, 255)).then_some(rect.rect)
             })
             .collect();
-        let expected_side = u8::from(split && pane == ContextPane::Current);
+        let expected_side = u8::from(split && pane != InspectionSource::Before);
         let expected_line = if split { line } else { 2 };
         let definition = viewer
             .code
@@ -1694,7 +1704,7 @@ fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
         output.drop_without_applying_deltas();
         assert_eq!(hunk_visible, !zen, "{pane:?}, split={split}");
         assert_eq!(flashed, [definition.rect], "{pane:?}, split={split}");
-        if split && pane == ContextPane::Before {
+        if split && pane == InspectionSource::Before {
             let SourceDocument::Diff { parsed, .. } = &center else {
                 unreachable!()
             };
@@ -2017,7 +2027,7 @@ fn pr_hover_offers_call_paths_references_and_definition() {
         .jump
         .as_ref()
         .expect("jump from helper(1) to fn helper");
-    assert_eq!((jump.pane, jump.line), (ContextPane::Current, 1));
+    assert_eq!((jump.pane, jump.line), (InspectionSource::After, 1));
     frame(&mut viewer, away());
     click(&mut viewer, value, egui::PointerButton::Secondary);
     let menu = frame(&mut viewer, vec![]);
@@ -2093,7 +2103,7 @@ fn check_pr_gutter(
     let head = "b".repeat(40);
     let center = SourceDocument::diff("new.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
     let ctx = egui::Context::default();
-    crate::ui::context::select_fixture_model(&ctx);
+    crate::ui::ai::select_fixture_model(&ctx);
     let mut viewer = PatchState {
         split: mode == DiffMode::Split,
         zen,
@@ -2211,8 +2221,8 @@ fn review_file_preserves_split_preference_and_routes_external_references() {
     };
     viewer.file_mode();
     assert_eq!(viewer.mode(), DiffMode::Unified);
-    let event = ContextEvent::OpenReference {
-        pane: ContextPane::Current,
+    let event = InspectionEvent::OpenReference {
+        pane: InspectionSource::After,
         path: "other.rs".into(),
         line: 7,
         name: "test".into(),
@@ -2221,8 +2231,8 @@ fn review_file_preserves_split_preference_and_routes_external_references() {
     };
     assert!(viewer.follow_link(
         &event,
-        crate::ui::context::widgets::ToolTab::References,
-        &mut panel::ContextUiState::default(),
+        crate::ui::ai::widgets::ToolTab::References,
+        &mut crate::ui::tool_dock::ToolDockState::default(),
         "main.rs"
     ));
     assert!(
@@ -2601,7 +2611,7 @@ fn pr_scopes_follow_renames_and_stop_at_patch_gaps_without_highlighting() {
         &parsed,
         &AtomicBool::new(false),
     );
-    assert!(colors.new_side.is_none());
+    assert!(colors.after_highlights.is_none());
     let ranges = |scopes: &[crate::scope_headers::Scope]| {
         scopes
             .iter()
@@ -2631,8 +2641,8 @@ fn rust_colors_arrive_while_symbol_worker_is_blocked() {
     for _ in 0..200 {
         viewer.sync_document(&ctx, 42, &source, &parsed);
         if let Some(colors) = &viewer.colors
-            && colors.new_side.is_some()
-            && colors.old_side.is_some()
+            && colors.after_highlights.is_some()
+            && colors.before_highlights.is_some()
         {
             assert!(viewer.job.is_some());
             return;
@@ -2719,7 +2729,14 @@ fn rust_review_first_color() {
             let next = Instant::now();
             frame(&mut prefetched);
             warm.push(next.elapsed());
-            assert!(prefetched.colors.as_ref().unwrap().new_side.is_some());
+            assert!(
+                prefetched
+                    .colors
+                    .as_ref()
+                    .unwrap()
+                    .after_highlights
+                    .is_some()
+            );
         }
         for (name, mut samples) in [
             ("text", plain),

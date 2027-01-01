@@ -697,7 +697,7 @@ fn next() {}";
     }
 
     #[test]
-    fn a_changed_row_uses_only_the_new_side() {
+    fn a_changed_row_uses_only_the_after_side() {
         let old = [scope(1, 40, "fn draw(&self)")];
         let changed = [scope(1, 40, "fn draw(&self, scale: f32)")];
         let headers = diff_sticky_headers(&old, &changed, Some(10), Some(10));

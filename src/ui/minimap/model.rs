@@ -166,8 +166,8 @@ pub(in crate::ui) enum MinimapInput {
     Diff {
         parsed: Arc<ParsedDiff>,
         layout: DiffLayout,
-        new_side: Option<Arc<Highlighted>>,
-        old_side: Option<Arc<Highlighted>>,
+        after_highlights: Option<Arc<Highlighted>>,
+        before_highlights: Option<Arc<Highlighted>>,
     },
     File {
         lines: Arc<[String]>,
@@ -221,17 +221,17 @@ where
         MinimapInput::Diff {
             parsed,
             layout,
-            new_side,
-            old_side,
+            after_highlights,
+            before_highlights,
         } => {
             let regions = hunk_regions_cancellable(&parsed.lines, cancel, on_tick)?;
-            let new = new_side.as_deref();
+            let new = after_highlights.as_deref();
             let unified = build_unified(revision, parsed, &regions, new, shade, cancel, on_tick)?;
             let split = build_split(
                 revision,
                 parsed,
                 &regions,
-                (new, old_side.as_deref()),
+                (new, before_highlights.as_deref()),
                 shade,
                 cancel,
                 on_tick,
@@ -256,7 +256,7 @@ fn build_unified<T: FnMut()>(
     revision: u64,
     parsed: &ParsedDiff,
     regions: &[HunkRegion],
-    new_side: Option<&Highlighted>,
+    after_highlights: Option<&Highlighted>,
     shade: Shade,
     cancel: &AtomicBool,
     on_tick: &mut T,
@@ -272,7 +272,7 @@ fn build_unified<T: FnMut()>(
         |row_idx| {
             let row = &model.rows[row_idx];
             let tokens = match row.kind {
-                LineKind::Added | LineKind::Context => line_tokens(new_side, row.new_no),
+                LineKind::Added | LineKind::Context => line_tokens(after_highlights, row.new_no),
                 LineKind::HunkHeader | LineKind::Removed => &[],
             };
             RowVisual {
@@ -306,7 +306,7 @@ fn build_split<T: FnMut()>(
     cancel: &AtomicBool,
     on_tick: &mut T,
 ) -> Option<MinimapData> {
-    let (new_side, old_side) = sides;
+    let (after_highlights, before_highlights) = sides;
     let (left_hunks, right_hunks) = split_hunks(regions);
     let left_image = rasterize_rows(
         parsed.rows.len(),
@@ -319,7 +319,7 @@ fn build_split<T: FnMut()>(
             RowVisual {
                 kind: row.left_kind,
                 text: row.left_text.as_deref().unwrap_or(""),
-                tokens: left_split_tokens(row, new_side, old_side),
+                tokens: left_split_tokens(row, after_highlights, before_highlights),
             }
         },
         |row_idx| parsed.rows[row_idx].left_kind == Some(LineKind::Removed),
@@ -351,7 +351,7 @@ fn build_split<T: FnMut()>(
                 tokens: if is_hunk {
                     &[]
                 } else {
-                    right_split_tokens(row, new_side)
+                    right_split_tokens(row, after_highlights)
                 },
             }
         },
@@ -734,22 +734,25 @@ use crate::ui::text_view::line_tokens;
 
 fn left_split_tokens<'a>(
     row: &SplitRow,
-    new_side: Option<&'a Highlighted>,
-    old_side: Option<&'a Highlighted>,
+    after_highlights: Option<&'a Highlighted>,
+    before_highlights: Option<&'a Highlighted>,
 ) -> &'a [TokenSpan] {
     match row.left_kind {
-        Some(LineKind::Removed) => line_tokens(old_side, row.left_no),
-        Some(LineKind::Context) => old_side.map_or_else(
-            || line_tokens(new_side, row.right_no),
+        Some(LineKind::Removed) => line_tokens(before_highlights, row.left_no),
+        Some(LineKind::Context) => before_highlights.map_or_else(
+            || line_tokens(after_highlights, row.right_no),
             |hl| line_tokens(Some(hl), row.left_no),
         ),
         _ => &[],
     }
 }
 
-fn right_split_tokens<'a>(row: &SplitRow, new_side: Option<&'a Highlighted>) -> &'a [TokenSpan] {
+fn right_split_tokens<'a>(
+    row: &SplitRow,
+    after_highlights: Option<&'a Highlighted>,
+) -> &'a [TokenSpan] {
     match row.right_kind {
-        Some(LineKind::Added | LineKind::Context) => line_tokens(new_side, row.right_no),
+        Some(LineKind::Added | LineKind::Context) => line_tokens(after_highlights, row.right_no),
         _ => &[],
     }
 }
@@ -1137,8 +1140,8 @@ mod tests {
             &MinimapInput::Diff {
                 parsed: sample_diff(),
                 layout: DiffLayout::Unified,
-                new_side: None,
-                old_side: None,
+                after_highlights: None,
+                before_highlights: None,
             },
             &cancel,
         )
@@ -1172,8 +1175,8 @@ mod tests {
             &MinimapInput::Diff {
                 parsed: sample_diff(),
                 layout: DiffLayout::Split,
-                new_side: None,
-                old_side: None,
+                after_highlights: None,
+                before_highlights: None,
             },
             &cancel,
         )
@@ -1228,8 +1231,8 @@ mod tests {
             &MinimapInput::Diff {
                 parsed,
                 layout: DiffLayout::Split,
-                new_side: None,
-                old_side: None,
+                after_highlights: None,
+                before_highlights: None,
             },
             &cancel,
         )
@@ -1417,8 +1420,8 @@ mod tests {
             &MinimapInput::Diff {
                 parsed,
                 layout: DiffLayout::Split,
-                new_side: new_hl,
-                old_side: old_hl,
+                after_highlights: new_hl,
+                before_highlights: old_hl,
             },
             &cancel,
         )
@@ -1454,8 +1457,8 @@ mod tests {
             &MinimapInput::Diff {
                 parsed,
                 layout: DiffLayout::Split,
-                new_side: None,
-                old_side: None,
+                after_highlights: None,
+                before_highlights: None,
             },
             &cancel,
             &mut || {},
@@ -1493,8 +1496,8 @@ mod tests {
             &MinimapInput::Diff {
                 parsed: sample_diff(),
                 layout: DiffLayout::Unified,
-                new_side: None,
-                old_side: None,
+                after_highlights: None,
+                before_highlights: None,
             },
             &cancel,
         );
@@ -1527,8 +1530,8 @@ mod tests {
             &MinimapInput::Diff {
                 parsed,
                 layout: DiffLayout::Unified,
-                new_side: None,
-                old_side: None,
+                after_highlights: None,
+                before_highlights: None,
             },
             &cancel,
         )
@@ -1596,8 +1599,8 @@ mod tests {
             &MinimapInput::Diff {
                 parsed,
                 layout: DiffLayout::Unified,
-                new_side: None,
-                old_side: None,
+                after_highlights: None,
+                before_highlights: None,
             },
             &cancel,
         )
@@ -1736,8 +1739,8 @@ mod tests {
             &MinimapInput::Diff {
                 parsed,
                 layout: DiffLayout::Unified,
-                new_side: None,
-                old_side: None,
+                after_highlights: None,
+                before_highlights: None,
             },
             &cancel,
         )

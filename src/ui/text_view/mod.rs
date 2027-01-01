@@ -154,7 +154,7 @@ pub(super) struct PaintEnv<'a> {
     tab_id: u64,
     occurrence: Option<&'a str>,
     /// Resolved names of the hovered symbol, in the open file.
-    mark_pane: Option<super::context::panel::ContextPane>,
+    mark_pane: Option<super::inspection::InspectionSource>,
     symbol_marks: &'a [crate::symbols::SymbolMark],
     /// Kept marks. A range that is also hovered keeps this color.
     pin_washes: &'a [super::PinWash],
@@ -225,7 +225,7 @@ pub(super) struct DocumentPaint<'a> {
     pub(super) cmds: &'a mut Vec<Cmd>,
     pub(super) tab_id: u64,
     pub(super) occurrence: Option<&'a str>,
-    pub(super) mark_pane: Option<super::context::panel::ContextPane>,
+    pub(super) mark_pane: Option<super::inspection::InspectionSource>,
     pub(super) symbol_marks: &'a [crate::symbols::SymbolMark],
     pub(super) pin_washes: &'a [super::PinWash],
     pub(super) pins: &'a [super::SymbolPin],
@@ -259,7 +259,7 @@ impl DiffMode {
             Self::Unified => ("rectangle", "Unified"),
             Self::Split => ("columns", "Split"),
         };
-        super::context::widgets::mode_label(ui, icon, label)
+        super::ai::widgets::mode_label(ui, icon, label)
     }
 }
 
@@ -271,7 +271,7 @@ fn paint_center_header(
     chrome: DocumentChrome,
     preview: Option<(&mut bool, &mut bool)>,
     change: Option<&crate::git::ChangedFile>,
-) -> Option<super::context::widgets::ToolbarEvent> {
+) -> Option<super::ai::widgets::ToolbarEvent> {
     let (path, diff, notice) = match center {
         SourceDocument::None => {
             history.placeholder(ui, |ui| {
@@ -302,9 +302,9 @@ fn paint_center_header(
             },
         ),
     };
-    super::context::widgets::document_header(
+    super::ai::widgets::document_header(
         ui,
-        &super::context::widgets::Title {
+        &super::ai::widgets::Title {
             path,
             notice,
             change,
@@ -394,7 +394,7 @@ fn paint_center_body(
 pub(super) fn before_path(session: &RepositorySession) -> Option<&str> {
     match &session.center {
         SourceDocument::Diff { path, .. } => {
-            Some(session.source_path(super::context::panel::ContextPane::Before, path))
+            Some(session.source_path(super::inspection::InspectionSource::Before, path))
         }
         _ => None,
     }
@@ -488,8 +488,7 @@ fn preview_header(
     code: &mut CodeState,
 ) -> bool {
     if chrome != DocumentChrome::Code
-        && let Some(super::context::quotes::Restore { y }) =
-            super::context::quotes::take_preview(ui.ctx())
+        && let Some(super::ai::quotes::Restore { y }) = super::ai::quotes::take_preview(ui.ctx())
     {
         if y.is_some() != code.preview.active(center) {
             code.preview.toggle(center);
@@ -502,10 +501,10 @@ fn preview_header(
     let toggle = super::pulls::file_preview::Preview::supported(center)
         .then_some((&mut active, &mut linked));
     if chrome != DocumentChrome::Code
-        && let Some(super::context::widgets::ToolbarEvent::Ask) =
+        && let Some(super::ai::widgets::ToolbarEvent::Ask) =
             paint_center_header(ui, history, center, mode, chrome, toggle, change)
     {
-        super::context::whole(ui.ctx());
+        super::ai::whole(ui.ctx());
     }
     if active != code.preview.active(center) || linked != code.preview.linked {
         if !active {
@@ -547,7 +546,7 @@ fn paint_document(
     let before_path = session
         .and_then(before_path)
         .or_else(|| indexes.map(|r| r.before_path.as_str()));
-    super::context::source_path(ui.ctx(), before_path, center);
+    super::ai::source_path(ui.ctx(), before_path, center);
     if deletion_popup.is_none() || open_deletion.is_none() {
         code.deletion_selection = None;
         code.deletion_position = DeletionPosition::default();
@@ -579,7 +578,7 @@ fn paint_document(
     }
     reset_code_for_view(code, document_key(center, paint_mode), open_deletion);
     if let SourceDocument::File { path, .. } | SourceDocument::Diff { path, .. } = center {
-        super::context::blocks(ui.ctx(), path, code);
+        super::ai::blocks(ui.ctx(), path, code);
     }
     let (active_hunk_line, hunk_flash) = code.prepare_minimap(ui, center, highlights, paint_mode);
     let scroll = view.scroll.or_else(|| code.layout_land(center, paint_mode));
@@ -595,10 +594,10 @@ fn paint_document(
         line,
         line_side: session.map_or(view.nav_split_focus, |s| s.highlight_side),
         index: session
-            .and_then(|s| s.index_for(super::context::panel::ContextPane::Current))
+            .and_then(|s| s.index_for(super::inspection::InspectionSource::After))
             .or_else(|| indexes.map(|r| r.after.as_ref())),
         before_index: session
-            .and_then(|s| s.index_for(super::context::panel::ContextPane::Before))
+            .and_then(|s| s.index_for(super::inspection::InspectionSource::Before))
             .or_else(|| indexes.map(|r| &r.before)),
         before_path,
         pulse: view.pulse,
@@ -1002,8 +1001,8 @@ pub(super) fn split_pane_rect(
 
 #[derive(Clone, Copy)]
 pub(super) struct DiffHighlights<'a> {
-    new_side: Option<&'a Highlighted>,
-    old_side: Option<&'a Highlighted>,
+    after_highlights: Option<&'a Highlighted>,
+    before_highlights: Option<&'a Highlighted>,
 }
 
 struct MinimapRailGeometry<'a> {
@@ -1066,8 +1065,8 @@ fn pinned_diff_rect(
         &scopes.new,
         env.gutter_extra,
         sticky::PinColors {
-            old: highlights.old_side,
-            new: highlights.new_side,
+            old: highlights.before_highlights,
+            new: highlights.after_highlights,
         },
         env.find_bar,
         split,
@@ -1259,7 +1258,9 @@ pub(super) fn show_diff(
         );
     }
     ui.advance_cursor_after_rect(full_rect);
-    if let Some(deleted) = show_open_deletion_popup(ui, path, unified, highlights.old_side, env) {
+    if let Some(deleted) =
+        show_open_deletion_popup(ui, path, unified, highlights.before_highlights, env)
+    {
         return Some(deleted);
     }
     hit
@@ -1328,7 +1329,7 @@ fn paint_diff_strip(
                     ui,
                     path,
                     index,
-                    &unified_spans(row, highlights.new_side),
+                    &unified_spans(row, highlights.after_highlights),
                     placed.height,
                     env,
                 );
@@ -1343,7 +1344,11 @@ fn paint_diff_strip(
                         ui,
                         path,
                         index,
-                        &split_spans(row, highlights.new_side, highlights.old_side),
+                        &split_spans(
+                            row,
+                            highlights.after_highlights,
+                            highlights.before_highlights,
+                        ),
                         placed.height,
                         env,
                     )
@@ -1363,7 +1368,7 @@ fn show_open_deletion_popup(
     ui: &egui::Ui,
     path: &str,
     unified: Option<&crate::diff::UnifiedModel>,
-    old_side: Option<&Highlighted>,
+    before_highlights: Option<&Highlighted>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
     let model = unified?;
@@ -1381,13 +1386,13 @@ fn show_open_deletion_popup(
         env.tab_id,
         path,
         deletions::DeletedHighlights {
-            old_side,
+            before_highlights,
             edits: env.edits,
         },
         env.code,
     );
     if let Some((start, end)) = env.code.asked_deleted.take() {
-        super::context::deleted(ui.ctx(), start, end);
+        super::ai::deleted(ui.ctx(), start, end);
         *env.open_deletion = None;
         return None;
     }
@@ -1627,10 +1632,12 @@ fn paint_minimap_rail(
 
 pub(super) fn unified_spans<'a>(
     line: &'a UnifiedRow,
-    new_side: Option<&'a Highlighted>,
+    after_highlights: Option<&'a Highlighted>,
 ) -> [Span<'a>; 1] {
     let (no, tokens) = match line.kind {
-        LineKind::Added | LineKind::Context => (line.new_no, line_tokens(new_side, line.new_no)),
+        LineKind::Added | LineKind::Context => {
+            (line.new_no, line_tokens(after_highlights, line.new_no))
+        }
         LineKind::HunkHeader | LineKind::Removed => (None, &[][..]),
     };
     [Span {
@@ -1644,8 +1651,8 @@ pub(super) fn unified_spans<'a>(
 
 pub(super) fn split_spans<'a>(
     row: &'a SplitRow,
-    new_side: Option<&'a Highlighted>,
-    old_side: Option<&'a Highlighted>,
+    after_highlights: Option<&'a Highlighted>,
+    before_highlights: Option<&'a Highlighted>,
 ) -> [Span<'a>; 2] {
     [
         Span {
@@ -1653,7 +1660,7 @@ pub(super) fn split_spans<'a>(
             no: row.left_no,
             text: row.left_text.as_deref().unwrap_or(""),
             nav_line: row.left_no,
-            tokens: left_split_tokens(row, new_side, old_side),
+            tokens: left_split_tokens(row, after_highlights, before_highlights),
         },
         Span {
             kind: row.right_kind,
@@ -1663,29 +1670,32 @@ pub(super) fn split_spans<'a>(
                 Some(LineKind::Removed | LineKind::HunkHeader) | None => None,
                 Some(LineKind::Added | LineKind::Context) => row.right_no,
             },
-            tokens: right_split_tokens(row, new_side),
+            tokens: right_split_tokens(row, after_highlights),
         },
     ]
 }
 
 fn left_split_tokens<'a>(
     row: &SplitRow,
-    new_side: Option<&'a Highlighted>,
-    old_side: Option<&'a Highlighted>,
+    after_highlights: Option<&'a Highlighted>,
+    before_highlights: Option<&'a Highlighted>,
 ) -> &'a [TokenSpan] {
     match row.left_kind {
-        Some(LineKind::Removed) => line_tokens(old_side, row.left_no),
-        Some(LineKind::Context) => old_side.map_or_else(
-            || line_tokens(new_side, row.right_no),
+        Some(LineKind::Removed) => line_tokens(before_highlights, row.left_no),
+        Some(LineKind::Context) => before_highlights.map_or_else(
+            || line_tokens(after_highlights, row.right_no),
             |hl| line_tokens(Some(hl), row.left_no),
         ),
         _ => &[],
     }
 }
 
-fn right_split_tokens<'a>(row: &SplitRow, new_side: Option<&'a Highlighted>) -> &'a [TokenSpan] {
+fn right_split_tokens<'a>(
+    row: &SplitRow,
+    after_highlights: Option<&'a Highlighted>,
+) -> &'a [TokenSpan] {
     match row.right_kind {
-        Some(LineKind::Added | LineKind::Context) => line_tokens(new_side, row.right_no),
+        Some(LineKind::Added | LineKind::Context) => line_tokens(after_highlights, row.right_no),
         _ => &[],
     }
 }
@@ -1717,8 +1727,8 @@ pub(super) fn side<'a>(
         return None;
     }
     match which {
-        SourceSide::After => highlights.new_side.as_deref(),
-        SourceSide::Before => highlights.old_side.as_deref(),
+        SourceSide::After => highlights.after_highlights.as_deref(),
+        SourceSide::Before => highlights.before_highlights.as_deref(),
     }
 }
 
@@ -2001,7 +2011,7 @@ fn diff_highlights<'a>(
     };
     let base = parsed.sources.as_ref().is_some_and(|s| s.old.is_some());
     DiffHighlights {
-        new_side: side(highlights, path, SourceSide::After),
-        old_side: side(highlights, path, SourceSide::Before).or(base.then_some(&PLAIN)),
+        after_highlights: side(highlights, path, SourceSide::After),
+        before_highlights: side(highlights, path, SourceSide::Before).or(base.then_some(&PLAIN)),
     }
 }

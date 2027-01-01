@@ -164,7 +164,7 @@ impl crate::ui::CodeState {
         let range = numbers
             .next()
             .map(|first| (base, first, numbers.next_back().unwrap_or(first)));
-        crate::ui::context::quotes::code(ctx, text, action, range);
+        crate::ui::ai::quotes::code(ctx, text, action, range);
     }
 }
 

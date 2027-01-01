@@ -2,7 +2,7 @@
 use crate::symbols::SymbolIndex;
 use crate::ui::RepositorySession;
 use crate::ui::SourceDocument;
-use crate::ui::context::panel::ContextPane;
+use crate::ui::inspection::InspectionSource;
 
 #[derive(PartialEq, Eq, Hash)]
 pub(super) struct IndexRevisions {
@@ -54,9 +54,9 @@ impl RepositorySession {
         }
     }
 
-    pub(in crate::ui) fn index_for(&self, pane: ContextPane) -> Option<&SymbolIndex> {
+    pub(in crate::ui) fn index_for(&self, pane: InspectionSource) -> Option<&SymbolIndex> {
         match pane {
-            ContextPane::Current => {
+            InspectionSource::After | InspectionSource::File => {
                 if let SourceDocument::File {
                     path,
                     blob: Some(blob),
@@ -71,12 +71,16 @@ impl RepositorySession {
                 }
                 self.index_ready.then_some(&self.index)
             }
-            ContextPane::Before => self.before_index.as_deref(),
+            InspectionSource::Before => self.before_index.as_deref(),
         }
     }
 
-    pub(in crate::ui) fn source_path<'a>(&'a self, pane: ContextPane, path: &'a str) -> &'a str {
-        if pane == ContextPane::Before {
+    pub(in crate::ui) fn source_path<'a>(
+        &'a self,
+        pane: InspectionSource,
+        path: &'a str,
+    ) -> &'a str {
+        if pane == InspectionSource::Before {
             self.changes
                 .iter()
                 .find(|change| change.path == path)
@@ -108,7 +112,7 @@ impl crate::ui::ReviewApp {
             };
             (
                 before,
-                session.source_path(ContextPane::Before, &draft.path),
+                session.source_path(InspectionSource::Before, &draft.path),
             )
         } else {
             (session.head_oid.as_str(), draft.path.as_str())

@@ -13,7 +13,7 @@ use super::images::{Images, Source};
 use crate::shell::markdown::{
     Block, Cell, Diagram, DiagramBudget, Drawing, Link, Markdown as Document, Span, Style,
 };
-use crate::ui::context::widgets::{Reflow, Rows};
+use crate::ui::ai::widgets::{Reflow, Rows};
 use egui::{RichText, Ui};
 use std::sync::{Arc, atomic::AtomicBool};
 #[derive(Default)]
@@ -682,7 +682,7 @@ fn run(ui: &mut Ui, spans: &[Span], align: egui::Align, clicked: &mut Clicked) {
             let response = ui.link(job).on_hover_text(link.as_ref());
             if response.clicked() || response.middle_clicked() {
                 let new_tab = response.middle_clicked() || ui.input(|i| i.modifiers.command);
-                crate::ui::context::follow_github(ui.ctx(), link, new_tab.into());
+                crate::ui::ai::follow_github(ui.ctx(), link, new_tab.into());
             }
             response.context_menu(|ui| {
                 if ui.add(kit::button("Open in browser")).clicked() {

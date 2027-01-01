@@ -90,13 +90,13 @@ pub(in crate::ui) fn actions(ui: &mut Ui) -> Option<Action> {
     Some(result)
 }
 
-// Markdown can be painted inside an answer while the context state is locked.
+// Markdown can be painted inside an answer while the AI state is locked.
 // Deliver menu actions after all columns finish painting.
 #[derive(Clone, Copy, Default)]
 pub(in crate::ui) enum Origin {
     Page,
     Sidebar,
-    ContextPanel,
+    ToolPanel,
     #[default]
     Interface,
 }
@@ -110,15 +110,15 @@ pub(in crate::ui) fn page_bounds(ui: &Ui, mut rect: egui::Rect, right: Option<f3
 
 impl Origin {
     pub(in crate::ui) fn at(ctx: &Context, response: &egui::Response) -> Self {
-        use super::dock::Tool;
-        if [Tool::Context.viewport(), Tool::Ai.viewport()].contains(&ctx.viewport_id()) {
-            return Self::ContextPanel;
+        use super::dock::DockTool;
+        if [DockTool::Inspection.viewport(), DockTool::Ai.viewport()].contains(&ctx.viewport_id()) {
+            return Self::ToolPanel;
         }
         let pos = response.interact_rect.center();
         match ctx.data(|d| d.get_temp::<egui::Rect>(Id::unique("quote-page"))) {
             Some(r) if r.contains(pos) => Self::Page,
             Some(r) if pos.x < r.left() => Self::Sidebar,
-            Some(r) if pos.x > r.right() => Self::ContextPanel,
+            Some(r) if pos.x > r.right() => Self::ToolPanel,
             _ => Self::Interface,
         }
     }
@@ -169,7 +169,7 @@ pub(in crate::ui) fn finish(ctx: &Context) {
             if quote.target.is_none() {
                 quote.source = match pending.origin {
                     Origin::Sidebar => "Sidebar",
-                    Origin::ContextPanel => "Context panel",
+                    Origin::ToolPanel => "Tool panel",
                     Origin::Page => "Reviewable page",
                     Origin::Interface => "Reviewable",
                 }
@@ -473,7 +473,7 @@ mod tests {
         let ctx = Context::default();
         let mut app = crate::ui::ReviewApp::new(None);
         app.tabs.active_mut().view = InternalPage::Settings.snapshot();
-        app.prepare_context(&ctx);
+        app.prepare_ai(&ctx);
         ctx.data_mut(|d| {
             d.insert_temp(
                 Id::unique("quote-selection"),
@@ -486,13 +486,13 @@ mod tests {
         });
         finish(&ctx);
         app.tabs.active_mut().view = InternalPage::ShellCommand.snapshot();
-        app.prepare_context(&ctx);
+        app.prepare_ai(&ctx);
         with(&ctx, |s| {
             let q = s.chat_and_notes.tool_tabs.chats[0].input.quotes[0].clone();
             assert_eq!(q.source, "User Settings");
             s.visit_quote(q);
         });
-        app.finish_context(&ctx);
+        app.finish_ai(&ctx);
         assert_eq!(app.internal_page(), Some(InternalPage::Settings));
     }
 
@@ -509,7 +509,7 @@ mod tests {
         view.name = "get".into();
         view.line = 1;
         app.tabs.active_mut().view = view;
-        app.prepare_context(&ctx);
+        app.prepare_ai(&ctx);
         with(&ctx, |s| {
             let target = Location {
                 document: s.page.clone().unwrap(),
@@ -532,7 +532,7 @@ mod tests {
         app.pulls = crate::ui::pulls::State::sample();
         let overview = app.pulls.snapshot().unwrap();
         app.tabs.active_mut().view = overview.clone();
-        app.prepare_context(&ctx);
+        app.prepare_ai(&ctx);
         ctx.data_mut(|d| {
             d.insert_temp(
                 Id::unique("quote-selection"),
@@ -545,7 +545,7 @@ mod tests {
         });
         finish(&ctx);
         app.tabs.active_mut().view = crate::shell::InternalPage::Settings.snapshot();
-        app.prepare_context(&ctx);
+        app.prepare_ai(&ctx);
         with(&ctx, |s| {
             let q = s.chat_and_notes.tool_tabs.chats[0].input.quotes[0].clone();
             assert!(
@@ -555,7 +555,7 @@ mod tests {
             );
             s.visit_quote(q);
         });
-        app.finish_context(&ctx);
+        app.finish_ai(&ctx);
         assert_eq!(app.tabs.active().view.address, overview.address);
     }
 
@@ -569,7 +569,7 @@ mod tests {
             "README.md",
             "## Cache",
         ));
-        app.prepare_context(&ctx);
+        app.prepare_ai(&ctx);
         preview_position(&ctx, 144.);
         ctx.data_mut(|d| {
             d.insert_temp(
@@ -589,7 +589,7 @@ mod tests {
             s.document.as_mut().unwrap().view.path = "other.md".into();
         });
         assert_eq!(take_preview(&ctx), None);
-        app.prepare_context(&ctx);
+        app.prepare_ai(&ctx);
         assert_eq!(take_preview(&ctx), Some(Restore { y: Some(144.) }));
         assert_eq!(take_preview(&ctx), None);
     }

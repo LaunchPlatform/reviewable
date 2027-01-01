@@ -261,7 +261,7 @@ fn paint_pane(ui: &mut egui::Ui, pin: &PanePin<'_>, cmds: &mut Vec<Cmd>) -> Opti
             pin.layout, top, bottom, pin.body, pin.scopes, pin.side, &screen,
         )
     });
-    let (new_side, old_side) = match pin.side {
+    let (after_highlights, before_highlights) = match pin.side {
         HeaderSide::Before => (None, pin.colored),
         HeaderSide::After | HeaderSide::File => (pin.colored, None),
     };
@@ -271,8 +271,8 @@ fn paint_pane(ui: &mut egui::Ui, pin: &PanePin<'_>, cmds: &mut Vec<Cmd>) -> Opti
         text_inset,
         pin.avoid,
         &headers,
-        new_side,
-        old_side,
+        after_highlights,
+        before_highlights,
         pin.edge,
         pin.viewport.left(),
         pin.salt,
@@ -314,8 +314,8 @@ fn paint_headers(
     text_inset: f32,
     avoid: Option<egui::Rect>,
     headers: &[StickyHeader],
-    new_side: Option<&Highlighted>,
-    old_side: Option<&Highlighted>,
+    after_highlights: Option<&Highlighted>,
+    before_highlights: Option<&Highlighted>,
     edge: StickyEdge,
     column_left: f32,
     salt: u8,
@@ -329,8 +329,8 @@ fn paint_headers(
     let mut token_rows = Vec::with_capacity(headers.len());
     for header in headers {
         let colored = match header.side {
-            HeaderSide::Before => old_side,
-            HeaderSide::After | HeaderSide::File => new_side,
+            HeaderSide::Before => before_highlights,
+            HeaderSide::After | HeaderSide::File => after_highlights,
         };
         token_rows.push(label_tokens(
             &header.label,

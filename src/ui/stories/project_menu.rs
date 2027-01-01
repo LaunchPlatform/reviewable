@@ -4,7 +4,7 @@ use crate::git::{ChangedFile, FileStat};
 use crate::settings::ThemeChoice;
 use crate::ui::inline_annotations::thread::{green, red};
 use crate::ui::kit::accent;
-use crate::ui::{DiffMode, NavMode, context::widgets, folder_picker, project_menu};
+use crate::ui::{DiffMode, NavMode, ai::widgets, folder_picker, project_menu};
 use egui::{RichText, Ui};
 use std::path::{Path, PathBuf};
 
@@ -92,7 +92,7 @@ struct Fixture {
     preview: crate::ui::pulls::file_preview::Preview,
     wrap: bool,
     sidebar: bool,
-    context: bool,
+    tool_panels: bool,
     nav: NavMode,
     dir: PathBuf,
     input: folder_picker::Input,
@@ -122,7 +122,7 @@ impl Fixture {
             preview: crate::ui::pulls::file_preview::Preview::default(),
             wrap: false,
             sidebar: true,
-            context: true,
+            tool_panels: true,
             nav: NavMode::Off,
             dir: WORK.into(),
             input: folder_picker::Input {
@@ -271,7 +271,7 @@ impl StoryState for Fixture {
             }),
             wrap: self.wrap,
             sidebar: self.sidebar,
-            context: Some(self.context),
+            tool_panels: Some(self.tool_panels),
             review: false,
             nav: self.nav,
         };
@@ -303,7 +303,7 @@ impl StoryState for Fixture {
                 }
                 View::Wrap => self.wrap = !self.wrap,
                 View::Sidebar => self.sidebar = !self.sidebar,
-                View::Context => self.context = !self.context,
+                View::ToolPanels => self.tool_panels = !self.tool_panels,
             },
             Some(project_menu::Event::Fullscreen) => self.surface = Surface::Fullscreen,
             Some(project_menu::Event::Zen) => {

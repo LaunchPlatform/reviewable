@@ -1,16 +1,16 @@
-//! Context panel stories. The panel's own events update its state; the rest are listed.
+//! Inspection panel stories. The panel's own events update its state; the rest are listed.
 
 use super::Story;
 use super::StoryState;
 use crate::diff::ParsedDiff;
 use crate::symbols::SymbolIndex;
-use crate::ui::context::dock::Tool;
-use crate::ui::context::panel::ContextPane;
-use crate::ui::context::panel::ContextPanes;
-use crate::ui::context::panel::ContextProps;
-use crate::ui::context::panel::ContextRepo;
-use crate::ui::context::panel::ContextUiState;
 use crate::ui::fixtures;
+use crate::ui::inspection::InspectionPanes;
+use crate::ui::inspection::InspectionProps;
+use crate::ui::inspection::InspectionRepo;
+use crate::ui::inspection::InspectionSource;
+use crate::ui::tool_dock::DockTool;
+use crate::ui::tool_dock::ToolDockState;
 
 const GROUP: &str = "Symbol inspection";
 
@@ -39,22 +39,22 @@ struct TitleBars(String);
 
 impl StoryState for TitleBars {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        use crate::ui::context::{dock::Windows, widgets::title_bar};
+        use crate::ui::{ai::widgets::title_bar, tool_dock::DetachedTools};
         ui.set_max_width(400.);
         for (name, tool, windows) in [
-            ("Docked", Tool::Context, Windows::None),
-            ("Docked", Tool::Ai, Windows::None),
+            ("Docked", DockTool::Inspection, DetachedTools::None),
+            ("Docked", DockTool::Ai, DetachedTools::None),
             (
                 "Detached",
-                Tool::Ai,
-                Windows::One {
-                    tool: Tool::Ai,
-                    top: Tool::Ai,
+                DockTool::Ai,
+                DetachedTools::One {
+                    tool: DockTool::Ai,
+                    top: DockTool::Ai,
                 },
             ),
         ] {
             ui.weak(name);
-            let state = ContextUiState {
+            let state = ToolDockState {
                 windows,
                 ..Default::default()
             };
@@ -72,7 +72,7 @@ struct TestFilter;
 
 impl StoryState for TestFilter {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        crate::ui::context::widgets::test_filter(ui);
+        crate::ui::ai::widgets::test_filter(ui);
     }
 }
 
@@ -88,30 +88,30 @@ fn pane_layouts() -> Vec<Story> {
         Story {
             folder: "Components/Code",
             tags: &["inspection", "chat"],
-            group: "Context and AI",
+            group: "Inspection and AI",
             name: "Title bars",
             make: || Box::<TitleBars>::default(),
         },
         Story {
             folder: "Components/Code",
             tags: &["inspection", "chat"],
-            group: "Context and AI",
+            group: "Inspection and AI",
             name: "Single panel",
             make: || Box::new(Fixture::tools(None)),
         },
         Story {
             folder: "Components/Code",
             tags: &["inspection", "chat"],
-            group: "Context and AI",
+            group: "Inspection and AI",
             name: "Stacked panels",
-            make: || Box::new(Fixture::tools(Some(Tool::Context))),
+            make: || Box::new(Fixture::tools(Some(DockTool::Inspection))),
         },
         Story {
             folder: "Components/Code",
             tags: &["inspection", "empty"],
             group: GROUP,
             name: "Empty",
-            make: || Box::new(Fixture::new(ContextPanes::default(), None)),
+            make: || Box::new(Fixture::new(InspectionPanes::default(), None)),
         },
         Story {
             folder: "Components/Code",
@@ -119,7 +119,7 @@ fn pane_layouts() -> Vec<Story> {
             group: GROUP,
             name: "Single",
             make: || {
-                let panes = ContextPanes {
+                let panes = InspectionPanes {
                     current: Some(parse_cursor()),
                     ..Default::default()
                 };
@@ -155,10 +155,10 @@ fn symbol_examples() -> Vec<Story> {
             group: GROUP,
             name: "Cross-file references",
             make: || {
-                let mut panes = ContextPanes::default();
-                crate::ui::context::panel::place_references(
+                let mut panes = InspectionPanes::default();
+                crate::ui::inspection::place_references(
                     &mut panes,
-                    ContextPane::Current,
+                    InspectionSource::After,
                     super::references::function_list(),
                 );
                 Box::new(Fixture::new(panes, None))
@@ -170,10 +170,10 @@ fn symbol_examples() -> Vec<Story> {
             group: GROUP,
             name: "Call paths while loading a file",
             make: || {
-                let mut panes = ContextPanes::default();
-                crate::ui::context::panel::place_call_path(
+                let mut panes = InspectionPanes::default();
+                crate::ui::inspection::place_call_path(
                     &mut panes,
-                    ContextPane::Current,
+                    InspectionSource::After,
                     fixtures::shared_edge_view(),
                 );
                 Box::new(Fixture::new(panes, None))
@@ -186,9 +186,9 @@ fn symbol_examples() -> Vec<Story> {
             name: "With graph",
             make: || {
                 let mut panes = both_sides();
-                crate::ui::context::panel::place_call_path(
+                crate::ui::inspection::place_call_path(
                     &mut panes,
-                    ContextPane::Current,
+                    InspectionSource::After,
                     fixtures::call_path_view(
                         "parse",
                         &[&["main", "run"], &["check", "run"], &["parse_all"]],
@@ -212,11 +212,11 @@ fn symbol_examples() -> Vec<Story> {
                 cursor.enclosing = Some(fixtures::symbol("compile", "src/driver.rs", 30, 60));
                 let mut path = fixtures::call_path_view("parse", &[&["compile"]]);
                 path.path.definitions = 13;
-                let mut panes = ContextPanes {
+                let mut panes = InspectionPanes {
                     current: Some(cursor),
                     ..Default::default()
                 };
-                crate::ui::context::panel::place_call_path(&mut panes, ContextPane::Current, path);
+                crate::ui::inspection::place_call_path(&mut panes, InspectionSource::After, path);
                 Box::new(Fixture::new(panes, None))
             },
         },
@@ -231,12 +231,12 @@ fn parse_cursor() -> crate::ui::CursorInfo {
 }
 
 /// The current commit's `parse` above, the removed `old_parse` call below.
-fn both_sides() -> ContextPanes {
+fn both_sides() -> InspectionPanes {
     let before = crate::ui::CursorInfo {
         from_file: "src/parser.rs".to_owned(),
         ..fixtures::cursor_named("old_parse")
     };
-    ContextPanes {
+    InspectionPanes {
         current: Some(parse_cursor()),
         before: Some(before),
         ..Default::default()
@@ -244,19 +244,19 @@ fn both_sides() -> ContextPanes {
 }
 
 struct Fixture {
-    state: ContextUiState,
-    panes: ContextPanes,
+    state: ToolDockState,
+    panes: InspectionPanes,
     index: SymbolIndex,
     diff: Option<ParsedDiff>,
     last: String,
 }
 
 impl Fixture {
-    fn tools(top: Option<Tool>) -> Self {
-        let mut panes = ContextPanes::default();
-        crate::ui::context::panel::place_call_path(
+    fn tools(top: Option<DockTool>) -> Self {
+        let mut panes = InspectionPanes::default();
+        crate::ui::inspection::place_call_path(
             &mut panes,
-            ContextPane::Current,
+            InspectionSource::After,
             fixtures::shared_edge_view(),
         );
         let mut story = Self::new(panes, None);
@@ -264,14 +264,14 @@ impl Fixture {
         story
     }
 
-    fn new(panes: ContextPanes, diff: Option<&str>) -> Self {
+    fn new(panes: InspectionPanes, diff: Option<&str>) -> Self {
         let symbols = vec![
             fixtures::symbol("parse", "src/parser.rs", 1, 4),
             fixtures::symbol("lex", "src/parser.rs", 5, 7),
             fixtures::symbol("render", "src/parser.rs", 8, 10),
         ];
         Self {
-            state: ContextUiState::default(),
+            state: ToolDockState::default(),
             panes,
             index: fixtures::index(symbols, 42),
             diff: diff.map(crate::diff::parse_unified),
@@ -283,8 +283,8 @@ impl Fixture {
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.label(format!("Last event: {}", self.last));
-        let props = ContextProps {
-            repo: Some(ContextRepo {
+        let props = InspectionProps {
+            repo: Some(InspectionRepo {
                 panes: &self.panes,
                 index: &self.index,
                 index_ready: true,
@@ -299,7 +299,7 @@ impl StoryState for Fixture {
             editor_symbol: Some("reviewable://commit/abc/src/symbols.rs#sym/fn:run@b14"),
         };
         let width = if !self.state.open {
-            crate::ui::context::dock::WIDTH
+            crate::ui::tool_dock::WIDTH
         } else if self.state.expanded {
             ui.available_width()
         } else {
@@ -309,17 +309,20 @@ impl StoryState for Fixture {
         let report = ui
             .allocate_ui(egui::vec2(width, height), |ui| {
                 ui.set_min_size(egui::vec2(width, height));
-                crate::ui::context::panel::show(ui, self.state, &props)
+                crate::ui::inspection::show(ui, self.state, &props)
             })
             .inner;
+        if let Some(action) = report.dock_event {
+            self.state.on_event(&action);
+        }
         for event in report.events {
             if !matches!(
                 event,
-                crate::ui::context::panel::ContextEvent::StackRatio(_)
+                crate::ui::inspection::InspectionEvent::AfterInspectionHeightShare(_)
             ) {
                 self.last = format!("{event:?}");
             }
-            self.state.on_event(&event);
+            self.state.apply_inspection(&event);
         }
     }
 }

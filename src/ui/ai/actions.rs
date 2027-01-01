@@ -167,7 +167,7 @@ impl Actions {
             && let Some(files) = &self.files
         {
             tools.push(definition("read_file",&format!("Read up to 120 lines starting at start. Use @file for the displayed side around line {}, @diff for the patch, or a path from search_review.",files.line),&json!({"path":string,"start":{"type":"integer","minimum":1}})));
-            tools.push(definition("search_review","Search literal text in the active file and available reviewed sources. Returns paths and line numbers.",&json!({"query":string})));
+            tools.push(definition("search_review","Search literal text in the active file and available source files. Returns paths and line numbers.",&json!({"query":string})));
         }
         tools
     }
