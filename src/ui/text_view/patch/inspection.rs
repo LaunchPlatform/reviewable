@@ -1,5 +1,5 @@
 //! Route shared editor interactions to the two reviewed blobs only.
-use super::{PatchState, Reviewed};
+use super::{PatchNavigation, PatchState, Reviewed};
 use crate::symbols::{ReferenceLookup, SymbolIndex, SymbolMark};
 use crate::ui::context::widgets::Tab;
 use crate::ui::{
@@ -47,6 +47,29 @@ impl Interactions {
 }
 
 impl PatchState {
+    // One action per frame. A new tab must leave the source untouched,
+    // even if the editor and Context both emitted a jump during this paint.
+    pub(in crate::ui) fn request_navigation(&mut self, request: PatchNavigation) -> bool {
+        if self
+            .navigation
+            .as_ref()
+            .is_some_and(|pending| pending.priority() > request.priority())
+        {
+            return false;
+        }
+        self.cancel_navigation();
+        self.navigation = Some(request);
+        true
+    }
+
+    pub(in crate::ui) fn cancel_navigation(&mut self) {
+        match self.navigation.take() {
+            Some(PatchNavigation::InPlace { .. }) => self.jump = None,
+            Some(PatchNavigation::File { .. }) => self.interactions.reference_jump = None,
+            _ => {}
+        }
+    }
+
     pub(super) fn definition(
         &mut self,
         current: &str,
@@ -59,20 +82,9 @@ impl PatchState {
         let line = index
             .definition_mark(&symbol.address)
             .map_or(symbol.start_line, |mark| mark.line);
-        self.definition_at(current, pane, &symbol.path, line, target, from);
-    }
-
-    fn definition_at(
-        &mut self,
-        current: &str,
-        pane: ContextPane,
-        path: &str,
-        line: u32,
-        target: crate::ui::tabs::TabTarget,
-        from: Option<u32>,
-    ) {
+        let path = symbol.path.as_str();
         if matches!(target, crate::ui::tabs::TabTarget::NewTab) {
-            self.definition_tab = Some((
+            self.request_navigation(PatchNavigation::DefinitionTab(
                 pane,
                 crate::shell::PullFile {
                     path: path.into(),
@@ -81,8 +93,7 @@ impl PatchState {
                 },
             ));
         } else {
-            self.departure = from.map(|line| (pane, line));
-            self.go_to(current, pane, path, line, None);
+            self.go_to(current, pane, path, line, None, from);
         }
     }
     pub(super) fn go_to(
@@ -92,21 +103,26 @@ impl PatchState {
         path: &str,
         line: u32,
         span: Option<(usize, usize)>,
+        from: Option<u32>,
     ) {
         if pane == ContextPane::Current && current != path {
-            self.destination = Some(crate::shell::PullFile {
-                path: path.into(),
-                line,
-                span,
+            self.request_navigation(PatchNavigation::File {
+                from,
+                file: crate::shell::PullFile {
+                    path: path.into(),
+                    line,
+                    span,
+                },
             });
         } else {
-            self.jump_locally(super::Jump { pane, line, span });
+            self.jump_locally(super::Jump { pane, line, span }, from);
         }
     }
 
-    pub(super) fn jump_locally(&mut self, jump: super::Jump) {
-        self.local_visit = Some(jump);
-        self.jump = Some(jump);
+    pub(super) fn jump_locally(&mut self, jump: super::Jump, from: Option<u32>) {
+        if self.request_navigation(PatchNavigation::InPlace { jump, from }) {
+            self.jump = Some(jump);
+        }
     }
 
     pub(in crate::ui) fn take_context_request(&mut self) -> bool {
@@ -177,15 +193,15 @@ impl PatchState {
     fn symbol_action(&mut self, cmd: &Cmd, path: &str) -> bool {
         if let Cmd::TypeDefinition(target) = cmd {
             if let Some(view) = crate::shell::ViewSnapshot::dependency(target) {
-                self.dependency_tab = Some(Box::new(view));
+                self.request_navigation(PatchNavigation::Dependency(Box::new(view)));
             } else {
                 let from = self.code.type_hover.as_ref().map(|pending| pending.line);
-                self.definition_at(
+                self.go_to(
                     path,
                     ContextPane::Current,
                     &target.path,
                     target.line,
-                    crate::ui::tabs::TabTarget::Current,
+                    None,
                     from,
                 );
             }
@@ -215,14 +231,7 @@ impl PatchState {
                     call_path::CallPathView::new(index.call_path_for(&symbol.address), index);
                 let target = (symbol.path.clone(), symbol.start_line);
                 panel::place_indexed_path(&mut self.panes, pane, view, &self.reviewed.current);
-                self.definition_at(
-                    path,
-                    pane,
-                    &target.0,
-                    target.1,
-                    crate::ui::tabs::TabTarget::Current,
-                    *line,
-                );
+                self.go_to(path, pane, &target.0, target.1, None, *line);
             }
             Cmd::References {
                 name,
@@ -386,10 +395,13 @@ impl PatchState {
             }
             _ => return false,
         };
-        self.go_to(current, pane, &path, line, span);
-        if pane == ContextPane::Current && current != path {
-            self.interactions.reference_jump =
-                self.destination.clone().filter(|_| tab == Tab::References);
+        self.go_to(current, pane, &path, line, span, None);
+        if pane == ContextPane::Current
+            && current != path
+            && tab == Tab::References
+            && let Some(PatchNavigation::File { file, .. }) = &self.navigation
+        {
+            self.interactions.reference_jump = Some(file.clone());
         }
         state.expanded = false;
         true

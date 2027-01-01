@@ -42,6 +42,30 @@ impl Jump {
     }
 }
 
+pub(in crate::ui) enum PatchNavigation {
+    Dependency(Box<crate::shell::ViewSnapshot>),
+    DefinitionTab(ContextPane, crate::shell::PullFile),
+    File {
+        file: crate::shell::PullFile,
+        from: Option<u32>,
+    },
+    InPlace {
+        jump: Jump,
+        from: Option<u32>,
+    },
+}
+
+impl PatchNavigation {
+    fn priority(&self) -> u8 {
+        match self {
+            Self::Dependency(_) => 3,
+            Self::DefinitionTab(..) => 2,
+            Self::File { .. } => 1,
+            Self::InPlace { .. } => 0,
+        }
+    }
+}
+
 struct CachedReview {
     pull: u64,
     id: u64,
@@ -63,14 +87,11 @@ pub(in crate::ui) struct PatchState {
     pub(in crate::ui) initial_comment: Option<String>,
     pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
     pub(in crate::ui) initial_pane: Option<ContextPane>,
-    pub(in crate::ui) dependency_tab: Option<Box<crate::shell::ViewSnapshot>>,
-    pub(in crate::ui) definition_tab: Option<(ContextPane, crate::shell::PullFile)>,
     chrome: CenterChrome,
     pub(in crate::ui) project: Option<Arc<SymbolIndex>>,
     pub(in crate::ui) interactive: std::sync::Weak<crate::analysis::hover::Client>,
     pub(in crate::ui) phase: Option<crate::ui::type_hover::Phase>,
     file_index: Option<Arc<SymbolIndex>>,
-    pub(in crate::ui) destination: Option<crate::shell::PullFile>,
     code: CodeState,
     pub(in crate::ui) search: crate::ui::app::find_bar::DocumentFind,
     pub(in crate::ui) nav: crate::ui::nav::NavState,
@@ -101,8 +122,7 @@ pub(in crate::ui) struct PatchState {
     // Paint consumes the scroll independently of the shell consuming the visit.
     // Replaying history schedules only the scroll.
     jump: Option<Jump>,
-    pub(in crate::ui) local_visit: Option<Jump>,
-    pub(in crate::ui) departure: Option<(ContextPane, u32)>,
+    pub(in crate::ui) navigation: Option<PatchNavigation>,
     pulse: Option<crate::ui::NavLinePulse>,
     colors: Option<FileHighlights>,
     pub(in crate::ui) split: bool,
@@ -401,7 +421,7 @@ impl PatchState {
         }
         book.finish_selection(&mut self.nav);
         if let Some(jump) = book.annotation_jump() {
-            self.jump_locally(jump);
+            self.jump_locally(jump, None);
             ui.ctx().request_repaint();
         }
         self.record_frames(mode, layout);
@@ -583,15 +603,20 @@ impl PatchState {
                 | Cmd::ScrollToComment { row, .. }
                 | Cmd::RevealScope { row, .. } => {
                     if let Cmd::RevealScope { side, line, .. } = cmd {
-                        self.local_visit = Some(Jump {
-                            pane: if side == Some(0) {
-                                ContextPane::Before
-                            } else {
-                                ContextPane::Current
+                        if !self.request_navigation(PatchNavigation::InPlace {
+                            from: None,
+                            jump: Jump {
+                                pane: if side == Some(0) {
+                                    ContextPane::Before
+                                } else {
+                                    ContextPane::Current
+                                },
+                                line,
+                                span: None,
                             },
-                            line,
-                            span: None,
-                        });
+                        }) {
+                            continue;
+                        }
                         self.pulse = Some(crate::ui::NavLinePulse::jump(
                             side,
                             line,
@@ -944,7 +969,7 @@ impl PatchState {
                         },
                     );
                     let target = symbol.path.clone();
-                    self.go_to(path, pane, &target, line, None);
+                    self.go_to(path, pane, &target, line, None, None);
                     ui.ctx().request_repaint();
                 }
             }
@@ -1516,10 +1541,12 @@ fn pr_context_inspects_both_sides_of_a_renamed_file() {
         context_pane: Some(ContextPane::Before),
     });
     frame(&mut viewer, vec![]);
-    let (pane, file) = viewer.definition_tab.take().unwrap();
+    let Some(PatchNavigation::DefinitionTab(pane, file)) = viewer.navigation.take() else {
+        panic!("expected new definition tab")
+    };
     assert_eq!(pane, ContextPane::Before);
     assert_eq!((file.path.as_str(), file.line), ("original.rs", 1));
-    assert!(viewer.destination.is_none() && viewer.jump.is_none());
+    assert!(viewer.jump.is_none());
 }
 
 #[cfg(test)]
@@ -2171,7 +2198,9 @@ fn review_file_preserves_split_preference_and_routes_external_references() {
         &mut panel::ContextUiState::default(),
         "main.rs"
     ));
-    assert_eq!(viewer.destination.as_ref().unwrap().path, "other.rs");
+    assert!(
+        matches!(&viewer.navigation, Some(PatchNavigation::File { file, .. }) if file.path == "other.rs")
+    );
     viewer.diff_mode();
     assert_eq!(viewer.mode(), DiffMode::Split);
 }

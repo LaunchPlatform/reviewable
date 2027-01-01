@@ -1797,13 +1797,10 @@ impl super::ReviewApp {
                 .retain(|name, _| session.branches.binary_search(name).is_ok());
             self.start_branch_stats();
         }
-        if self.in_review() {
-            self.pulls.record_patch_visit(&mut self.tabs);
-            if let Some(dest) = self.pulls.take_definition_tab() {
-                self.navigate(&dest, super::tabs::TabTarget::NewTab);
-            } else if let Some(dest) = self.pulls.take_destination() {
-                self.navigate(&dest, super::tabs::TabTarget::Current);
-            }
+        if self.in_review()
+            && let Some(request) = self.pulls.take_navigation(self.tabs.active().id)
+        {
+            self.navigate_patch(request);
         }
         self.poll_picker(ctx);
         self.poll_trust(ctx);
