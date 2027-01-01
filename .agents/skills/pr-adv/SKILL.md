@@ -55,20 +55,24 @@ PR into a topic branch.** Merge commits can block GitHub's automatic rebase
 after a lower PR lands, even when the files match. See [GitHub's stack merge
 requirements](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/merging-stacked-pull-requests#merge-requirements).
 
-Start each dependent branch at its parent's tip. When the target advances
-or a lower PR changes, fetch the latest refs and rebase from the bottom up.
-Rebase the lowest open PR onto the stack target and each affected child
-onto its updated parent. Save the old tips first so you can replay only
-the child's commits with `git rebase --onto <new-parent> <old-parent> <child>`.
+Start each dependent branch at its parent's tip. Before rewriting a stack,
+explicitly fetch the target and every published branch. Reconcile any
+unexpected changes with local work first. Record each verified remote
+SHA for the push and save the old parent tips for the rebase.
+
+When the target advances or a lower PR changes, rebase from the bottom up.
+Rebase the lowest open PR onto the stack target, then replay only each
+affected child's commits with `git rebase --onto <new-parent> <old-parent> <child>`.
 Resolve conflicts during the rebase. Never use a merge to bypass them.
 
 Before publishing or updating a stack, check every open PR against its
 intended base, starting with the latest target for the bottom PR.
 Require `git merge-base --is-ancestor <base> <head>` to succeed and
 `git rev-list --merges <base>..<head>` to return no commits. If either
-check fails, repair the history and check again. Inspect each diff, push
-rewritten branches with `--force-with-lease`, and verify the remote bases
-and heads. Stop and reconcile unexpected remote changes before retrying.
+check fails, repair the history and check again. Inspect each diff and
+push rewritten branches with `--force-with-lease=refs/heads/<branch>:<verified-sha>`.
+If a lease fails, reconcile the new commits before retrying. Verify the
+remote bases and heads after pushing.
 
 ### Register dependent PRs as a native GitHub stack
 
