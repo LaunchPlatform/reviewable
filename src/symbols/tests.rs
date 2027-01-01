@@ -2407,14 +2407,17 @@ pub(self) fn local() {}
 impl Item {
     fn take(self: Box<Self>) { consume(self); }
     fn update(&mut self) { self::local(); log("self"); }
-}"#;
+    fn show(&self) { dbg!(self.field); }
+}
+macro_rules! m { (self) => {}; ($(self),*) => {} }"#;
     let dir = TempDir::with_files("rust-self", &[("lib.rs", source)]);
     let index = index_repo(&dir);
     for (row, text) in source.lines().enumerate() {
         for (column, _) in text.match_indices("self") {
             let line = u32::try_from(row + 1).unwrap();
             let byte = u32::try_from(column).unwrap();
-            let receiver = line == 4 || (line == 5 && text[..column].ends_with("&mut "));
+            let receiver =
+                matches!(line, 4 | 6) || (line == 5 && text[..column].ends_with("&mut "));
             assert_eq!(
                 index.rust_receiver_at("lib.rs", line, byte),
                 receiver,

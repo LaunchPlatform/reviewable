@@ -2283,6 +2283,8 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
                     | "use_list"
                     | "scoped_use_list"
                     | "use_as_clause"
+                    | "token_tree_pattern"
+                    | "token_repetition_pattern"
             )
         )
     {

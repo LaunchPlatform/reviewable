@@ -366,7 +366,7 @@ impl Receiver {
             matches!((line, column), (2, 18) | (3, 19) | (4, 8)).then_some("self: &ViewSnapshot")
         });
         Self {
-            viewer: Default::default(),
+            viewer: crate::ui::text_view::PatchState::default(),
             center: crate::ui::Center::diff(
                 "src/shell/history.rs".into(),
                 crate::diff::parse_unified(patch),
