@@ -5811,3 +5811,23 @@ fn global() { static ACTION: fn() = other; ACTION(); }",
         symbol(&index, "direct", "src/lib.rs")
     ));
 }
+
+#[test]
+fn rust_impl_references_link_to_the_type_declaration() {
+    let path = "src/lib.rs";
+    let dir = TempDir::with_files(
+        "impl-reference",
+        &[(path, "struct Document {}\nimpl Document {}\n")],
+    );
+    let index = index_repo_cached(&dir, None);
+    let super::ReferenceLookup::Ready(list) =
+        index.references_at("Document", path, Some(2), Some(5), NameRole::Value)
+    else {
+        panic!("expected references for Document");
+    };
+    assert_eq!((list.kind.as_str(), list.line), ("struct", 1));
+    assert_eq!(
+        index.symbol_address(path, 2, 5, "Document").as_deref(),
+        Some(list.address.as_str())
+    );
+}

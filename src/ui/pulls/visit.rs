@@ -502,33 +502,41 @@ impl State {
         }
     }
 
+    // Once paint has consumed initial_line, the tab owns the exact location.
+    // Keep it across background refreshes and non-navigation sidebar actions.
+    pub(in crate::ui) fn refreshed_snapshot(&self, view: &ViewSnapshot) -> Option<ViewSnapshot> {
+        let mut next = self.snapshot()?;
+        if view.kind == next.kind
+            && view.path == next.path
+            && view.base == next.base
+            && view.review == next.review
+            && (view.hunk_index == next.hunk_index
+                || self
+                    .viewer
+                    .borrow()
+                    .initial_line
+                    .is_some_and(|(line, _)| line == view.line))
+            && (view.highlight_side.is_some()
+                || view.pull.as_ref().is_some_and(|p| p.comment_id.is_some()))
+            && next.pull.as_ref().is_some_and(|p| p.file.is_none())
+        {
+            next.highlight_side = view.highlight_side;
+            next.line = view.line;
+            if let Some(p) = next.pull.as_mut() {
+                p.comment_id = view.pull.as_ref().and_then(|v| v.comment_id.clone());
+                p.diff_span = view.pull.as_ref().and_then(|v| v.diff_span);
+            }
+        }
+        Some(next)
+    }
+
     pub(in crate::ui) fn update_visit(&mut self, id: u64, view: &mut ViewSnapshot) {
         if self.visit.restoring || self.visit.tab != Some(id) {
             return;
         }
         if self.visit.changed
-            && let Some(mut next) = self.snapshot()
+            && let Some(next) = self.refreshed_snapshot(view)
         {
-            if view.path == next.path
-                && view.base == next.base
-                && view.review == next.review
-                && (view.hunk_index == next.hunk_index
-                    || self
-                        .viewer
-                        .borrow()
-                        .initial_line
-                        .is_some_and(|(line, _)| line == view.line))
-                && (view.highlight_side.is_some()
-                    || view.pull.as_ref().is_some_and(|p| p.comment_id.is_some()))
-                && next.pull.as_ref().is_some_and(|p| p.file.is_none())
-            {
-                next.highlight_side = view.highlight_side;
-                next.line = view.line;
-                if let Some(p) = next.pull.as_mut() {
-                    p.comment_id = view.pull.as_ref().and_then(|v| v.comment_id.clone());
-                    p.diff_span = view.pull.as_ref().and_then(|v| v.diff_span);
-                }
-            }
             *view = next;
             self.visit.changed = false;
         }
@@ -643,6 +651,7 @@ fn pr_definition_history_returns_to_clicked_impl_before_overview() {
     drop(viewer);
     app.poll_background(&ctx);
     assert_eq!(app.tabs.active().view.line, 1);
+    app.apply(Cmd::PullRequest(Event::Expand(248)));
     for (cmd, expected) in [(Cmd::Back, 2), (Cmd::Forward, 1), (Cmd::Back, 2)] {
         app.apply(cmd);
         app.poll_background(&ctx);

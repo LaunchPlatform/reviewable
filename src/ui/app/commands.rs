@@ -427,7 +427,12 @@ impl crate::ui::ReviewApp {
                 return;
             }
             self.pulls.handle(event, ctx, &session.root);
-            let Some(dest) = self.pulls.snapshot() else {
+            let dest = if target.is_some() {
+                self.pulls.snapshot()
+            } else {
+                self.pulls.refreshed_snapshot(&self.tabs.active().view)
+            };
+            let Some(dest) = dest else {
                 return;
             };
             if let Some(target) = target
