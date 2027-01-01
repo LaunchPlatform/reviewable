@@ -785,7 +785,7 @@ impl crate::ui::ReviewApp {
             {
                 self.nav.sync_to_scope_line(line);
             }
-            self.start_nav_line_pulse(side, line, self.frame_time);
+            self.nav_line_pulse = Some(crate::ui::NavLinePulse::jump(side, line, self.frame_time));
         }
     }
 

@@ -9,6 +9,7 @@ use crate::ui::Center;
 use crate::ui::Cmd;
 use crate::ui::DiffMode;
 use crate::ui::Fullscreen;
+use crate::ui::LinePulsePhase;
 use crate::ui::NavMode;
 use crate::ui::OsFullscreenSync;
 use crate::ui::commits::CommitClick;
@@ -435,10 +436,18 @@ fn take_zen_toggle_shortcut(ctx: &egui::Context) -> bool {
     })
 }
 
-/// Computes the brightness (`0.0..=1.0`) of a post-view-switch line highlight pulse:
-/// holds full brightness briefly so the eye locks onto the line, then smoothly eases out to zero.
+/// Explicit jumps need time to locate the destination after the scroll settles.
 fn nav_line_pulse_intensity(pulse: crate::ui::NavLinePulse, now: f64) -> f32 {
-    held_fade(pulse.started, pulse.duration, VIEW_SWITCH_PULSE_HOLD, now)
+    match pulse.phase {
+        LinePulsePhase::Immediate => held_fade(
+            pulse.started,
+            VIEW_SWITCH_PULSE_SECS,
+            VIEW_SWITCH_PULSE_HOLD,
+            now,
+        ),
+        LinePulsePhase::Scrolling => 1.0,
+        LinePulsePhase::Landed => held_fade(pulse.started, 1.5, 0.4, now),
+    }
 }
 
 /// Extra brightness on the current-line border. `1` is the arrival flash; `0` is the resting outline.
@@ -2220,15 +2229,32 @@ impl crate::ui::NavLinePulse {
             side,
             line: line.max(1),
             started: now,
-            duration: VIEW_SWITCH_PULSE_SECS,
+            phase: LinePulsePhase::Immediate,
         }
     }
+
+    pub(in crate::ui) fn jump(side: Option<u8>, line: u32, now: f64) -> Self {
+        Self {
+            phase: LinePulsePhase::Scrolling,
+            ..Self::new(side, line, now)
+        }
+    }
+
     pub(in crate::ui) fn sample(
         slot: &mut Option<Self>,
         ctx: &egui::Context,
     ) -> Option<(Option<u8>, u32, f32)> {
-        let pulse = (*slot)?;
-        let intensity = nav_line_pulse_intensity(pulse, ctx.input(|i| i.time));
+        let pulse = slot.as_mut()?;
+        let now = ctx.input(|i| i.time);
+        // A slow frame can span the entire ease. Start the hold on the
+        // frame that observes completion, never backdate it to the click.
+        if matches!(pulse.phase, LinePulsePhase::Scrolling)
+            && now >= pulse.started + f64::from(crate::ui::JUMP_SECS)
+        {
+            pulse.phase = LinePulsePhase::Landed;
+            pulse.started = now;
+        }
+        let intensity = nav_line_pulse_intensity(*pulse, now);
         if intensity <= 0.0 {
             *slot = None;
             return None;
@@ -3189,13 +3215,25 @@ mod tests {
         let session = app.session.as_ref().expect("session");
         assert_eq!(session.highlight_line, Some(40));
         assert_eq!(session.highlight_side, Some(1));
-        assert_eq!(super::nav_line_pulse_intensity(pulse, 4.0), 1.0);
-        assert_eq!(
-            super::nav_line_pulse_intensity(pulse, 4.0 + super::VIEW_SWITCH_PULSE_SECS + 0.05),
-            0.0
-        );
+        let ctx = egui::Context::default();
+        for time in [4.0, 4.3, 5.0, 6.0] {
+            ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    let flash = app.active_nav_line_pulse(ui.ctx());
+                    if time < 6.0 {
+                        assert!(flash.is_some_and(|(_, _, intensity)| intensity > 0.));
+                    } else {
+                        assert!(flash.is_none(), "scope flash must expire");
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+        }
 
-        app.nav_line_pulse = None;
         app.apply(crate::ui::Cmd::ScrollToRow(3));
         assert!(
             app.nav_line_pulse.is_none(),
@@ -5837,6 +5875,38 @@ mod tests {
                 crate::symbols::line_note_address(Some(oid), path, 2, 3)
             );
         }
+    }
+
+    #[test]
+    fn local_symbol_jump_flashes_only_the_reviewed_split_line_after_scroll() {
+        let ctx = egui::Context::default();
+        let mut app = split_test_app();
+        app.nav_mode = NavMode::Off;
+        let session = app.session.as_mut().unwrap();
+        session.scroll_line = Some(2);
+        session.highlight_line = Some(2);
+        session.scroll_name = "new_line".into();
+        let _ = paint_split_frame(&ctx, &mut app, 0., vec![]);
+        let output = paint_split_frame(&ctx, &mut app, 0.3, vec![]);
+        let flashed: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(r)
+                    if r.stroke.color == egui::Color32::from_rgb(132, 208, 255) =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        let target = app
+            .code
+            .geoms
+            .iter()
+            .find(|g| g.side == 1 && g.line_no == Some(2))
+            .unwrap();
+        assert_eq!(flashed, [target.rect]);
     }
 
     fn paint_split_frame(
