@@ -2191,7 +2191,7 @@ pub(in crate::ui) fn page_with_history(
 }
 
 fn tab_page(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
-    use crate::settings::PullPageWidth;
+    use crate::settings::PrPageWidth;
 
     let mut event = None;
     let page = ui.available_rect_before_wrap().intersect(ui.clip_rect());
@@ -2203,9 +2203,9 @@ fn tab_page(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
     };
     ui.painter().rect_filled(page, 0., background);
     let limit = match s.page_width {
-        PullPageWidth::Auto => (ui.available_width() * 0.75).clamp(1080., 1440.),
-        PullPageWidth::Custom => f32::from(s.custom_page_width),
-        PullPageWidth::Full => ui.available_width(),
+        PrPageWidth::Auto => (ui.available_width() * 0.75).clamp(1080., 1440.),
+        PrPageWidth::Custom => f32::from(s.custom_page_width),
+        PrPageWidth::Full => ui.available_width(),
     };
     ui.add_enabled_ui(
         s.current_operation().is_none() && (!s.writing || !s.writes.is_empty()),
@@ -3474,19 +3474,15 @@ mod tests {
     }
 
     #[test]
-    fn custom_pull_page_width_is_a_maximum_and_survives_mode_changes() {
-        use crate::settings::{PullPageWidth, UserSettings};
+    fn custom_pr_page_width_is_a_maximum_and_survives_mode_changes() {
+        use crate::settings::{PrPageWidth, UserSettings};
         let mut state = State::sample();
         let mut settings = UserSettings {
-            custom_pull_width: 1237,
+            custom_pr_width: 1237,
             ..UserSettings::default()
         };
-        for mode in [
-            PullPageWidth::Full,
-            PullPageWidth::Auto,
-            PullPageWidth::Custom,
-        ] {
-            settings.pull_page_width = mode;
+        for mode in [PrPageWidth::Full, PrPageWidth::Auto, PrPageWidth::Custom] {
+            settings.pr_page_width = mode;
             state.sync_pull_settings(&settings);
         }
         for width in [1500., 2200.] {
@@ -3502,7 +3498,7 @@ mod tests {
     fn full_width_preference_restores_the_whole_pull_page() {
         let mut state = State::sample();
         state.sync_pull_settings(&crate::settings::UserSettings {
-            pull_page_width: crate::settings::PullPageWidth::Full,
+            pr_page_width: crate::settings::PrPageWidth::Full,
             ..Default::default()
         });
         let (left, right) = header_edges(&state, 1800.);

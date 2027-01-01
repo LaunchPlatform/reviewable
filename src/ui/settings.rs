@@ -4,12 +4,12 @@
 
 use super::kit::{self, choice};
 use crate::settings::Face;
+use crate::settings::GithubReviewAttribution;
 use crate::settings::MAX_CODE_SIZE;
 use crate::settings::MAX_INTERFACE_SIZE;
 use crate::settings::MIN_CODE_SIZE;
 use crate::settings::MIN_INTERFACE_SIZE;
-use crate::settings::PullPageWidth;
-use crate::settings::ReviewAttribution;
+use crate::settings::PrPageWidth;
 use crate::settings::ThemeChoice;
 use crate::settings::UserSettings;
 use crate::settings::ZenHud;
@@ -20,17 +20,17 @@ pub(in crate::ui) enum SettingsEvent {
     Theme(ThemeChoice),
     InterfaceSize(f32),
     CodeSize(f32),
-    DeletionLines(u16),
+    DeletedLinesPopupHeight(u16),
     AnnotationWidth(crate::settings::AnnotationWidth),
-    HoverDelay(u16),
+    SymbolHoverDelay(u16),
     InterfaceFont(String),
     CodeFont(String),
     MarkdownViews(crate::settings::MarkdownViews),
     ZenHud(ZenHud),
-    PullPageWidth(PullPageWidth),
-    CustomPullWidth(u16),
-    ReviewFileComments(bool),
-    ReviewAttribution(ReviewAttribution),
+    PrPageWidth(PrPageWidth),
+    CustomPrWidth(u16),
+    AllowOutsideDiffFileComments(bool),
+    GithubReviewAttribution(GithubReviewAttribution),
     DeleteBranchAfterMerge(bool),
     DeleteLocalBranch(bool),
     RevokeAuthor(usize),
@@ -370,38 +370,38 @@ fn image_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<S
     }
 }
 
-pub(super) fn pull_width(
+pub(super) fn pr_width(
     ui: &mut egui::Ui,
     settings: &UserSettings,
     events: &mut Vec<SettingsEvent>,
 ) {
-    let mut mode = settings.pull_page_width;
+    let mut mode = settings.pr_page_width;
     ui.horizontal_wrapped(|ui| {
         ui.label("Page width");
         if let Some(width) = choice::group(
             ui,
             mode,
             &[
-                (PullPageWidth::Auto, "Auto"),
-                (PullPageWidth::Custom, "Custom"),
-                (PullPageWidth::Full, "Full width"),
+                (PrPageWidth::Auto, "Auto"),
+                (PrPageWidth::Custom, "Custom"),
+                (PrPageWidth::Full, "Full width"),
             ],
         ) {
             mode = width;
-            events.push(SettingsEvent::PullPageWidth(width));
+            events.push(SettingsEvent::PrPageWidth(width));
         }
     });
-    ui.add_enabled_ui(mode == PullPageWidth::Custom, |ui| {
+    ui.add_enabled_ui(mode == PrPageWidth::Custom, |ui| {
         ui.horizontal_wrapped(|ui| {
             let label = ui.label("Custom maximum");
-            let mut width = settings.custom_pull_width;
+            let mut width = settings.custom_pr_width;
             ui.spacing_mut().slider_width = (ui.available_width() - 110.).clamp(64., 280.);
             if ui
-                .add(egui::Slider::new(&mut width, crate::settings::PULL_WIDTH_RANGE).suffix(" pt"))
+                .add(egui::Slider::new(&mut width, crate::settings::PR_WIDTH_RANGE).suffix(" pt"))
                 .labelled_by(label.id)
                 .changed()
             {
-                events.push(SettingsEvent::CustomPullWidth(width));
+                events.push(SettingsEvent::CustomPrWidth(width));
             }
         });
     });
@@ -415,9 +415,9 @@ fn pull_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<Se
         "Pull requests",
         "Page layout and defaults for reviews and merges.",
     );
-    pull_width(ui, settings, events);
+    pr_width(ui, settings, events);
     ui.add_space(8.0);
-    let mut attribution = settings.review_attribution == ReviewAttribution::Include;
+    let mut attribution = settings.github_review_attribution == GithubReviewAttribution::Include;
     if ui
         .checkbox(
             &mut attribution,
@@ -425,15 +425,15 @@ fn pull_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<Se
         )
         .changed()
     {
-        events.push(SettingsEvent::ReviewAttribution(if attribution {
-            ReviewAttribution::Include
+        events.push(SettingsEvent::GithubReviewAttribution(if attribution {
+            GithubReviewAttribution::Include
         } else {
-            ReviewAttribution::Omit
+            GithubReviewAttribution::Omit
         }));
     }
     ui.weak("The footer links to Reviewable on GitHub.");
     ui.add_space(8.0);
-    let mut fallback = settings.review_file_comments;
+    let mut fallback = settings.allow_outside_diff_file_comments;
     if ui
         .checkbox(
             &mut fallback,
@@ -441,7 +441,7 @@ fn pull_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<Se
         )
         .changed()
     {
-        events.push(SettingsEvent::ReviewFileComments(fallback));
+        events.push(SettingsEvent::AllowOutsideDiffFileComments(fallback));
     }
     ui.weak("Include the selected code and a permanent link. Turn off to require a range within one diff hunk.");
     ui.add_space(8.0);
@@ -516,8 +516,8 @@ fn code_section(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<S
     let mut code_sample = props.code_font.clone();
     code_sample.size = code_size;
     ui.label(egui::RichText::new(CODE_SAMPLE).font(code_sample));
-    deletion_height(ui, props.settings.deletion_lines, events);
-    hover_delay(ui, props.settings.hover_delay_ms, events);
+    deletion_height(ui, props.settings.deleted_lines_popup_height, events);
+    hover_delay(ui, props.settings.symbol_hover_delay_ms, events);
     let mut full_width = props.settings.annotation_width == crate::settings::AnnotationWidth::Full;
     if ui
         .checkbox(&mut full_width, "Use the full width for inline annotations")
@@ -538,12 +538,12 @@ fn hover_delay(ui: &mut egui::Ui, mut ms: u16, events: &mut Vec<SettingsEvent>) 
         let response = ui
             .add(
                 egui::DragValue::new(&mut ms)
-                    .range(0..=crate::settings::MAX_HOVER_DELAY_MS)
+                    .range(0..=crate::settings::MAX_SYMBOL_HOVER_DELAY_MS)
                     .speed(10),
             )
             .labelled_by(label.id);
         if response.changed() {
-            events.push(SettingsEvent::HoverDelay(ms));
+            events.push(SettingsEvent::SymbolHoverDelay(ms));
         }
     });
     ui.weak("Hold Ctrl or Cmd to show the toolbar immediately. Set to 0 to skip the delay.");
@@ -553,10 +553,13 @@ fn deletion_height(ui: &mut egui::Ui, mut lines: u16, events: &mut Vec<SettingsE
     ui.horizontal_wrapped(|ui| {
         let label = ui.label("Deleted lines popup height (lines)");
         let response = ui
-            .add(egui::DragValue::new(&mut lines).range(1..=crate::settings::MAX_DELETION_LINES))
+            .add(
+                egui::DragValue::new(&mut lines)
+                    .range(1..=crate::settings::MAX_DELETED_LINES_POPUP_HEIGHT),
+            )
             .labelled_by(label.id);
         if response.changed() {
-            events.push(SettingsEvent::DeletionLines(lines));
+            events.push(SettingsEvent::DeletedLinesPopupHeight(lines));
         }
     });
     ui.weak("Unified diffs show up to this many deleted lines when the popup opens.");

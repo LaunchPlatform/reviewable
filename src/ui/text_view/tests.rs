@@ -4091,7 +4091,8 @@ fn deletion_popup_resizes_from_either_edge_and_reopens_at_the_saved_height() {
     );
     app.diff_mode = crate::ui::DiffMode::Unified;
     let ctx = egui::Context::default();
-    let settings = crate::settings::parse_settings(r#"{"deletion_lines":8}"#).expect("settings");
+    let settings =
+        crate::settings::parse_settings(r#"{"deleted_lines_popup_height":8}"#).expect("settings");
     crate::ui::appearance::apply_style(&ctx, &settings, &[]);
     let paint = |app: &mut crate::ui::ReviewApp, events| {
         paint_deletion_input(&ctx, app, events).drop_without_applying_deltas();

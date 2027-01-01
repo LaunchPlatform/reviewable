@@ -1,6 +1,6 @@
 //! Saved preferences for the desktop window.
 //!
-//! The file is `settings.json` under the platform config directory from
+//! The file is `user-settings.json` under the platform config directory from
 //! [`directories`] (`~/.config/reviewable` on Linux). A missing file means the
 //! defaults. A file that cannot be parsed is left in place and the window
 //! starts from the defaults.
@@ -16,8 +16,8 @@ pub(crate) const MONOSPACE_FONT: &str = "monospace";
 
 pub(crate) const DEFAULT_INTERFACE_SIZE: f32 = 13.0;
 pub(crate) const DEFAULT_CODE_SIZE: f32 = 13.0;
-pub(crate) const MAX_HOVER_DELAY_MS: u16 = 5000;
-pub(crate) const MAX_DELETION_LINES: u16 = 100;
+pub(crate) const MAX_SYMBOL_HOVER_DELAY_MS: u16 = 5000;
+pub(crate) const MAX_DELETED_LINES_POPUP_HEIGHT: u16 = 100;
 pub(crate) const DEFAULT_ROW_HEIGHT: f32 = 18.0;
 pub(crate) const DEFAULT_GUTTER_WIDTH: f32 = 68.0;
 
@@ -137,24 +137,23 @@ pub(crate) struct ImageRepo {
 /// Width of the pull request tabs. File views always use the full pane.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum PullPageWidth {
+pub(crate) enum PrPageWidth {
     #[default]
-    #[serde(alias = "limited")]
     Auto,
     Custom,
     Full,
 }
 
-pub(crate) const PULL_WIDTH_RANGE: std::ops::RangeInclusive<u16> = 720..=2560;
+pub(crate) const PR_WIDTH_RANGE: std::ops::RangeInclusive<u16> = 720..=2560;
 
-fn default_pull_width() -> u16 {
+fn default_pr_width() -> u16 {
     1280
 }
 
 /// Default footer for GitHub reviews.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum ReviewAttribution {
+pub(crate) enum GithubReviewAttribution {
     #[default]
     Include,
     Omit,
@@ -169,7 +168,7 @@ pub(crate) enum AnnotationWidth {
     Full,
 }
 
-/// Preferences written to `settings.json`.
+/// Preferences written to `user-settings.json`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct UserSettings {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -177,13 +176,13 @@ pub(crate) struct UserSettings {
     #[serde(default)]
     pub(crate) delete_branch_after_merge: bool,
     #[serde(default)]
-    pub(crate) pull_page_width: PullPageWidth,
-    #[serde(default = "default_pull_width")]
-    pub(crate) custom_pull_width: u16,
+    pub(crate) pr_page_width: PrPageWidth,
+    #[serde(default = "default_pr_width")]
+    pub(crate) custom_pr_width: u16,
     #[serde(default = "default_file_comments")]
-    pub(crate) review_file_comments: bool,
+    pub(crate) allow_outside_diff_file_comments: bool,
     #[serde(default)]
-    pub(crate) review_attribution: ReviewAttribution,
+    pub(crate) github_review_attribution: GithubReviewAttribution,
     #[serde(default)]
     pub(crate) delete_local_branch: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -200,12 +199,12 @@ pub(crate) struct UserSettings {
     pub(crate) interface_size: f32,
     #[serde(default = "default_code_size")]
     pub(crate) code_size: f32,
-    #[serde(default = "default_deletion_lines")]
-    pub(crate) deletion_lines: u16,
-    #[serde(default, alias = "ai_annotation_width")]
+    #[serde(default = "default_deleted_lines_popup_height")]
+    pub(crate) deleted_lines_popup_height: u16,
+    #[serde(default)]
     pub(crate) annotation_width: AnnotationWidth,
-    #[serde(default = "default_hover_delay_ms")]
-    pub(crate) hover_delay_ms: u16,
+    #[serde(default = "default_symbol_hover_delay_ms")]
+    pub(crate) symbol_hover_delay_ms: u16,
     #[serde(default = "default_interface_font")]
     pub(crate) interface_font: String,
     #[serde(default = "default_code_font")]
@@ -261,11 +260,11 @@ fn default_interface_size() -> f32 {
     DEFAULT_INTERFACE_SIZE
 }
 
-fn default_hover_delay_ms() -> u16 {
+fn default_symbol_hover_delay_ms() -> u16 {
     350
 }
 
-fn default_deletion_lines() -> u16 {
+fn default_deleted_lines_popup_height() -> u16 {
     13
 }
 
@@ -289,18 +288,18 @@ impl Default for UserSettings {
             markdown_views: MarkdownViews::default(),
             markdown_resources: github_resources(),
             trusted_pr_authors: Vec::new(),
-            pull_page_width: PullPageWidth::default(),
-            custom_pull_width: default_pull_width(),
-            review_file_comments: default_file_comments(),
-            review_attribution: ReviewAttribution::default(),
+            pr_page_width: PrPageWidth::default(),
+            custom_pr_width: default_pr_width(),
+            allow_outside_diff_file_comments: default_file_comments(),
+            github_review_attribution: GithubReviewAttribution::default(),
             delete_branch_after_merge: false,
             delete_local_branch: false,
             theme: ThemeChoice::Dark,
             interface_size: DEFAULT_INTERFACE_SIZE,
             code_size: DEFAULT_CODE_SIZE,
-            deletion_lines: default_deletion_lines(),
+            deleted_lines_popup_height: default_deleted_lines_popup_height(),
             annotation_width: AnnotationWidth::default(),
-            hover_delay_ms: default_hover_delay_ms(),
+            symbol_hover_delay_ms: default_symbol_hover_delay_ms(),
             interface_font: default_interface_font(),
             code_font: default_code_font(),
             zen_hud: ZenHud::Shown,
@@ -318,11 +317,13 @@ impl UserSettings {
         {
             self.markdown_views.order = MarkdownMode::ALL;
         }
-        self.custom_pull_width = self
-            .custom_pull_width
-            .clamp(*PULL_WIDTH_RANGE.start(), *PULL_WIDTH_RANGE.end());
-        self.hover_delay_ms = self.hover_delay_ms.min(MAX_HOVER_DELAY_MS);
-        self.deletion_lines = self.deletion_lines.clamp(1, MAX_DELETION_LINES);
+        self.custom_pr_width = self
+            .custom_pr_width
+            .clamp(*PR_WIDTH_RANGE.start(), *PR_WIDTH_RANGE.end());
+        self.symbol_hover_delay_ms = self.symbol_hover_delay_ms.min(MAX_SYMBOL_HOVER_DELAY_MS);
+        self.deleted_lines_popup_height = self
+            .deleted_lines_popup_height
+            .clamp(1, MAX_DELETED_LINES_POPUP_HEIGHT);
         self.interface_size = clamp_size(
             self.interface_size,
             MIN_INTERFACE_SIZE,
@@ -392,7 +393,7 @@ pub(crate) fn load_startup() -> StartupSettings {
 
 pub(crate) fn settings_path() -> Option<PathBuf> {
     directories::ProjectDirs::from("io.amendable", "Amendable", "reviewable")
-        .map(|dirs| dirs.config_dir().join("settings.json"))
+        .map(|dirs| dirs.config_dir().join("user-settings.json"))
 }
 
 fn startup_from(path: Option<&Path>) -> StartupSettings {
@@ -776,7 +777,7 @@ const CANDIDATES: &[Candidate] = &[
 mod tests {
     use super::Candidate;
     use super::FaceRole;
-    use super::MAX_DELETION_LINES;
+    use super::MAX_DELETED_LINES_POPUP_HEIGHT;
     use super::MONOSPACE_FONT;
     use super::PROPORTIONAL_FONT;
     use super::ThemeChoice;
@@ -829,11 +830,11 @@ mod tests {
         let settings = parse_settings(r#"{"theme":"light","zen_hud":"hidden"}"#).expect("partial");
         assert_eq!(settings.theme, ThemeChoice::Light);
         assert_eq!(settings.zen_hud, ZenHud::Hidden);
-        assert_eq!(settings.pull_page_width, super::PullPageWidth::Auto);
-        assert!(settings.review_file_comments);
+        assert_eq!(settings.pr_page_width, super::PrPageWidth::Auto);
+        assert!(settings.allow_outside_diff_file_comments);
         assert_eq!(
-            settings.review_attribution,
-            super::ReviewAttribution::Include
+            settings.github_review_attribution,
+            super::GithubReviewAttribution::Include
         );
         assert!(!settings.delete_branch_after_merge && !settings.delete_local_branch);
         assert_eq!(
@@ -847,11 +848,16 @@ mod tests {
     fn deletion_height_defaults_and_clamps_in_lines() {
         for (json, expected) in [
             ("{}", 13),
-            (r#"{"deletion_lines":0}"#, 1),
-            (r#"{"deletion_lines":500}"#, MAX_DELETION_LINES),
+            (r#"{"deleted_lines_popup_height":0}"#, 1),
+            (
+                r#"{"deleted_lines_popup_height":500}"#,
+                MAX_DELETED_LINES_POPUP_HEIGHT,
+            ),
         ] {
             assert_eq!(
-                parse_settings(json).expect("settings").deletion_lines,
+                parse_settings(json)
+                    .expect("settings")
+                    .deleted_lines_popup_height,
                 expected
             );
         }
@@ -898,33 +904,70 @@ mod tests {
     }
 
     #[test]
-    fn pull_width_migrates_and_clamps_saved_preferences() {
-        let old = parse_settings(r#"{"pull_page_width":"limited"}"#).unwrap();
-        assert_eq!(old.pull_page_width, super::PullPageWidth::Auto);
+    fn malformed_old_settings_do_not_block_startup() {
+        let dir = temp_dir("obsolete");
+        let old = dir.join("settings.json");
+        std::fs::write(&old, "incompatible").unwrap();
+        let path = dir.join(super::settings_path().unwrap().file_name().unwrap());
+        let started = startup_from(Some(&path));
+        assert!(started.warning.is_none());
+        assert_eq!(started.settings, UserSettings::default());
+        write_settings(&path, &started.settings).unwrap();
+        assert_eq!(std::fs::read_to_string(old).unwrap(), "incompatible");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn old_profile_grants_are_neither_imported_nor_overwritten() {
+        let dir = temp_dir("old-grants");
+        let old = dir.join("settings.json");
+        let profile = r#"{
+            "trusted_pr_authors": [{
+                "platform":"github", "repository":"org/repo", "repository_id":"124",
+                "handle":"alice", "account_id":"42"
+            }],
+            "image_repos": [{"name":"org/repo", "id":"124"}]
+        }"#;
+        std::fs::write(&old, profile).unwrap();
+        let path = dir.join(super::settings_path().unwrap().file_name().unwrap());
+        let startup = startup_from(Some(&path));
+        assert!(startup.warning.is_none());
+        assert_eq!(
+            startup.settings.trusted_pr_authors,
+            Vec::<super::PrAuthor>::new()
+        );
+        assert_eq!(startup.settings.image_repos, Vec::<super::ImageRepo>::new());
+        write_settings(&path, &startup.settings).unwrap();
+        assert_eq!(std::fs::read_to_string(old).unwrap(), profile);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pr_width_clamps_saved_preferences() {
         for (input, expected) in [(0, 720), (1237, 1237), (6000, 2560)] {
-            let json = format!(r#"{{"pull_page_width":"custom","custom_pull_width":{input}}}"#);
+            let json = format!(r#"{{"pr_page_width":"custom","custom_pr_width":{input}}}"#);
             let settings = parse_settings(&json).unwrap();
-            assert_eq!(settings.pull_page_width, super::PullPageWidth::Custom);
-            assert_eq!(settings.custom_pull_width, expected);
+            assert_eq!(settings.pr_page_width, super::PrPageWidth::Custom);
+            assert_eq!(settings.custom_pr_width, expected);
         }
     }
 
     #[test]
     fn write_and_read_roundtrip_preserves_a_custom_choice() {
         let dir = temp_dir("roundtrip");
-        let path = dir.join("settings.json");
+        let path = dir.join("user-settings.json");
         let mut settings = UserSettings {
             theme: ThemeChoice::System,
             code_size: 16.5,
-            deletion_lines: 7,
+            deleted_lines_popup_height: 7,
             annotation_width: super::AnnotationWidth::Full,
-            hover_delay_ms: 725,
+            symbol_hover_delay_ms: 725,
             code_font: "jetbrains-mono".to_owned(),
             zen_hud: ZenHud::Hidden,
-            pull_page_width: super::PullPageWidth::Full,
-            custom_pull_width: 1537,
-            review_file_comments: false,
-            review_attribution: super::ReviewAttribution::Omit,
+            pr_page_width: super::PrPageWidth::Full,
+            custom_pr_width: 1537,
+            allow_outside_diff_file_comments: false,
+            github_review_attribution: super::GithubReviewAttribution::Omit,
             delete_branch_after_merge: true,
             delete_local_branch: true,
             ..UserSettings::default()
@@ -940,7 +983,7 @@ mod tests {
     #[test]
     fn a_corrupt_existing_file_falls_back_without_rewriting_itself() {
         let dir = temp_dir("corrupt");
-        let path = dir.join("settings.json");
+        let path = dir.join("user-settings.json");
         std::fs::write(&path, "not json").expect("seed");
         let started = startup_from(Some(&path));
         assert_eq!(started.settings, UserSettings::default());
@@ -953,7 +996,7 @@ mod tests {
     #[test]
     fn an_oversized_file_is_rejected() {
         let dir = temp_dir("huge");
-        let path = dir.join("settings.json");
+        let path = dir.join("user-settings.json");
         let mut json = br#"{"theme":"light"}"#.to_vec();
         json.resize(usize::try_from(super::MAX_SETTINGS_BYTES).unwrap(), b' ');
         std::fs::write(&path, &json).expect("at limit");

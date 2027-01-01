@@ -1705,7 +1705,7 @@ fn immediate_hover_context() -> egui::Context {
     crate::ui::appearance::install_code_metrics(
         &ctx,
         crate::ui::appearance::CodeMetrics {
-            hover_delay_ms: 0,
+            symbol_hover_delay_ms: 0,
             ..Default::default()
         },
     );

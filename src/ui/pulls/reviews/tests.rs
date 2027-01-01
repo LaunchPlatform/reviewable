@@ -232,7 +232,7 @@ fn attribution_is_optional_per_review_and_never_counts_as_feedback() {
     state.handle(Event::SetAttribution(false), &ctx, root);
     assert_eq!(body(&state), "Looks good");
     state.sync_pull_settings(&crate::settings::UserSettings {
-        review_attribution: crate::settings::ReviewAttribution::Omit,
+        github_review_attribution: crate::settings::GithubReviewAttribution::Omit,
         ..Default::default()
     });
     state.handle(Event::SetAttribution(true), &ctx, root);
@@ -244,7 +244,7 @@ fn attribution_is_optional_per_review_and_never_counts_as_feedback() {
 fn a_replaced_pending_review_does_not_inherit_a_one_time_opt_in() {
     let mut state = State::sample();
     state.sync_pull_settings(&crate::settings::UserSettings {
-        review_attribution: crate::settings::ReviewAttribution::Omit,
+        github_review_attribution: crate::settings::GithubReviewAttribution::Omit,
         ..Default::default()
     });
     let mut old = super::Review {
@@ -1031,7 +1031,7 @@ fn off_patch_pending_creates_or_extends_a_file_thread_without_publishing() {
 fn disabling_file_comments_rejects_unmapped_and_partial_ranges() {
     let mut state = expanded();
     state.sync_pull_settings(&crate::settings::UserSettings {
-        review_file_comments: false,
+        allow_outside_diff_file_comments: false,
         ..Default::default()
     });
     let mut draft = expanded_draft(LineOrigin::Review, Delivery::Queue);

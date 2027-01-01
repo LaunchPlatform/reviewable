@@ -126,7 +126,7 @@ Relative image paths start in the document directory. A leading slash starts at 
 
 Hover over a code block to copy its source. Fenced code uses the source viewer’s syntax colors when the language is recognized. Hover over a Mermaid diagram to see the source and copy buttons. You can also reach these controls with Tab.
 
-**Settings → Markdown resources** lists the HTTPS sites allowed to load images automatically across projects, including PR descriptions and discussions. The defaults cover GitHub media and the GitHub attachment path. Add or remove individual sites here. The `markdown_resources` array in `settings.json` accepts exact HTTPS origins such as `https://images.example.org`. An empty list disables automatic loading except for separately authorized PRs.
+**Settings → Markdown resources** lists the HTTPS sites allowed to load images automatically across projects, including PR descriptions and discussions. The defaults cover GitHub media and the GitHub attachment path. Add or remove individual sites here. The `markdown_resources` array in `user-settings.json` accepts exact HTTPS origins such as `https://images.example.org`. An empty list disables automatic loading except for separately authorized PRs.
 
 A warning lists blocked sites before the preview contacts them. **Allow once** applies to the listed images until you switch versions or close the document. **Add to allowlist** saves the selected site across projects. **Open settings** lets you review or revoke access. Each preview considers the first 12 supported images and uses the same download limits as PRs.
 

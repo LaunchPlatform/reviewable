@@ -268,7 +268,7 @@ impl DeletionPosition {
         let row_h = metrics.row_h;
         let available = ((screen.height() - margin_y) / row_h).max(1.0);
         let count = crate::count_f32(line_count).max(1.0);
-        let initial = f32::from(metrics.deletion_lines)
+        let initial = f32::from(metrics.deleted_lines_popup_height)
             .min(count)
             .min(available.floor());
         let height = initial * row_h + margin_y;

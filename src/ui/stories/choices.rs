@@ -1,7 +1,7 @@
 //! Interactive examples of the production selection controls.
 
 use super::{Story, StoryState};
-use crate::settings::PullPageWidth;
+use crate::settings::PrPageWidth;
 use crate::ui::kit::{choice, describe};
 
 pub(super) fn stories() -> Vec<Story> {
@@ -11,7 +11,7 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &["configuration", "layout"],
             group: "Choices",
             name: "Single selection",
-            make: || Box::new(Mode(PullPageWidth::Auto)),
+            make: || Box::new(Mode(PrPageWidth::Auto)),
         },
         Story {
             folder: "Components/Controls",
@@ -23,7 +23,7 @@ pub(super) fn stories() -> Vec<Story> {
     ]
 }
 
-struct Mode(PullPageWidth);
+struct Mode(PrPageWidth);
 
 impl StoryState for Mode {
     fn ui(&mut self, ui: &mut egui::Ui) {
@@ -35,9 +35,9 @@ impl StoryState for Mode {
                 ui,
                 self.0,
                 &[
-                    (PullPageWidth::Auto, "Auto"),
-                    (PullPageWidth::Custom, "Custom"),
-                    (PullPageWidth::Full, "Full width"),
+                    (PrPageWidth::Auto, "Auto"),
+                    (PrPageWidth::Custom, "Custom"),
+                    (PrPageWidth::Full, "Full width"),
                 ],
             ) {
                 self.0 = mode;
