@@ -65,7 +65,16 @@ def dirty():
                     "--ignore-submodules=none"))
 
 
-def identity(target, commit, remote):
+def github_repository(remote):
+    url = git("remote", "get-url", remote)
+    match = re.fullmatch(
+        r"(?:https://github[.]com/|(?:ssh://)?git@github[.]com[:/])([\w.-]+/[\w.-]+)/?",
+        url, re.IGNORECASE,
+    )
+    return match[1].removesuffix(".git") if match else ""
+
+
+def identity(target, commit, repo):
     # A commit can be on multiple branches, or only on master after a merge.
     # For PRs only use a branch confirmed by GitHub for the fetched head.
     if target.startswith("refs/heads/"):
@@ -74,12 +83,10 @@ def identity(target, commit, remote):
     else:
         parts = [f"PR #{target}"]
         branch = ""
-        url = git("remote", "get-url", remote)
-        repo = re.fullmatch(r"(?:https://github[.]com/|git@github[.]com:)([\w.-]+/[\w.-]+)", url)
         if repo:
             try:
                 result = subprocess.run(
-                    ["gh", "pr", "view", target, "--repo", repo[1].removesuffix(".git"),
+                    ["gh", "pr", "view", target, "--repo", repo,
                      "--json", "headRefName,headRefOid"],
                     cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, timeout=4,
                     check=True, env={**os.environ, "GH_PROMPT_DISABLED": "1"},
@@ -171,7 +178,10 @@ def label_window(cargo, label):
 
 
 def launch(label, target):
-    env = {**os.environ, "REVIEWABLE_PREVIEW": label, "REVIEWABLE_PREVIEW_TARGET": target}
+    env = {**os.environ, "REVIEWABLE_PREVIEW": label}
+    env.pop("REVIEWABLE_PREVIEW_TARGET", None)
+    if target:
+        env["REVIEWABLE_PREVIEW_TARGET"] = target
     print("PREVIEW  " + label, flush=True)
     config = ROOT / ".cargo/config.toml"
     aliases = tomllib.loads(config.read_text(encoding="utf-8")).get("alias", {}) if config.exists() else {}
@@ -276,10 +286,12 @@ def switch(target, gitdir):
         pending.write_text(json.dumps(saved), encoding="utf-8")
         pending.replace(state)
         print(f"Previewing {target} at {commit[:12]} in {ROOT}", flush=True)
-        label = identity(target, commit, remote)
+        repo = github_repository(remote)
+        label = identity(target, commit, repo)
         if git("rev-parse", "HEAD") != commit or dirty():
             sys.exit("Checkout changed while resolving preview details.")
-        return label, target
+        # The app may list a different remote (it prefers origin).
+        return label, target if repo.lower() == "launchplatform/reviewable" else None
     finally:
         git("update-ref", "-d", temp)
 
