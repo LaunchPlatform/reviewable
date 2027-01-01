@@ -1,12 +1,12 @@
 # Reviewable terminology review
 
-Proposal against `49c3b300`. The [glossary](../GLOSSARY.md) is for everyday use.
+Audit against `49c3b300`. The [glossary](../GLOSSARY.md) is for everyday use.
 This report maps current names to candidates for a later refactor. The mappings cover
 the most consequential collisions found in the desktop app, Git and GitHub code,
 `reviewable-ai`, `reviewable-model`, tests, Storybook and product docs. They are
 representative, not an inventory of every occurrence.
 
-## Decisions to settle first
+## Terminology decisions
 
 1. **Rename Context to Inspection.** Use **tool dock** for the whole right region
    and **tool rail** for the icon strip. Use **Inspect** for the rail action and
@@ -14,8 +14,8 @@ representative, not an inventory of every occurrence.
 2. **Name source versions Before and After.** Reserve base and head for Git inputs,
    left and right for geometry. A merge base can differ from the base tip. A single
    pane can present text from either version.
-3. **Classify providers by how Reviewable connects.** Use **direct API provider**
-   and **CLI provider**. Subscription remains a billing term. Keep the shared
+3. **Classify providers by how Reviewable connects.** Use **API provider**
+   and **CLI provider**. Keep billing checks at provider boundaries. Keep the shared
    **AI models** page and model picker.
 4. **Name writes by destination.** An inline draft, a local note, a pending GitHub
    comment and a published comment have different lifetimes and audiences. This
@@ -115,7 +115,7 @@ and dispatch. One provider can expose many models.
 
 | Current name and source | Proposed name | Reason |
 | --- | --- | --- |
-| [chooser](../src/ui/context/models/vendors.rs) `Vendor::{Api, Guided}` | `ProviderPreset::{Api, Cli}` | “Guided” describes a setup flow. Both choices select a provider. |
+| [chooser](../src/ui/context/models/vendors.rs) `Vendor::{Api, Guided}` | `ProviderOption::{Api, Cli}` | “Guided” describes a setup flow. Both choices select a provider. Reserve `ProviderPreset` for configuration values, `ModelProvider` for the integration and `ProviderKind` for its connection mechanism. |
 | [CLI setup](../src/ui/context/subscriptions.rs) `subscriptions::Subscriptions`, `Preferences` | `cli_providers::CliProviders`, `CliProviderPreferences` | Setup, discovery, sign-in and model selection belong to the connection. |
 | [registry](../src/ui/context/models.rs) `Registry.items / connected`, `agent()`, `model_id()` | `ModelRegistry.api_models / connected_cli_models`, `is_cli_model()`, `resolve_registry_id()` | Distinguish a registry ID from the provider's model ID. |
 | [dispatch](../src/ui/context/live.rs) `subscription`, [shutdown](../src/ui/context.rs) `finish_subscriptions` | `uses_cli`, `shutdown_cli_providers` | These choose a runtime path or stop connections. |
@@ -148,7 +148,7 @@ a numeric ID was reused. Keep provider-wide CLI permissions separate from per-mo
 | [delivery](../src/shell/review.rs) `Delivery::Queue / Publish` | `AddToPendingReview / PublishNow` | Both request GitHub writes. Queue can sound like local background work. |
 | Same file, `ReviewComment.reply_to`, `thread_id` | `root_comment_index`, `github_thread_id` | A local vector index and a remote identity must never be substituted. |
 
-## Suggested rollout after agreement
+## Implementation sequence
 
 1. Update wording in the [README](../README.md) (Explain with AI, Alt+C),
    [agent notes](../AGENTS.md) (three columns and Context), [design](design.md)

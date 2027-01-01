@@ -1,6 +1,6 @@
 # Reviewable glossary
 
-Proposed vocabulary for issues, agent prompts, design discussions and code review.
+Shared vocabulary for issues, agent prompts, design discussions and code review.
 Use the terms in bold to describe the part of the app you want to change.
 See the [rename report](docs/terminology-review.md) for code changes and the [storage audit](docs/stored-terminology.md) for settings, exports and external formats.
 
@@ -14,7 +14,7 @@ See the [rename report](docs/terminology-review.md) for code changes and the [st
 | “Move AI above Context” | “Stack the **AI panel** above the **Inspection panel** in the **tool dock**.” |
 | “Add a button to the right toolbar” | “Add a button to the **tool rail**.” For a control on one panel, name its **panel title bar**. |
 | “Change the context” | Specify **symbol inspection**, **diff context lines** or **model input**. |
-| “Add an AI subscription” | “Add a **CLI provider**” for a new integration, or “enable a **model** from the existing CLI provider.” |
+| “Use Codex CLI” | “Add a **CLI provider**” for a new integration, or “enable a **model** from the existing CLI provider.” |
 | “Save my comment” | Specify **keep the inline draft**, **add to pending review** or **publish now**. Only the first stays on this machine. |
 | “Go back in history” | Specify **tab history**, **commit history** or **chat history**. |
 
@@ -110,12 +110,15 @@ comes from **Before**, even when you open it in the Unified popup.
 | **Chat / chat tab** | A local conversation and its visible tab in AI. The **active chat** receives inline questions. Selecting References can leave the same chat active. |
 | **Chat turn** | One question with its status, answer and associated activity. A **request** is an attempt to get a response. A CLI can start a fresh provider session while Reviewable retains the conversation. |
 | **Quote / model input** | A quote attaches selected text and a source label to a draft. **Add to chat** stages it. **Explain** sends it. Model input may also include surrounding code and earlier turns within the model's **context window** (token budget). |
-| **Model provider** | Integration that makes models available. A **direct API provider** uses a configured endpoint or Bedrock. A **CLI provider** uses an approved executable such as Codex CLI or Grok Build. **Subscription** describes account billing eligibility for these CLIs. |
+| **Model provider** | An integration that makes AI models available (`ModelProvider`). An **API provider** uses a configured endpoint or Bedrock. A **CLI provider** uses an approved executable such as Codex CLI or Grok Build. |
+| **Provider kind** | How Reviewable connects. `ProviderKind` is either `Api` or `Cli`. |
+| **Provider option** | An entry in the **Add model** chooser, either `ProviderOption::Api` or `ProviderOption::Cli`. |
+| **Provider preset** | Predefined configuration values for a known provider (`ProviderPreset`). |
 | **Model / model selection** | A model has a provider-specific ID and can have a display name. A saved selection identifies an API configuration or a CLI provider and model pair. **AI models** is the settings page for both kinds. |
 | **CLI connection / model catalog** | A connection gives the window access to the signed-in provider. Its catalog lists available models. Selected models are saved preferences. A selected model must be available on the live connection to be usable. |
 | **Default / last selected model** | A pinned API default takes precedence for new chats. Otherwise the picker follows the last choice. An existing draft can carry its own choice. |
 | **AI tool / tool permission** | An extra lookup such as reading review files or fetching a public URL. Permissions apply per API configuration or CLI provider. Turning lookups off still allows the question and attachments to be sent. |
-| **AI request console** | The current “Agent console” shows request diagnostics. Its export includes API and CLI chat requests and raw API requests captured in this window. It does not read saved chats. |
+| **AI request console** | Shows request diagnostics. Its export includes API and CLI chat requests and raw API requests captured in this window. It does not read saved chats. |
 | **Shell command** | `revw` launches Reviewable. Its installation is separate from CLI provider setup. |
 
 ## Annotations and GitHub reviews

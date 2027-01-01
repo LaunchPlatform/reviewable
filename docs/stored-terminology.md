@@ -1,6 +1,6 @@
 # Stored names and external formats
 
-This is a proposal for the [terminology refactor](terminology-review.md).
+Storage decisions for the [terminology refactor](terminology-review.md).
 The audit follows readers and writers at `49c3b300`. It covers the formats in the
 repository without inspecting anyone's private files. **No data changes in this PR.**
 
@@ -9,7 +9,7 @@ repository without inspecting anyone's private files. **No data changes in this 
 Start fresh for changed app-owned formats. Use one reader and writer for each new
 format. Remove old aliases, fallback paths and migration tests. Leave old files,
 credentials, exports and posted comments untouched. There is no need to delete them
-to stop reading them. The proposed names below are open for review.
+to stop reading them. Use stable provider IDs independently of chooser labels or presets.
 
 The largest effects are losing access in the new build to old local chats, notes,
 drafts and model preferences, and losing inline placement for older GitHub file
@@ -55,7 +55,7 @@ For example, a saved API selection of `7` becomes
 `{"kind":"api","config_id":7}`. A CLI selection of
 `{"provider":"Codex CLI","model":"example"}` becomes
 `{"kind":"cli","provider_id":"codex","model_id":"example"}`.
-These illustrate the proposed writer's output. No conversion of existing files is planned.
+These illustrate the new writer's output. No conversion of existing files is planned.
 
 ## Chat and note history
 
