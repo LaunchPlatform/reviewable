@@ -354,12 +354,14 @@ struct Receiver {
 
 impl Receiver {
     fn new() -> Self {
-        let patch = "@@ -0,0 +1,7 @@
+        let patch = "@@ -0,0 +1,9 @@
 +struct ViewSnapshot;
 +impl ViewSnapshot {
 +    fn pull_span(&self) {}
 +    fn same_place(&self) {
 +        self.pull_span();
++        let _ = r#\"{\"assistant\":\"Homebrew on macOS\"}\"#;
++        // assistant
 +    }
 +}";
         let (client, poll) = crate::analysis::hover::story_client(|line, column| {
@@ -385,7 +387,7 @@ impl StoryState for Receiver {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.label("Hover over self in the method signature or call to see the receiver type.");
+        ui.label("Hover over self to see its type. Hover over assistant in the string or comment to check that no toolbar opens.");
         self.viewer.interactive = std::sync::Arc::downgrade(&self.client);
         self.viewer
             .show(ui, &self.center, None, None, ("base", "head"), &|_| None);

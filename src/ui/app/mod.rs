@@ -696,12 +696,22 @@ pub(super) fn update_hover_toolbar(
     let ready = current
         .as_mut()
         .is_some_and(|hover| toolbar_ready(ui, hover));
+    // A word can still be a hover target for occurrence marks (for example,
+    // in documentation). Only parsed identifiers should start type lookups.
+    let type_target = current.as_ref().filter(|hover| {
+        source.index.is_none_or(|index| {
+            hover
+                .line
+                .zip(hover.column)
+                .is_some_and(|(line, column)| index.identifier_at(&hover.file, line, column))
+        })
+    });
     let signature = super::type_hover::update(
         &mut code.type_hover,
         ui.ctx(),
         source.index,
         source.interactive,
-        current.as_ref(),
+        type_target,
     );
     if let Some((super::hover_toolbar::Header::Ready(info), true)) = signature {
         if let Some(target) = info.targets.first().filter(|t| t.primary) {
@@ -712,7 +722,7 @@ pub(super) fn update_hover_toolbar(
     }
     let signature = signature
         .map(|(info, _)| info)
-        .or_else(|| source.header(current.as_ref()));
+        .or_else(|| source.header(type_target));
     let toolbar = if !ready
         || matches!(drag, super::text_view::DragState::Dragging)
         || (signature.is_none()

@@ -1806,6 +1806,75 @@ fn pr_rust_self_hover_requests_the_receiver_type() {
 }
 
 #[test]
+fn pr_type_hover_skips_strings_and_comments_in_rust_macros() {
+    let ctx = immediate_hover_context();
+    let path = "src/lib.rs";
+    let parsed = crate::diff::parse_unified(
+        r##"@@ -0,0 +1,5 @@
++fn check(input: &str) {
++    assert!(input.contains(r#"{"assistant":"[Reply target of the final user message]\nHomebrew on macOS"}"#));
++    assert!(input.contains("assistant"));
++    // assistant
++}"##,
+    );
+    let (colors, mut reviewed) = review_document(
+        path.into(),
+        path.into(),
+        "abc",
+        "def",
+        &parsed,
+        &AtomicBool::new(false),
+    );
+    let (client, reply) = crate::analysis::hover::fixture();
+    Arc::make_mut(&mut reviewed.current).rust_hover = Some(client);
+    let center = Center::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let mut viewer = PatchState {
+        document: Some(center.id()),
+        reviewed,
+        colors: Some(colors),
+        ..Default::default()
+    };
+    let frame = |v: &mut PatchState, events| hover_frame(&ctx, &center, v, events);
+    frame(&mut viewer, vec![]);
+    for (line, word) in [
+        (2, "assistant"),
+        (3, "assistant"),
+        (4, "assistant"),
+        (2, "input"),
+    ] {
+        let row = viewer
+            .code
+            .geoms
+            .iter()
+            .find(|g| g.line_no == Some(line))
+            .unwrap();
+        let column = row.galley.text().find(word).unwrap();
+        let pos = row.origin
+            + row
+                .galley
+                .pos_from_cursor(egui::text::CCursor::new(column + 1))
+                .center()
+                .to_vec2();
+        frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
+        std::thread::sleep(std::time::Duration::from_millis(210));
+        frame(&mut viewer, vec![]);
+        let labels = frame(&mut viewer, vec![]);
+        if word == "input" {
+            assert_eq!(reply("input: &str"), (path.into(), 1, 12));
+        } else {
+            assert!(
+                !labels.contains_key("Inferring type…") && !labels.contains_key("Type unavailable"),
+                "type lookup on line {line}"
+            );
+            assert!(
+                viewer.code.type_hover.is_none(),
+                "pending type hover on line {line}"
+            );
+        }
+    }
+}
+
+#[test]
 fn pr_file_binding_keeps_the_type_row_after_a_reply() {
     for response in ["let file: &String", ""] {
         let ctx = immediate_hover_context();
