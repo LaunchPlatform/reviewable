@@ -1838,19 +1838,6 @@ fn pr_hover_distinguishes_bindings_from_keywords_and_non_code() {
             42,
             Some("from"),
         ),
-        (
-            "tabs.rs",
-            "@@ -0,0 +1,6 @@
-+enum PatchNavigation { File { file: String, from: Option<u32> } }
-+fn navigate(request: PatchNavigation) {
-+    match request {
-+        PatchNavigation::File { file, from } => drop((file, from)),
-+    }
-+}",
-            4,
-            38,
-            Some("from"),
-        ),
     ] {
         let (ctx, center, mut viewer) = hover_patch(path, diff);
         let pos = hover_position(&viewer, line, column + 1);
@@ -1865,10 +1852,50 @@ fn pr_hover_distinguishes_bindings_from_keywords_and_non_code() {
             expected,
             "{path}:{line} {diff}"
         );
-        if expected.is_some() && viewer.indexes.after.line_text(path, line).is_some() {
-            let labels = hover_frame(&ctx, &center, &mut viewer, vec![]);
-            assert!(labels.contains_key("References"), "{labels:?}");
-        }
+    }
+}
+
+#[cfg(test)]
+fn hover_actions(
+    ctx: &egui::Context,
+    center: &SourceDocument,
+    viewer: &mut PatchState,
+    line: u32,
+    column: usize,
+    expected: &str,
+) -> std::collections::HashMap<String, egui::Pos2> {
+    // Leave the previous toolbar before moving to a nearby token.
+    let frame = |v: &mut PatchState, events| hover_frame(ctx, center, v, events);
+    frame(
+        viewer,
+        vec![egui::Event::PointerMoved(egui::pos2(900., 400.))],
+    );
+    let pos = hover_position(viewer, line, column);
+    frame(viewer, vec![egui::Event::PointerMoved(pos)]);
+    let labels = frame(viewer, vec![]);
+    assert_eq!(
+        viewer.interactions.hover.as_ref().map(|h| h.name.as_str()),
+        Some(expected),
+        "line {line}"
+    );
+    labels
+}
+
+#[test]
+fn pr_hover_offers_references_for_both_rust_match_bindings() {
+    let (ctx, center, mut viewer) = hover_patch(
+        "tabs.rs",
+        "@@ -0,0 +1,6 @@
++enum PatchNavigation { File { file: String, from: Option<u32> } }
++fn navigate(request: PatchNavigation) {
++    match request {
++        PatchNavigation::File { file, from } => drop((file, from)),
++    }
++}",
+    );
+    for (column, expected) in [(33, "file"), (39, "from")] {
+        let labels = hover_actions(&ctx, &center, &mut viewer, 4, column, expected);
+        assert!(labels.contains_key("References"), "{expected}: {labels:?}");
     }
 }
 
@@ -1885,21 +1912,13 @@ fn pr_hover_keeps_rust_constructor_names_and_jumps_to_the_exact_definition() {
 +fn make() { Definition::new(); }
 +fn other() { Definition::newΔ(); }",
     );
-    let frame = |v: &mut PatchState, events| hover_frame(&ctx, &center, v, events);
     for (line, column, expected) in [
         (3, 8, "new"),
         (4, 8, "newΔ"),
         (7, 26, "newΔ"),
         (6, 25, "new"),
     ] {
-        let pos = hover_position(&viewer, line, column);
-        frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
-        let labels = frame(&mut viewer, vec![]);
-        assert_eq!(
-            viewer.interactions.hover.as_ref().map(|h| h.name.as_str()),
-            Some(expected),
-            "line {line}"
-        );
+        let labels = hover_actions(&ctx, &center, &mut viewer, line, column, expected);
         for action in ["Call path to here", "References", "Definition"] {
             assert!(labels.contains_key(action), "line {line}: {labels:?}");
         }
@@ -1917,10 +1936,6 @@ fn pr_hover_keeps_rust_constructor_names_and_jumps_to_the_exact_definition() {
                 .expect("Definition::new() jumps to fn new");
             assert_eq!((jump.pane, jump.line), (InspectionSource::After, 3));
         }
-        frame(
-            &mut viewer,
-            vec![egui::Event::PointerMoved(egui::pos2(900., 400.))],
-        );
     }
 }
 
