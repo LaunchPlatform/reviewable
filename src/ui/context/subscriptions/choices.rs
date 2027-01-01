@@ -20,15 +20,19 @@ fn list(ui: &mut Ui, title: &str, count: usize, contents: impl FnOnce(&mut Ui)) 
                 ui.weak(count.to_string());
             });
             ui.separator();
-            // Keep row controls clear of the scrollbar's full hover target.
-            let spacing = ui.spacing_mut();
-            spacing.scroll.floating_allocated_width =
-                spacing.scroll.bar_width + spacing.item_spacing.x;
             egui::ScrollArea::vertical()
                 .id_salt(title)
                 .max_height(340.)
                 .auto_shrink([false, true])
-                .show(ui, contents);
+                .show(ui, |ui| {
+                    // Keep controls stationary while the floating scrollbar fades in or out.
+                    let spacing = ui.spacing();
+                    if spacing.scroll.floating {
+                        let gutter = spacing.scroll.bar_width + spacing.item_spacing.x;
+                        ui.set_max_width((ui.available_width() - gutter).max(0.));
+                    }
+                    contents(ui);
+                });
         });
 }
 
@@ -171,40 +175,46 @@ mod tests {
             ctx.enable_accesskit();
             kit::install_fonts(&ctx);
             ctx.all_styles_mut(|style| style.animation_time = 0.);
-            let render = || {
-                ctx.run_ui(egui::RawInput::default(), |ui| {
+            let render = |catalog: &[String]| {
+                let output = ctx.run_ui(egui::RawInput::default(), |ui| {
                     ui.set_width(width);
-                    show(ui, Catalog::Live(&models), &[], &mut BTreeMap::new());
-                })
+                    show(ui, Catalog::Live(catalog), &[], &mut BTreeMap::new());
+                });
+                let nodes = &output
+                    .platform_output
+                    .accesskit_update
+                    .as_ref()
+                    .unwrap()
+                    .nodes;
+                let bar = nodes
+                    .iter()
+                    .find(|(_, node)| node.role() == egui::Role::ScrollBar)
+                    .and_then(|(_, node)| node.bounds());
+                let button = nodes
+                    .iter()
+                    .find(|(_, node)| node.label() == Some("Select Example 0"))
+                    .expect("first available model")
+                    .1
+                    .bounds()
+                    .unwrap();
+                output.drop_without_applying_deltas();
+                (button, bar)
             };
             // The scroll area discovers overflow on the first frame.
-            render().drop_without_applying_deltas();
-            let output = render();
-            let nodes = &output
-                .platform_output
-                .accesskit_update
-                .as_ref()
-                .unwrap()
-                .nodes;
-            let bar = nodes
-                .iter()
-                .find(|(_, node)| node.role() == egui::Role::ScrollBar)
-                .expect("available models should overflow")
-                .1
-                .bounds()
-                .unwrap();
-            let button = nodes
-                .iter()
-                .find(|(_, node)| node.label() == Some("Select Example 0"))
-                .expect("first available model")
-                .1
-                .bounds()
-                .unwrap();
+            render(&models);
+            let (button, bar) = render(&models);
+            let bar = bar.expect("available models should overflow");
             assert!(
                 button.x1 < bar.x0,
                 "at width {width}: {button:?} touches {bar:?}"
             );
-            output.drop_without_applying_deltas();
+            render(&models[..1]);
+            let (remaining, bar) = render(&models[..1]);
+            assert!(bar.is_none());
+            assert_eq!(
+                remaining.x1, button.x1,
+                "button moved as the scrollbar disappeared"
+            );
         }
     }
 }
