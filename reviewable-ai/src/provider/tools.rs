@@ -283,7 +283,7 @@ pub fn bounded_evidence(name: &str, args: &Value, result: &str, room: usize) -> 
         let end = result.floor_char_boundary(room - 36);
         let next = args["offset"]
             .as_u64()
-            .and_then(|n| n.checked_add(end as u64))
+            .and_then(|n| n.checked_add(u64::try_from(end).ok()?))
             .ok_or(BAD)?;
         return Ok(format!("{}\n[Next offset {next}]", &result[..end]));
     }
