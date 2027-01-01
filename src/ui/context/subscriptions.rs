@@ -511,7 +511,7 @@ impl Setup {
     }
 
     fn disconnect(&mut self, reason: &str) {
-        self.draft = None;
+        // A refresh failure can end the session while the editor is still open.
         self.checking = None;
         self.inactive.clear();
         self.connection = None;
@@ -709,7 +709,10 @@ impl Subscriptions {
         let setup = [&self.codex, &self.grok][index];
         if setup.restoring.is_some() {
             Some("Checking saved sign-in…")
-        } else if setup.saved_login.is_some() && setup.account.is_none() {
+        } else if setup.account.is_none()
+            && !setup.status.is_empty()
+            && (setup.saved_login.is_some() || (index == 0 && setup.root.is_none()))
+        {
             Some(&setup.status)
         } else if setup.keyring_failed() {
             Some("Connected for this window only. Check your keyring.")
@@ -829,7 +832,21 @@ impl Subscriptions {
         registry: &mut Registry,
         index: usize,
     ) {
-        self.setup(index).0.sign_out(ctx);
+        let (setup, preset) = self.setup(index);
+        setup.draft = None;
+        // Codex only checks for a remembered login after a checkout opens.
+        // Until then an empty saved_login does not mean we are signed out.
+        if cfg!(unix)
+            && preset.agent == Agent::Codex
+            && !setup.fixture
+            && setup.root.is_none()
+            && setup.account.is_none()
+        {
+            setup.status =
+                "Open a checkout to check for a saved Codex sign-in, then choose Remove.".into();
+            return;
+        }
+        setup.sign_out(ctx);
         registry.cli[index] = Preferences::default();
         self.sync_models(registry);
     }
@@ -1207,6 +1224,53 @@ mod tests {
             reviewable_ai::provider::Permission::Off
         );
     }
+    #[cfg(unix)]
+    #[test]
+    fn removal_before_login_lookup_keeps_codex_visible_but_can_remove_grok() {
+        let mut registry = Registry::default();
+        let mut settings = Subscriptions::default();
+        registry.cli[0].selected.push("codex-model".into());
+        registry.cli[1].selected.push("grok-model".into());
+        let ctx = egui::Context::default();
+        settings.remove_provider(&ctx, &mut registry, 0);
+        assert_eq!(registry.cli[0].selected, ["codex-model"]);
+        assert!(settings.status(0).is_some_and(|s| s.contains("checkout")));
+        settings.remove_provider(&ctx, &mut registry, 1);
+        assert!(!settings.configured(1, &registry.cli[1]));
+
+        settings.codex.root = Some(PathBuf::from("/example"));
+        settings.codex.finish(Outcome::Restored(None));
+        settings.remove_provider(&ctx, &mut registry, 0);
+        assert!(!settings.configured(0, &registry.cli[0]));
+    }
+
+    #[test]
+    fn connection_loss_preserves_pending_changes_until_update() {
+        use reviewable_ai::provider::Permission;
+        let mut registry = Registry::default();
+        registry.cli[0].selected.push("example-fast".into());
+        let mut settings = Subscriptions::default();
+        settings.codex.example_check(Check::Account, &CODEX);
+        settings.sync_models(&mut registry);
+        let mut draft = registry.cli[0].clone();
+        draft.selected = vec!["example-large".into()];
+        draft.aliases.insert("example-large".into(), "Large".into());
+        draft.access.web = Permission::Off;
+        settings.codex.draft = Some(draft);
+
+        settings.codex.disconnect("CLI session ended.");
+        settings.sync_models(&mut registry);
+        assert!(registry.connected.is_empty());
+        settings.codex.example_check(Check::Account, &CODEX);
+        settings.sync_models(&mut registry);
+        assert_eq!(registry.connected[0].model, "example-fast");
+        assert_eq!(registry.connected[0].access.web, Permission::Allow);
+        settings.save(&mut registry, 0);
+        assert_eq!(registry.connected[0].model, "example-large");
+        assert_eq!(registry.connected[0].name, "Large");
+        assert_eq!(registry.connected[0].access.web, Permission::Off);
+    }
+
     #[test]
     fn refreshing_does_not_publish_or_discard_pending_edits() {
         let mut registry = Registry::default();

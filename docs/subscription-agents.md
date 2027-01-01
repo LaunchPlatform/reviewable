@@ -47,7 +47,8 @@
    HTTP console require a direct model.
 4. Closing the window ends its process and preserves any saved login.
    **Remove** clears the saved models, names and permissions, ends this window’s connection and removes the saved Codex login.
-   Other running windows keep their own processes. If deletion fails, unlock
+   If Codex has not yet checked for a saved login, open a checkout before
+   removing it. Other running windows keep their own processes. If deletion fails, unlock
    your keyring and retry **Remove**. To hide a model and clear its display name while staying signed in, move it back to **Available** and choose **Update**. A Codex overload or invalid-parameters
    rejection before a turn starts keeps the model available for manual
    **Retry**. Each attempt rechecks the account, quota and model. The
