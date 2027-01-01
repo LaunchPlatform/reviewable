@@ -290,6 +290,18 @@ class Box {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn unicode_identifiers_keep_their_full_spans_for_jumps() {
+    let text = "newΔ new\u{301} 1new new";
+    assert_eq!(super::idents::name_span(text, "new"), Some((15, 18)));
+    assert_eq!(
+        super::idents::ident_at_byte(text, 3),
+        Some(("newΔ".into(), 0, 4))
+    );
+    assert_eq!(super::idents::name_span(text, "new\u{301}"), Some((5, 9)));
+}
+
 #[test]
 fn rust_identifiers_named_like_foreign_keywords_keep_their_jump_targets() {
     let path = "lib.rs";

@@ -51,7 +51,7 @@ fn scan_words(text: &str) -> Vec<(String, usize, usize)> {
     let mut found = Vec::new();
     let mut index = 0;
     while index < chars.len() {
-        if !is_ident_char(chars[index]) || chars[index].is_ascii_digit() {
+        if !is_ident_char(chars[index]) {
             index += 1;
             continue;
         }
@@ -59,6 +59,9 @@ fn scan_words(text: &str) -> Vec<(String, usize, usize)> {
         index += 1;
         while index < chars.len() && is_ident_char(chars[index]) {
             index += 1;
+        }
+        if !is_ident_start(chars[start]) {
+            continue;
         }
         let name: String = chars[start..index].iter().collect();
         found.push((name, start, index));
@@ -77,14 +80,14 @@ fn word_ident(text: &str, char_idx: usize) -> Option<(String, usize, usize)> {
         return None;
     }
     let char_idx = char_idx.min(chars.len() - 1);
-    if !is_ident_char(chars[char_idx]) || chars[char_idx].is_ascii_digit() {
+    if !is_ident_char(chars[char_idx]) {
         return None;
     }
     let mut start = char_idx;
     while start > 0 && is_ident_char(chars[start - 1]) {
         start -= 1;
     }
-    if chars[start].is_ascii_digit() {
+    if !is_ident_start(chars[start]) {
         return None;
     }
     let mut end = char_idx + 1;
@@ -130,8 +133,12 @@ pub(super) fn is_word_char(ch: char) -> bool {
     ch == '_' || ch.is_alphanumeric()
 }
 
-pub(super) fn is_ident_char(ch: char) -> bool {
-    ch == '_' || ch.is_ascii_alphanumeric()
+fn is_ident_start(ch: char) -> bool {
+    ch == '_' || unicode_ident::is_xid_start(ch)
+}
+
+fn is_ident_char(ch: char) -> bool {
+    unicode_ident::is_xid_continue(ch)
 }
 
 pub(super) fn rust_keyword(name: &str) -> bool {

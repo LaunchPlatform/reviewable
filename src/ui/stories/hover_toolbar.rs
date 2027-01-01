@@ -362,16 +362,19 @@ struct RustPatch {
 
 impl RustPatch {
     fn receiver() -> Self {
-        let patch = "@@ -0,0 +1,7 @@
+        let patch = "@@ -0,0 +1,10 @@
 +struct ViewSnapshot;
 +impl ViewSnapshot {
 +    fn pull_span(&self) {}
 +    fn same_place(&self) {
 +        self.pull_span();
 +    }
-+}";
++    fn new() -> Self { Self }
++}
++
++fn snapshot() -> ViewSnapshot { ViewSnapshot::new() }";
         Self::new(
-            "Hover over self in the method signature or call to see the receiver type.",
+            "Hover over self for its type or new for navigation. Choose Definition at the call to jump to fn new.",
             "src/shell/history.rs",
             patch,
             |line, column| {

@@ -1733,15 +1733,94 @@ fn immediate_hover_context() -> egui::Context {
     ctx
 }
 
+#[cfg(test)]
+fn hover_patch(path: &str, diff: &str) -> (egui::Context, SourceDocument, PatchState) {
+    let ctx = immediate_hover_context();
+    let parsed = crate::diff::parse_unified(diff);
+    let (colors, indexes) = review_document(
+        path.into(),
+        path.into(),
+        "abc",
+        "def",
+        &parsed,
+        &AtomicBool::new(false),
+    );
+    let center = SourceDocument::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let mut viewer = PatchState {
+        document: Some(center.id()),
+        indexes,
+        colors: Some(colors),
+        ..Default::default()
+    };
+    hover_frame(&ctx, &center, &mut viewer, vec![]);
+    (ctx, center, viewer)
+}
+
+#[cfg(test)]
+fn hover_position(viewer: &PatchState, line: u32, column: usize) -> egui::Pos2 {
+    let row = viewer
+        .code
+        .geoms
+        .iter()
+        .find(|g| g.line_no == Some(line))
+        .unwrap();
+    row.origin
+        + row
+            .galley
+            .pos_from_cursor(egui::text::CCursor::new(column))
+            .center()
+            .to_vec2()
+}
+
+#[cfg(test)]
+fn click_hover(
+    ctx: &egui::Context,
+    center: &SourceDocument,
+    viewer: &mut PatchState,
+    pos: egui::Pos2,
+    button: egui::PointerButton,
+) {
+    for pressed in [true, false] {
+        hover_frame(
+            ctx,
+            center,
+            viewer,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+}
+
 #[test]
-fn pr_hover_distinguishes_rust_from_binding_from_python_keyword() {
-    for (path, patch, line, column, expected) in [
+fn pr_hover_distinguishes_bindings_from_keywords_and_non_code() {
+    for (path, diff, line, column, expected) in [
         (
             "imports.py",
             "@@ -0,0 +1 @@\n+from pathlib import Path",
             1,
             0,
             None,
+        ),
+        (
+            "story.js",
+            "@@ -0,0 +1 @@\n+const view = new Definition();",
+            1,
+            13,
+            None,
+        ),
+        (
+            "story.rs",
+            "@@ -0,0 +19 @@\n+    fn new() -> Self { Self }",
+            19,
+            7,
+            Some("new"),
         ),
         ("tabs.rs", "@@ -0,0 +1 @@\n+// from", 1, 3, None),
         (
@@ -1773,36 +1852,8 @@ fn pr_hover_distinguishes_rust_from_binding_from_python_keyword() {
             Some("from"),
         ),
     ] {
-        let ctx = immediate_hover_context();
-        let parsed = crate::diff::parse_unified(patch);
-        let (colors, indexes) = review_document(
-            path.into(),
-            path.into(),
-            "abc",
-            "def",
-            &parsed,
-            &AtomicBool::new(false),
-        );
-        let center = SourceDocument::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
-        let mut viewer = PatchState {
-            document: Some(center.id()),
-            indexes,
-            colors: Some(colors),
-            ..Default::default()
-        };
-        hover_frame(&ctx, &center, &mut viewer, vec![]);
-        let row = viewer
-            .code
-            .geoms
-            .iter()
-            .find(|g| g.line_no == Some(line))
-            .unwrap();
-        let pos = row.origin
-            + row
-                .galley
-                .pos_from_cursor(egui::text::CCursor::new(column + 1))
-                .center()
-                .to_vec2();
+        let (ctx, center, mut viewer) = hover_patch(path, diff);
+        let pos = hover_position(&viewer, line, column + 1);
         hover_frame(
             &ctx,
             &center,
@@ -1812,12 +1863,64 @@ fn pr_hover_distinguishes_rust_from_binding_from_python_keyword() {
         assert_eq!(
             viewer.interactions.hover.as_ref().map(|h| h.name.as_str()),
             expected,
-            "{path}:{line} {patch}"
+            "{path}:{line} {diff}"
         );
-        if expected.is_some() && line == 4 {
+        if expected.is_some() && viewer.indexes.after.line_text(path, line).is_some() {
             let labels = hover_frame(&ctx, &center, &mut viewer, vec![]);
             assert!(labels.contains_key("References"), "{labels:?}");
         }
+    }
+}
+
+#[test]
+fn pr_hover_keeps_rust_constructor_names_and_jumps_to_the_exact_definition() {
+    let (ctx, center, mut viewer) = hover_patch(
+        "story.rs",
+        "@@ -0,0 +1,7 @@
++struct Definition;
++impl Definition {
++    fn new() -> Self { Self }
++    fn newΔ() -> Self { Self }
++}
++fn make() { Definition::new(); }
++fn other() { Definition::newΔ(); }",
+    );
+    let frame = |v: &mut PatchState, events| hover_frame(&ctx, &center, v, events);
+    for (line, column, expected) in [
+        (3, 8, "new"),
+        (4, 8, "newΔ"),
+        (7, 26, "newΔ"),
+        (6, 25, "new"),
+    ] {
+        let pos = hover_position(&viewer, line, column);
+        frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
+        let labels = frame(&mut viewer, vec![]);
+        assert_eq!(
+            viewer.interactions.hover.as_ref().map(|h| h.name.as_str()),
+            Some(expected),
+            "line {line}"
+        );
+        for action in ["Call path to here", "References", "Definition"] {
+            assert!(labels.contains_key(action), "line {line}: {labels:?}");
+        }
+        if line == 6 {
+            click_hover(
+                &ctx,
+                &center,
+                &mut viewer,
+                labels["Definition"],
+                egui::PointerButton::Primary,
+            );
+            let jump = viewer
+                .jump
+                .as_ref()
+                .expect("Definition::new() jumps to fn new");
+            assert_eq!((jump.pane, jump.line), (InspectionSource::After, 3));
+        }
+        frame(
+            &mut viewer,
+            vec![egui::Event::PointerMoved(egui::pos2(900., 400.))],
+        );
     }
 }
 
@@ -2024,42 +2127,13 @@ fn check_zen_symbol_hover(
 
 #[test]
 fn pr_hover_offers_call_paths_references_and_definition() {
-    let ctx = immediate_hover_context();
-    let parsed = crate::diff::parse_unified(
+    let (ctx, center, mut viewer) = hover_patch(
+        "lib.rs",
         "@@ -0,0 +1,2 @@\n+fn helper(value: i32) -> i32 { value }\n+fn caller() { helper(1); missing(); }",
     );
-    let (colors, indexes) = review_document(
-        "lib.rs".into(),
-        "lib.rs".into(),
-        "abc",
-        "def",
-        &parsed,
-        &AtomicBool::new(false),
-    );
-    let center = SourceDocument::diff("lib.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
-    let mut viewer = PatchState {
-        document: Some(center.id()),
-        indexes,
-        colors: Some(colors),
-        ..Default::default()
-    };
     let frame = |viewer: &mut PatchState, events| hover_frame(&ctx, &center, viewer, events);
     let away = || vec![egui::Event::PointerMoved(egui::pos2(900., 400.))];
-    frame(&mut viewer, vec![]);
-    let at = |line, column| {
-        let row = viewer
-            .code
-            .geoms
-            .iter()
-            .find(|g| g.line_no == Some(line))
-            .unwrap();
-        row.origin
-            + row
-                .galley
-                .pos_from_cursor(egui::text::CCursor::new(column))
-                .center()
-                .to_vec2()
-    };
+    let at = |line, column| hover_position(&viewer, line, column);
     let pos = at(1, 4);
     let value = at(1, 12);
     let call = at(2, 16);
@@ -2076,22 +2150,8 @@ fn pr_hover_offers_call_paths_references_and_definition() {
     assert!(labels.contains_key("Call path to here"), "{labels:?}");
     assert!(labels.contains_key("References"));
     check_zen_symbol_hover(&ctx, &center, &mut viewer, pos);
-    let click = |viewer: &mut PatchState, pos, button| {
-        for pressed in [true, false] {
-            frame(
-                viewer,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
-    };
+    let click =
+        |viewer: &mut PatchState, pos, button| click_hover(&ctx, &center, viewer, pos, button);
     for label in ["Call path to here", "References"] {
         click(&mut viewer, labels[label], egui::PointerButton::Primary);
         if label == "References" {
