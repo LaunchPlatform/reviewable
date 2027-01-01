@@ -24,18 +24,20 @@ impl Diagram {
             ui.horizontal(|ui| {
                 ui.strong(title);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    actions.copy(ui, code, "Copy Mermaid source");
-                    let (icon, tip) = if self.source {
-                        ("eye", "Show diagram")
-                    } else {
-                        ("code", "Show Mermaid source")
-                    };
-                    if actions
-                        .show(ui, |ui| kit::icon_button(ui, icon, tip))
-                        .clicked()
-                    {
-                        self.source = !self.source;
-                    }
+                    HoverActions::copy_row(ui, |ui| {
+                        actions.copy(ui, code, "Copy Mermaid source");
+                        let (icon, tip) = if self.source {
+                            ("eye", "Show diagram")
+                        } else {
+                            ("code", "Show Mermaid source")
+                        };
+                        if actions
+                            .show(ui, |ui| kit::icon_button(ui, icon, tip))
+                            .clicked()
+                        {
+                            self.source = !self.source;
+                        }
+                    });
                 });
             });
             if self.source {

@@ -80,6 +80,7 @@ pub(super) fn show(ui: &mut Ui, cell: &Cell, selection: Option<&super::menu::Sel
                 .max_rect(frame.shrink(6.))
                 .layout(Layout::right_to_left(Align::Min)),
         );
-        kit::HoverActions::for_rect(&overlay, frame).copy(&mut overlay, source, "Copy code");
+        let actions = kit::HoverActions::for_rect(&overlay, frame);
+        kit::HoverActions::copy_row(&mut overlay, |ui| actions.copy(ui, source, "Copy code"));
     }
 }

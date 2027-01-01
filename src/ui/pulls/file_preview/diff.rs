@@ -867,7 +867,11 @@ mod tests {
             doc.source.clone_from(&markdown);
             doc
         };
-        for version in [Version::Before, Version::After] {
+        for (version, width) in [
+            (Version::Before, 600.),
+            (Version::After, 600.),
+            (Version::After, 290.),
+        ] {
             let mut doc = super::super::Prepared::from(document());
             doc.comparison = Some((document(), compare(&markdown, &markdown)));
             let mut preview = Preview {
@@ -883,7 +887,7 @@ mod tests {
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
-                            egui::vec2(600., 400.),
+                            egui::vec2(width, 400.),
                         )),
                         events,
                         ..Default::default()
@@ -914,13 +918,23 @@ mod tests {
             };
             let trigger = crate::ui::kit::phosphor_icon(name).unwrap().0.to_string();
             let circle = position(&initial, &trigger);
-            assert!(title.y < circle.y, "the switch pushed the diagram down");
+            assert!(circle.y < title.y, "the diagram displaced the switch");
             let open = paint(vec![egui::Event::PointerMoved(circle)]);
             assert_eq!(position(&open, "Flowchart"), title);
-            assert!(position(&open, "After").y > title.y);
-            paint(vec![egui::Event::PointerMoved(title)]);
+            assert_eq!(position(&open, &trigger), circle);
             let icon = crate::ui::kit::phosphor_icon("copy").unwrap().0.to_string();
-            let pos = position(&paint(vec![]), &icon);
+            let expanded = paint(vec![]);
+            let pos = position(&expanded, &icon);
+            assert!(
+                pos.x + 28. < position(&expanded, "Diff").x || pos.y > circle.y + 28.,
+                "Copy did not clear the pill"
+            );
+            paint(vec![egui::Event::PointerMoved(pos)]);
+            assert_eq!(
+                position(&paint(vec![]), &icon),
+                pos,
+                "Copy moved away from the pointer"
+            );
             let click = |pressed| egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,

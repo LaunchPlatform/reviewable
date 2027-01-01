@@ -220,7 +220,7 @@ impl StoryState for Version {
     fn ui(&mut self, ui: &mut egui::Ui) {
         widgets::style(ui);
         let bounds = ui.available_rect_before_wrap();
-        if let Some(version) = self.picker(ui, bounds, &[]) {
+        if let Some(version) = self.picker(ui, bounds) {
             *self = version;
         }
     }

@@ -1,26 +1,48 @@
-//! Float the version switch over the preview, yielding to nearby Copy actions.
+//! The switch stays pinned while the choices expand to its left.
 use super::{Version, kit};
 use egui::{Align2, CursorIcon, Rect, Sense, Ui, UiBuilder, vec2};
 
 const DIAMETER: f32 = 32.;
 const TOP: f32 = 9.;
 
-fn placement(bounds: Rect, mut anchor: egui::Pos2, width: f32, copies: &[Rect]) -> Rect {
-    let size = vec2(width, DIAMETER);
-    for copy in copies {
-        if Align2::RIGHT_TOP
-            .anchor_size(anchor, size)
-            .intersects(*copy)
-        {
-            if copy.bottom() + 5. + DIAMETER <= bounds.bottom() {
-                anchor.y = copy.bottom() + 5.;
-            } else {
-                // A shallow preview may only have room alongside the actions.
-                anchor.x = copy.left() - DIAMETER - 5.;
-            }
-        }
+fn anchor(bounds: Rect) -> egui::Pos2 {
+    bounds.right_top() + vec2(-14., TOP)
+}
+
+pub(super) fn overlay(ui: &Ui, bounds: Rect, width: f32) -> egui::UiStackInfo {
+    let bounds = bounds.intersect(ui.clip_rect());
+    let corner = anchor(bounds);
+    let circle = Align2::RIGHT_TOP.anchor_size(corner, vec2(DIAMETER, DIAMETER));
+    if bounds.contains_rect(circle) {
+        kit::HoverActions::avoid_overlay(
+            Align2::RIGHT_TOP.anchor_size(corner, vec2(width, DIAMETER)),
+        )
+    } else {
+        egui::UiStackInfo::default()
     }
-    Align2::RIGHT_TOP.anchor_size(anchor, size)
+}
+
+pub(super) fn previous_width(ui: &Ui) -> f32 {
+    ui.read_response(ui.make_persistent_id("markdown-version").with("pill"))
+        .map_or(DIAMETER, |r| r.rect.width())
+}
+
+fn opacity(ui: &Ui, id: egui::Id, active: kit::Toggle) -> f32 {
+    let now = ui.input(|i| i.time);
+    let last = ui.data_mut(|data| {
+        let last = data.get_temp_mut_or_insert_with(id, || now);
+        if active.is_on() {
+            *last = now;
+        }
+        *last
+    });
+    let remaining = 1. - (now - last);
+    if !active.is_on() && remaining > 0. {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+    }
+    let bright = kit::selection(ui, id, (remaining > 0.).into());
+    egui::lerp(0.55..=1., bright)
 }
 
 impl Version {
@@ -32,7 +54,7 @@ impl Version {
         }
     }
 
-    pub(in crate::ui) fn picker(self, ui: &mut Ui, bounds: Rect, copies: &[Rect]) -> Option<Self> {
+    pub(in crate::ui) fn picker(self, ui: &mut Ui, bounds: Rect) -> Option<Self> {
         let bounds = bounds.intersect(ui.clip_rect());
         let size = DIAMETER;
         let font = egui::TextStyle::Button.resolve(ui.style());
@@ -48,27 +70,9 @@ impl Version {
         let width = buttons.iter().map(|(_, w)| w).sum::<f32>() + size + 8.;
         let id = ui.make_persistent_id("markdown-version");
         let group = id.with("pill");
-        let open = ui
-            .read_response(group)
-            .is_some_and(|r| r.rect.width() > size);
-        let origin = bounds.right_top() + vec2(-14., TOP);
-        let collapsed = placement(bounds, origin, size, copies);
-        // A capped reading column may leave room for just the circle in the gutter.
-        let target = if open || ui.rect_contains_pointer(collapsed) {
-            placement(bounds, origin, width, copies)
-        } else {
-            collapsed
-        };
-        // Animate only the collision offset, never the viewport's own movement.
-        let delta = target.right_top() - origin;
-        let duration = ui.style().animation_time.min(0.14);
-        let anchor = origin
-            + vec2(
-                ui.ctx()
-                    .animate_value_with_time(id.with("x"), delta.x, duration),
-                ui.ctx()
-                    .animate_value_with_time(id.with("y"), delta.y, duration),
-            );
+        let previous = previous_width(ui);
+        let open = previous > size;
+        let anchor = anchor(bounds);
         let circle = Align2::RIGHT_TOP.anchor_size(anchor, vec2(size, size));
         if !bounds.contains_rect(circle) {
             return None;
@@ -103,15 +107,14 @@ impl Version {
             || choices
                 .iter()
                 .any(|(_, child)| child.memory(|m| m.has_focus(child.next_auto_id())));
-        // Keep the path from the resting trigger hot as the pill moves away.
-        let hover_rect = collapsed.union(if open { full } else { circle });
+        let hover_rect = if open { full } else { circle };
         let hover = kit::HoverActions::for_rect(ui, hover_rect);
         let amount = if focused { 1. } else { hover.opacity(ui) };
         let pill =
             Align2::RIGHT_TOP.anchor_size(anchor, vec2(egui::lerp(size..=width, amount), size));
         ui.interact(pill, group, Sense::hover());
-        if open != (pill.width() > size) {
-            // Placement reads the previous frame's width, even with motion disabled.
+        if (previous - pill.width()).abs() > f32::EPSILON {
+            // Copy actions are laid out before the switch is painted.
             ui.ctx().request_repaint();
         }
         // Keep clicks in the padding from activating links behind the pill.
@@ -120,7 +123,12 @@ impl Version {
             padding.max.x = circle.left();
             ui.interact(padding, id.with("padding"), Sense::CLICK);
         }
-        let painter = ui.painter_at(bounds);
+        let mut painter = ui.painter_at(bounds);
+        painter.multiply_opacity(opacity(
+            ui,
+            id.with("idle"),
+            (focused || amount > 0.).into(),
+        ));
         let shadow = egui::epaint::Shadow {
             offset: [0, 2],
             blur: 8,
@@ -187,7 +195,7 @@ mod tests {
                 },
                 |ui| {
                     let bounds = ui.available_rect_before_wrap();
-                    changed = Version::Diff.picker(ui, bounds, &[]);
+                    changed = Version::Diff.picker(ui, bounds);
                 },
             )
             .drop_without_applying_deltas();
@@ -215,52 +223,34 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_outside_the_circle_only_moves_the_switch_during_a_reveal() {
+    fn idle_switch_dims_after_a_delay_and_recovers_on_hover() {
         let ctx = egui::Context::default();
-        let frame = |tick: i32, pointer, copy_x| {
-            let mut pill = Rect::NOTHING;
-            let input = egui::RawInput {
-                time: Some(f64::from(tick) / 60.),
-                events: vec![egui::Event::PointerMoved(pointer)],
-                ..Default::default()
-            };
-            ctx.run_ui(input, |ui| {
-                let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(900., 300.));
-                let copy = Rect::from_min_size(egui::pos2(copy_x, 16.), vec2(28., 24.));
-                Version::Diff.picker(ui, bounds, &[copy]);
-                let id = ui.make_persistent_id("markdown-version").with("pill");
-                pill = ui.read_response(id).unwrap().rect;
-            })
+        let frame = |tick: i32, active| {
+            let mut alpha = 0.;
+            ctx.run_ui(
+                egui::RawInput {
+                    time: Some(f64::from(tick) / 60.),
+                    ..Default::default()
+                },
+                |ui| {
+                    alpha = opacity(ui, ui.scope_id(), kit::Toggle::from(active));
+                },
+            )
             .drop_without_applying_deltas();
-            pill
+            alpha
         };
-        let away = egui::pos2(40., 160.);
-        let home = frame(0, away, 770.);
-        assert_eq!(home.top(), TOP);
-        let mut moved = home;
-        for tick in 1..20 {
-            moved = frame(tick, home.center(), 770.);
-            if tick == 4 {
-                assert!(moved.top() > TOP && moved.top() < 45.);
-            }
+        assert!((frame(0, false) - 1.).abs() < f32::EPSILON);
+        assert!((frame(55, false) - 1.).abs() < f32::EPSILON);
+        let fading = frame(61, false);
+        assert!(0.55 < fading && fading < 1.);
+        for tick in 62..80 {
+            frame(tick, false);
         }
-        assert!(moved.top() >= 45. && moved.width() > DIAMETER);
-        for tick in 20..50 {
-            frame(tick, away, 770.);
+        assert!((frame(80, false) - 0.55).abs() < f32::EPSILON);
+        for tick in 81..100 {
+            frame(tick, true);
         }
-        assert_eq!(frame(50, away, 770.), home);
-        for tick in 51..70 {
-            moved = frame(tick, away, 860.);
-        }
-        assert!(moved.top() >= 45.);
-        frame(70, away, 500.);
-        let returning = frame(72, away, 500.);
-        assert!(TOP < returning.top() && returning.top() < moved.top());
-        assert_eq!(frame(90, away, 500.), home);
-        for tick in 91..110 {
-            let clear = frame(tick, home.center(), 500.);
-            assert_eq!(clear.right_top(), home.right_top());
-        }
+        assert!((frame(100, false) - 1.).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -276,7 +266,7 @@ mod tests {
             ctx.run_ui(input, |ui| {
                 let bounds = Rect::from_min_size(ui.next_widget_position(), vec2(340., 220.));
                 let cursor = ui.next_widget_position();
-                Version::Diff.picker(ui, bounds, &[]);
+                Version::Diff.picker(ui, bounds);
                 assert_eq!(cursor, ui.next_widget_position());
                 let id = ui.make_persistent_id("markdown-version").with("pill");
                 pill = ui.read_response(id).unwrap().rect;

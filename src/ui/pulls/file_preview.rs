@@ -609,8 +609,9 @@ impl Preview {
         if let Some(y) = self.restore_y.take() {
             scroll = scroll.vertical_scroll_offset(y);
         }
-        let copies = doc.comparison.as_ref().map(|_| kit::CopyTargets::default());
-        let scroll = scroll.show(ui, |ui| {
+        let switch = doc.comparison.as_ref().map(|_| picker::previous_width(ui));
+        let scroll = scroll.show_viewport(ui, |ui, viewport| {
+            let bounds = viewport.translate(ui.max_rect().min.to_vec2());
             let size = egui::TextStyle::Body.resolve(ui.style()).size.max(16.);
             let columns = if doc.comparison.is_some() && layout != Layout::Unified {
                 2.
@@ -624,8 +625,8 @@ impl Preview {
                 ui.add_space(gutter);
                 let mut content =
                     egui::UiBuilder::new().layout(egui::Layout::top_down(egui::Align::Min));
-                if let Some(copies) = &copies {
-                    content = content.ui_stack_info(copies.stack_info());
+                if let Some(width) = switch {
+                    content = content.ui_stack_info(picker::overlay(ui, bounds, width));
                 }
                 ui.scope_builder(content, |ui| {
                     ui.set_width(width);
@@ -675,10 +676,8 @@ impl Preview {
                 .as_ref()
                 .map(|(before, _)| before.source.as_str()),
         );
-        if let Some(copies) = copies
-            && let Some(version) = self
-                .version
-                .picker(ui, scroll.inner_rect, &copies.take_rects())
+        if switch.is_some()
+            && let Some(version) = self.version.picker(ui, scroll.inner_rect)
         {
             // "Allow once" only covers the hosts listed for the visible revision.
             self.images.end_visit();
