@@ -8,12 +8,6 @@ impl StoryState for Example {
         Settings::example(ui, &mut self.1, &mut self.0);
     }
 }
-use crate::ui::context::subscriptions::Subscriptions;
-impl StoryState for Subscriptions {
-    fn ui(&mut self, ui: &mut egui::Ui) {
-        self.example(ui);
-    }
-}
 use crate::ui::context::console::Console;
 struct ConsoleExample {
     console: Console,
@@ -42,9 +36,15 @@ impl StoryState for Continuation {
         }
     }
 }
-impl StoryState for reviewable_ai::provider::Access {
+struct ToolPermissions {
+    access: reviewable_ai::provider::Access,
+    width: f32,
+}
+
+impl StoryState for ToolPermissions {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        crate::ui::context::models::permissions(ui, self);
+        ui.set_max_width(ui.available_width().min(self.width));
+        crate::ui::context::models::permissions(ui, &mut self.access);
     }
 }
 
@@ -83,7 +83,24 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &["ai", "access"],
             group: "Settings",
             name: "Tool permissions",
-            make: || Box::new(reviewable_ai::provider::Access::default()),
+            make: || {
+                Box::new(ToolPermissions {
+                    access: crate::ui::context::models::new_access(),
+                    width: 680.,
+                })
+            },
+        },
+        Story {
+            folder: "Components/Preferences",
+            tags: &["ai", "access", "narrow"],
+            group: "Settings",
+            name: "Tool permissions narrow",
+            make: || {
+                Box::new(ToolPermissions {
+                    access: crate::ui::context::models::new_access(),
+                    width: 310.,
+                })
+            },
         },
         Story {
             folder: "Components/Review",
@@ -159,7 +176,14 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &["configuration", "ai"],
             group: "Settings",
             name: "CLI models",
-            make: || Box::new(Subscriptions::default()),
+            make: || Box::new(Example(Settings::cli_example(0), Registry::default())),
+        },
+        Story {
+            folder: "Components/Preferences",
+            tags: &["configuration", "ai"],
+            group: "Settings",
+            name: "Grok models",
+            make: || Box::new(Example(Settings::cli_example(1), Registry::default())),
         },
     ]
 }

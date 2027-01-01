@@ -86,23 +86,25 @@ menu on API models includes duplication, reordering and disabling.
 
 **Tool permissions** are under each connected CLI provider and in each API
 model editor. Set **Review files and diff** and **Public web** separately.
-Both default to **Ask each time**. Approve or deny a lookup in the answer.
-**Off** keeps that lookup unavailable. **Allow** runs it automatically.
+New configurations open with both set to **Allow**. The model can read
+review files and fetch public URLs without asking. URLs can contain private
+data. Choose **Ask each time** to review requests or **Off** to disable a lookup.
 These settings apply to additional [lookups](docs/ask-ai.md#review-tools).
 Submitting still shares the question and its attachments.
 
 **CLI providers (experimental, Unix)**. Open a checkout and choose
 **Project → AI models… → Add model** and select **Codex CLI** or **Grok Build**. Choose **Find codex** or **Find grok**
 and confirm the path points to the official Codex or Grok Build CLI. Reviewable checks the protocol after approval. Choose **Sign in with browser**.
-Move models from **Available** to **In Ask AI** using the arrow on each row.
+Move models from **Available** to **Selected** using the arrow on each row.
 Edit the display name on the right or leave it blank for the suggested name.
-Move a model back to hide it without signing out. Use **Refresh models** to
+Choose **Save** for a new provider or **Update** when editing.
+Move a model back and choose **Update** to hide it without signing out. Use **Refresh models** to
 check the signed-in account again if a model is missing. In chat and annotations, choose a model
 and, where available, its reasoning effort. Effort applies to this model across
 the window. Leave it at **Model default** to use the provider’s preference. **Send** and **Retry** share your question
 and attached code immediately, without a second confirmation.
 The CLI sends it to its cloud service and uses your account's quota.
-**Disconnect** ends the connection and removes the saved Codex login. Each question starts
+**Remove** ends the connection, clears the provider’s model settings and removes any saved Codex login. Each question starts
 a fresh conversation. The app leaves your terminal login alone.
 
 Each **Find** button looks for a saved CLI, then searches `PATH` and
