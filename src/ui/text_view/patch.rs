@@ -1528,6 +1528,78 @@ fn immediate_hover_context() -> egui::Context {
 }
 
 #[test]
+fn pr_rust_self_hover_requests_the_receiver_type() {
+    let ctx = immediate_hover_context();
+    let path = "src/shell/history.rs";
+    let parsed = crate::diff::parse_unified(
+        "@@ -0,0 +1,6 @@\n+impl ViewSnapshot {\n+    fn same_place(&self) {\n+        self.pull_span();\n+        // self.pull_span();\n+    }\n+}",
+    );
+    let (colors, mut reviewed) = review_document(
+        path.into(),
+        path.into(),
+        "abc",
+        "def",
+        &parsed,
+        &AtomicBool::new(false),
+    );
+    let (client, reply) = crate::analysis::hover::fixture();
+    Arc::make_mut(&mut reviewed.current).rust_hover = Some(client);
+    let center = Center::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let mut viewer = PatchState {
+        document: Some(center.id()),
+        reviewed,
+        colors: Some(colors),
+        ..Default::default()
+    };
+    let frame = |v: &mut PatchState, events| hover_frame(&ctx, &center, v, events);
+    frame(&mut viewer, vec![]);
+    for (line, column) in [(4, 11), (3, 8), (2, 19)] {
+        let row = viewer
+            .code
+            .geoms
+            .iter()
+            .find(|g| g.line_no == Some(line))
+            .unwrap();
+        let pos = row.origin
+            + row
+                .galley
+                .pos_from_cursor(egui::text::CCursor::new(column + 1))
+                .center()
+                .to_vec2();
+        frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
+        if line == 4 {
+            assert!(
+                viewer.interactions.hover.is_none(),
+                "comment became a hover target"
+            );
+            continue;
+        }
+        let hover = viewer
+            .interactions
+            .hover
+            .as_ref()
+            .expect("Rust receiver hover");
+        assert_eq!(hover.name, "self");
+        assert_eq!(hover.line, Some(line));
+        std::thread::sleep(std::time::Duration::from_millis(210));
+        frame(&mut viewer, vec![]);
+        assert_eq!(
+            reply("self: &ViewSnapshot"),
+            (path.into(), line - 1, u32::try_from(column).unwrap())
+        );
+        frame(&mut viewer, vec![]);
+        let labels = frame(&mut viewer, vec![]);
+        assert!(labels.contains_key("ViewSnapshot"), "{labels:?}");
+        assert!(!labels.contains_key("References"));
+        // Leave the toolbar before moving to the signature directly above it.
+        frame(
+            &mut viewer,
+            vec![egui::Event::PointerMoved(egui::pos2(900., 400.))],
+        );
+    }
+}
+
+#[test]
 fn pr_file_binding_keeps_the_type_row_after_a_reply() {
     for response in ["let file: &String", ""] {
         let ctx = immediate_hover_context();

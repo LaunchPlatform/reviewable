@@ -2401,6 +2401,30 @@ fn ui() {}
 }
 
 #[test]
+fn rust_receiver_hover_excludes_module_keywords_and_literals() {
+    let source = r#"use self::nested::{self, Item};
+pub(self) fn local() {}
+impl Item {
+    fn take(self: Box<Self>) { consume(self); }
+    fn update(&mut self) { self::local(); log("self"); }
+}"#;
+    let dir = TempDir::with_files("rust-self", &[("lib.rs", source)]);
+    let index = index_repo(&dir);
+    for (row, text) in source.lines().enumerate() {
+        for (column, _) in text.match_indices("self") {
+            let line = u32::try_from(row + 1).unwrap();
+            let byte = u32::try_from(column).unwrap();
+            let receiver = line == 4 || (line == 5 && text[..column].ends_with("&mut "));
+            assert_eq!(
+                index.rust_receiver_at("lib.rs", line, byte),
+                receiver,
+                "{text} at {byte}"
+            );
+        }
+    }
+}
+
+#[test]
 fn visibility_shorthand_is_not_a_module_path() {
     let outer = "\
 pub(crate) fn hidden() {}
