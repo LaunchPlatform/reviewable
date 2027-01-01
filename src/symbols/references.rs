@@ -1031,7 +1031,10 @@ fn destructure(nav: Nav) -> u8 {
     fn jump(&mut self) {
         self.nav_line_pulse = true;
     }
-    fn active(&self) -> bool { self.nav_line_pulse }
+    fn active(&self) -> bool {
+        let read = || self.nav_line_pulse;
+        read()
+    }
 }
 impl crate::View {
     fn active(&self) -> bool { self.nav_line_pulse }
@@ -1048,9 +1051,16 @@ impl crate::View {
             ("src/lib.rs", 3)
         );
         assert!(index.offers_references(name, path, Some(3), Some(column), NameRole::Field));
+        let lookup = index.references_at(name, path, Some(3), Some(column), NameRole::Field);
+        let ReferenceLookup::Ready(list) = lookup else {
+            panic!("{lookup:?}");
+        };
         assert_eq!(
-            accesses(index.references_at(name, path, Some(3), Some(column), NameRole::Field)),
-            [ReferenceAccess::Write, ReferenceAccess::Read]
+            list.sites
+                .iter()
+                .map(|site| (site.line, site.access))
+                .collect::<Vec<_>>(),
+            [(3, ReferenceAccess::Write), (6, ReferenceAccess::Read)]
         );
     }
 
