@@ -1043,15 +1043,15 @@ impl crate::View {
         );
         let index = index_repo(&temp);
         let name = "nav_line_pulse";
-        let column = 13;
-        let jump = index.resolve_at_byte(name, path, 3, column).unwrap();
+        let byte_col = 13;
+        let jump = index.resolve_at_byte(name, path, 3, byte_col).unwrap();
         assert!(jump.unique);
         assert_eq!(
             (jump.best.path.as_str(), jump.best.start_line),
             ("src/lib.rs", 3)
         );
-        assert!(index.offers_references(name, path, Some(3), Some(column), NameRole::Field));
-        let lookup = index.references_at(name, path, Some(3), Some(column), NameRole::Field);
+        assert!(index.offers_references(name, path, Some(3), Some(byte_col), NameRole::Field));
+        let lookup = index.references_at(name, path, Some(3), Some(byte_col), NameRole::Field);
         let ReferenceLookup::Ready(list) = lookup else {
             panic!("{lookup:?}");
         };
@@ -1081,8 +1081,10 @@ impl<T> View<T> {
         let index = index_repo(&temp);
         for (line, target) in [(4, 2), (5, 4)] {
             let text = index.line_text(path, line).unwrap();
-            let column = u32::try_from(text.rfind("active").unwrap()).unwrap();
-            let jump = index.resolve_at_byte("active", path, line, column).unwrap();
+            let byte_col = u32::try_from(text.rfind("active").unwrap()).unwrap();
+            let jump = index
+                .resolve_at_byte("active", path, line, byte_col)
+                .unwrap();
             assert!(jump.unique);
             assert_eq!(jump.best.start_line, target);
         }
