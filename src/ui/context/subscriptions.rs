@@ -301,8 +301,8 @@ fn panel(ui: &mut Ui, prefs: &Preferences, preset: &Preset, setup: &mut Setup) -
         }
     });
     ui.add_space(4.);
-    if !cfg!(unix) {
-        ui.weak("CLI sign-in requires Unix.");
+    if !cfg!(any(unix, windows)) {
+        ui.weak("CLI sign-in is unavailable on this platform.");
         return None;
     }
     if setup.restoring.is_some() {
@@ -540,7 +540,13 @@ impl Setup {
                 let path = custom
                     .or_else(|| self.example_preference.clone())
                     .unwrap_or_else(|| {
-                        Path::new("/home/demo/.nix-profile/bin").join(preset.binary)
+                        if cfg!(windows) {
+                            Path::new(r"C:\Users\demo\bin")
+                                .join(preset.binary)
+                                .with_extension("exe")
+                        } else {
+                            Path::new("/home/demo/.nix-profile/bin").join(preset.binary)
+                        }
                     });
                 let approved = self.example_preference.as_ref() == Some(&path);
                 Outcome::Located(Ok(Candidate::Example { approved, path }), approved)
@@ -687,7 +693,7 @@ impl Subscriptions {
                 .ok();
             }
         }
-        if self.started || self.codex.fixture || !cfg!(unix) {
+        if self.started || self.codex.fixture || !cfg!(any(unix, windows)) {
             return;
         }
         self.started = true;
@@ -832,7 +838,7 @@ impl Subscriptions {
         let (setup, preset) = self.setup(index);
         setup.draft = None;
         // An empty saved_login is conclusive only after the startup lookup.
-        if cfg!(unix)
+        if cfg!(any(unix, windows))
             && preset.agent == Agent::Codex
             && !setup.fixture
             && !setup.login_checked
@@ -974,7 +980,7 @@ impl Subscriptions {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn startup_without_checkout_restores_once_across_repository_changes() {
         let ctx = egui::Context::default();
@@ -1260,7 +1266,7 @@ mod tests {
             reviewable_ai::provider::Permission::Off
         );
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn removal_before_login_lookup_keeps_codex_visible_but_can_remove_grok() {
         let mut registry = Registry::default();

@@ -1168,7 +1168,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn cli_setup_saves_then_updates_each_provider() {
         use reviewable_ai::provider::Permission;
         for (provider, find) in [("Codex CLI", "Find codex"), ("Grok Build", "Find grok")] {
@@ -1242,7 +1242,7 @@ mod tests {
         assert!(saved.connected.is_empty());
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn cli_setup_without_checkout_offers_discovery_and_custom_paths() {
         for (provider, find) in [("Codex CLI", "Find codex"), ("Grok Build", "Find grok")] {

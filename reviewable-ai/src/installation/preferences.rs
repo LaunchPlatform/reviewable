@@ -17,8 +17,7 @@ struct Record {
     provider: String,
     entry: PathBuf,
     target: PathBuf,
-    #[cfg(unix)]
-    identity: (u64, u64, i64, i64),
+    identity: super::Identity,
 }
 impl From<&Installation> for Record {
     fn from(cli: &Installation) -> Self {
@@ -27,7 +26,6 @@ impl From<&Installation> for Record {
             provider: binary(cli.agent).to_owned(),
             entry: cli.entry.clone(),
             target: cli.target.clone(),
-            #[cfg(unix)]
             identity: cli.identity,
         }
     }
@@ -193,6 +191,16 @@ fn save(
 }
 
 fn lock(dir: &Path) -> Result<fs::File> {
+    // Windows cannot open a directory as a regular file for locking.
+    #[cfg(windows)]
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("approvals.lock"))
+        .map_err(|_| STORAGE)?;
+    #[cfg(not(windows))]
     let file = fs::File::open(dir).map_err(|_| STORAGE)?;
     file.lock().map_err(|_| STORAGE)?;
     Ok(file)
@@ -319,4 +327,29 @@ mod tests {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o666)).unwrap();
         assert!(load(&dir, &checkout, Agent::Codex).is_none());
     }
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn windows_approval_survives_reload_until_executable_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("preferences");
+    let path = temp.path().join("custom.EXE");
+    fs::write(&path, "first").unwrap();
+    let root = Checkout::default();
+    let cancel = AtomicBool::new(false);
+    let agent = Agent::Codex;
+    let cli = Installation::inspect(agent, path.clone(), &root).unwrap();
+    save(&dir, &cli, &root, &cancel).expect("persist approval");
+    let reload = || {
+        let saved = load(&dir, &root, agent).expect("load approval");
+        select(agent, None, &root, &cancel, Some(&saved))
+            .candidate
+            .unwrap()
+    };
+    assert!(reload().approved());
+    fs::write(&path, "other").unwrap();
+    assert!(!reload().approved());
+    clear(&dir, &root, agent).unwrap();
+    assert!(load(&dir, &root, agent).is_none());
 }
