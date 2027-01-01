@@ -1,6 +1,5 @@
 use super::{
-    ComposerDraft, Context, Location, MODELS, Message, Note, Range, State, Status, Tab, widgets,
-    with,
+    ComposerDraft, Context, Location, Message, Note, Range, State, Status, Tab, widgets, with,
 };
 use crate::shell::{LineOrigin, ReviewDraft};
 use crate::ui::{
@@ -12,10 +11,7 @@ use egui::{Align, Frame, Key, Layout, Modifiers, RichText, Ui};
 
 impl Message {
     fn name_and_scope(&self) -> (&str, &str) {
-        if self.label.is_empty() {
-            return (MODELS.get(self.model).copied().unwrap_or("Unavailable"), "");
-        }
-        let (label, scope) = [
+        [
             " · Original side",
             " · Reviewed side",
             " · Question only",
@@ -24,14 +20,7 @@ impl Message {
         ]
         .into_iter()
         .find_map(|suffix| self.label.strip_suffix(suffix).map(|name| (name, suffix)))
-        .unwrap_or((&self.label, ""));
-        // Earlier histories stored "name · model ID · URL" with an optional profile.
-        let name = label
-            .rsplit_once(" · https://")
-            .or_else(|| label.rsplit_once(" · http://"))
-            .and_then(|(prefix, _)| prefix.rsplit_once(" · "))
-            .map_or(label, |(name, _)| name);
-        (name, scope)
+        .unwrap_or((&self.label, ""))
     }
 
     fn attribution(&self, previous: Option<&Self>) -> &str {
@@ -50,7 +39,7 @@ impl Message {
     }
 }
 
-pub(in crate::ui) fn actions(ui: &mut Ui, selected: &mut usize, ready: kit::Readiness) -> bool {
+fn actions(ui: &mut Ui, selected: &mut usize, ready: kit::Readiness) -> bool {
     model_actions(ui, selected, ready, &registry(ui))
 }
 
@@ -164,11 +153,7 @@ pub(super) fn model_picker(
         Layout::left_to_right(Align::Center),
         |ui| {
             egui::ComboBox::from_id_salt("reply-model")
-                .selected_text(if *selected < MODELS.len() {
-                    "Select model"
-                } else {
-                    models.label(*selected)
-                })
+                .selected_text(models.label(*selected))
                 .width(width)
                 .truncate()
                 .show_ui(ui, |ui| {
@@ -353,7 +338,7 @@ fn response_body(
             }
         }
     }
-    if m.model >= MODELS.len() && matches!(m.status, Status::Failed | Status::Cancelled) {
+    if matches!(m.status, Status::Failed | Status::Cancelled) {
         ui.horizontal_wrapped(|ui| {
             let (label, hint) = if m.revision.is_some() {
                 (

@@ -1,7 +1,7 @@
 //! Context is a local interaction study. The story owns all chats and navigation.
 use super::{
-    AnnotationKind, Collapsed, Conversation, DiffMode, MODELS, Mode, REVIEW, SOURCE, Story,
-    StoryState, View, accent, code_line, green,
+    AnnotationKind, Collapsed, Conversation, DiffMode, EXPLANATION_MODEL, Mode, REVIEW, SOURCE,
+    Story, StoryState, View, accent, code_line, green,
 };
 use crate::ui::{call_path::CallPathView, fixtures};
 use egui::{Align, Color32, Frame, Layout, RichText, ScrollArea, Ui, vec2};
@@ -486,7 +486,9 @@ impl Preview {
         AnnotationKind::Ai.show(ui, |ui| {
             let mut open_chat = false;
             self.inline.header(ui, &mut self.view, REVIEW, 43, |ui| {
-                open_chat = ui.link(RichText::new(MODELS[0]).underline()).clicked();
+                open_chat = ui
+                    .link(RichText::new(EXPLANATION_MODEL).underline())
+                    .clicked();
             });
             if self.view.reveal.take().is_some() {
                 self.reveal_code = true;
@@ -586,7 +588,7 @@ mod tests {
         }
         assert!(preview.restore.is_none(), "card failed to finish expanding");
         preview.sessions.select(Tab::References);
-        click(&mut preview, "Claude Sonnet 4");
+        click(&mut preview, super::EXPLANATION_MODEL);
         assert_eq!(preview.sessions.selected, Tab::Chat(0));
     }
 
@@ -596,7 +598,7 @@ mod tests {
         let mut preview = Preview::new(Tab::References);
         super::super::tests::click_after_hover(
             &mut preview,
-            super::MODELS[0],
+            super::EXPLANATION_MODEL,
             &super::super::tests::icon("x-circle"),
         );
         click(&mut preview, "Split");

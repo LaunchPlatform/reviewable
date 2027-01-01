@@ -1,6 +1,6 @@
 //! Saved model IDs never depend on picker order. A credential belongs to one API root.
 pub(super) mod vendors;
-use super::{Context, MODELS, Worker};
+use super::{Context, NO_MODEL, Worker};
 use crate::ui::kit;
 use egui::Ui;
 use serde::{Deserialize, Serialize};
@@ -61,11 +61,7 @@ impl Registry {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
         for m in &mut self.items {
-            if m.id <= MODELS.len()
-                || m.id > self.next
-                || !seen.insert(m.id)
-                || m.validate().is_err()
-            {
+            if m.id == NO_MODEL || m.id > self.next || !seen.insert(m.id) || m.validate().is_err() {
                 return Err(std::io::ErrorKind::InvalidData.into());
             }
         }
@@ -98,18 +94,13 @@ impl Registry {
     /// must never silently switch to another provider.
     pub(super) fn model_id(&self, selection: Option<&ModelSelection>) -> usize {
         match selection {
-            None => 0,
-            Some(ModelSelection::Api(id))
-                if *id < MODELS.len() || self.items.iter().any(|m| m.id == *id) =>
-            {
-                *id
-            }
-            Some(ModelSelection::Api(_)) => MODELS.len(),
+            Some(ModelSelection::Api(id)) if self.items.iter().any(|m| m.id == *id) => *id,
+            None | Some(ModelSelection::Api(_)) => NO_MODEL,
             Some(ModelSelection::Cli { provider, model }) => self
                 .connected
                 .iter()
                 .find(|target| target.root == *provider && target.model == *model)
-                .map_or(MODELS.len(), |target| target.id),
+                .map_or(NO_MODEL, |target| target.id),
         }
     }
 
@@ -162,13 +153,14 @@ impl Registry {
         }
     }
     pub(super) fn label(&self, id: usize) -> &str {
-        MODELS.get(id).copied().unwrap_or_else(|| {
-            self.find(id)
-                .map_or("Unavailable · select model", |m| m.name.as_str())
-        })
+        if id == NO_MODEL {
+            return "Select model";
+        }
+        self.find(id)
+            .map_or("Unavailable · select model", |m| m.name.as_str())
     }
     pub(super) fn insert(&mut self, mut model: Target, replace: Option<usize>) {
-        self.next = self.next.max(MODELS.len()) + 1;
+        self.next += 1;
         model.id = self.next;
         if let Some(previous) = replace
             && let Some(old) = self.items.iter_mut().find(|m| m.id == previous)

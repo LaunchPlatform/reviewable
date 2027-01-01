@@ -21,7 +21,6 @@ pub(in crate::ui) enum Tab {
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub(in crate::ui) struct Chat<I, M> {
     pub(in crate::ui) title: String,
-    #[serde(default)]
     pub(super) renamed: bool,
     #[serde(skip)]
     pub(super) title_changed: bool,

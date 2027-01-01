@@ -1,8 +1,11 @@
 //! Load before the first frame and drain the writer after the event loop exits.
 mod preferences;
-use super::{AtomicBool, Book, Context, Status, render, with};
+use super::{AtomicBool, Book, Context, NO_MODEL, Status, render, with};
 use std::sync::{Arc, atomic::Ordering};
 use std::{io, path::PathBuf, sync::mpsc, thread};
+
+const HISTORY_FILE: &str = "context-v3.json";
+
 /// A local conversation store with a single ordered writer.
 pub struct History {
     book: Book,
@@ -21,7 +24,7 @@ impl Store {
 // A transient CLI or failed concurrent edit may reuse a numeric ID in a
 // later window. Keep the historical label, but never route a retry by that ID.
 fn clear_unavailable(book: &mut Book, saved: &super::models::Registry) {
-    let missing = |id| id >= super::MODELS.len() && !saved.items.iter().any(|m| m.id == id);
+    let missing = |id| id != NO_MODEL && !saved.items.iter().any(|m| m.id == id);
     let clear_input = |input: &mut super::ComposerDraft| {
         if let Some(super::ModelSelection::Api(id)) = input.model
             && missing(id)
@@ -36,7 +39,7 @@ fn clear_unavailable(book: &mut Book, saved: &super::models::Registry) {
         clear_input(&mut chat.input);
         for message in &mut chat.messages {
             if missing(message.model) {
-                message.model = super::MODELS.len();
+                message.model = NO_MODEL;
             }
         }
     }
@@ -47,7 +50,6 @@ fn load(path: &std::path::Path) -> io::Result<Book> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Book::default(),
         Err(e) => return Err(e),
     };
-    book.models.validate()?;
     let sessions = &book.sessions;
     if sessions
         .active
@@ -74,13 +76,6 @@ fn load(path: &std::path::Path) -> io::Result<Book> {
             match m.status {
                 Status::Queued | Status::Pending => m.status = Status::Cancelled,
                 Status::Complete => {
-                    if m.thinking.is_empty() {
-                        let (thinking, answer) = super::split_thinking(&m.answer);
-                        if answer.len() != m.answer.len() {
-                            m.thinking = thinking;
-                            m.answer = answer.to_owned();
-                        }
-                    }
                     m.rendered = Some(render(&m.answer, &cancel));
                 }
                 _ => {}
@@ -111,16 +106,12 @@ impl History {
         let path = directories::ProjectDirs::from("io.amendable", "Amendable", "reviewable")
             .ok_or(io::ErrorKind::NotFound)?
             .data_local_dir()
-            .join("context-v2.json");
+            .join(HISTORY_FILE);
         Self::at(path)
     }
     fn at(path: PathBuf) -> io::Result<Self> {
         // Atomic replacement changes the JSON inode, so lock a stable sibling.
         std::fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
-        // Serialize the original model import as well as file creation. A second
-        // window must not seed empty preferences while the first reads v2.
-        let model_path = path.with_file_name("ai-models.json");
-        let startup = preferences::lock(&model_path)?;
         let lock = std::fs::File::options()
             .read(true)
             .write(true)
@@ -129,33 +120,18 @@ impl History {
             .open(path.with_extension("lock"))?;
         let lock = match lock.try_lock() {
             Ok(()) => Some(lock),
-            Err(std::fs::TryLockError::WouldBlock) if path.ends_with("context-v2.json") => None,
+            Err(std::fs::TryLockError::WouldBlock) => None,
             Err(e) => return Err(e.into()),
         };
-        if lock.is_some()
-            && path.file_name() == Some(std::ffi::OsStr::new("context-v2.json"))
-            && !path.try_exists()?
-        {
-            let previous = path.with_file_name("context-v1.json");
-            let guard = std::fs::File::options()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(previous.with_extension("lock"))?;
-            guard.try_lock()?;
-            let mut legacy = load(&previous)?;
-            legacy.models = super::models::Registry::default();
-            clear_unavailable(&mut legacy, &super::models::Registry::default());
-            write(&path, &legacy)?;
-        }
         let mut book = if lock.is_some() {
             load(&path)?
         } else {
             Book::default()
         };
-        let mut preferences = preferences::Preferences::open(model_path, &mut book.models)?;
-        drop(startup);
+        let mut preferences =
+            preferences::Preferences::open(path.with_file_name("ai-models.json"))?;
+        clear_unavailable(&mut book, preferences.saved());
+        book.models.clone_from(preferences.saved());
         let save_chats = lock.is_some();
         let failed = Arc::new(AtomicBool::new(false));
         let error = Arc::clone(&failed);
@@ -228,13 +204,13 @@ impl History {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Book, Context, History, load, with, write};
+    use super::{Book, Context, HISTORY_FILE, History, load, with, write};
     use crate::ui::context::{ComposerDraft, ModelSelection, Status};
 
     #[test]
     fn cli_draft_has_one_stable_model_identity_on_disk() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("context-v2.json");
+        let path = dir.path().join(HISTORY_FILE);
         let ctx = Context::default();
         let mut history = History::at(path.clone()).unwrap();
         history.install(&ctx);
@@ -259,7 +235,7 @@ mod tests {
     #[test]
     fn disconnected_draft_recovers_without_retargeting_retry() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("context-v2.json");
+        let path = dir.path().join(HISTORY_FILE);
         let ctx = Context::default();
         let mut first = History::at(path.clone()).unwrap();
         first.install(&ctx);
@@ -311,7 +287,7 @@ mod tests {
     #[test]
     fn picking_an_api_model_without_sending_persists_independently_of_history() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("context-v2.json");
+        let path = dir.path().join(HISTORY_FILE);
         let mut owner = History::at(path.clone()).unwrap();
         let mut window = History::at(path.clone()).unwrap();
         let ctx = Context::default();
@@ -342,7 +318,7 @@ mod tests {
     #[test]
     fn picked_cli_model_survives_restart_and_registration_order_changes() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("context-v2.json");
+        let path = dir.path().join(HISTORY_FILE);
         let ctx = Context::default();
         let mut first = History::at(path.clone()).unwrap();
         first.install(&ctx);
@@ -387,15 +363,12 @@ mod tests {
     #[test]
     fn model_preferences_survive_a_second_project_window_without_sharing_chat_writes() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("context-v2.json");
+        let path = dir.path().join(HISTORY_FILE);
         let (mut models, id) = crate::ui::context::models::Registry::example();
         models.default = id;
-        write(
-            &path,
-            &Book {
-                models,
-                ..Book::default()
-            },
+        std::fs::write(
+            dir.path().join("ai-models.json"),
+            serde_json::to_vec(&models).unwrap(),
         )
         .unwrap();
         let ctx = Context::default();
@@ -433,10 +406,13 @@ mod tests {
         assert_eq!(restored.book.sessions.chats.len(), 1);
         let m = &restored.book.sessions.chats[0].messages[0];
         assert_eq!(m.question, "Keep my question");
-        assert!(restored.book.models.find(m.model).is_none());
+        assert_eq!(m.label, "Fast");
+        let mut models = restored.book.models.clone();
+        models.connect("Codex", "different");
+        assert!(models.find(m.model).is_none());
     }
     #[test]
-    fn legacy_thinking_stays_separate_after_saving_again() {
+    fn restoring_a_completed_answer_preserves_literal_thinking_tags() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("chats.json");
         let mut book = Book::default();
@@ -451,13 +427,13 @@ mod tests {
         let message = book.message(id).unwrap();
         message.status = Status::Complete;
         message.answer = "<think>details</think>\nAnswer".into();
-        for _ in 0..2 {
-            write(&path, &book).unwrap();
-            book = load(&path).unwrap();
-            let message = book.message(id).unwrap();
-            assert_eq!(message.thinking, "details");
-            assert_eq!(message.answer, "Answer");
-        }
+        message.label = "Local · Work · Original file".into();
+        write(&path, &book).unwrap();
+        let mut restored = load(&path).unwrap();
+        let message = restored.message(id).unwrap();
+        assert!(message.thinking.is_empty());
+        assert_eq!(message.answer, "<think>details</think>\nAnswer");
+        assert_eq!(message.label, "Local · Work · Original file");
     }
 
     #[test]
@@ -478,11 +454,12 @@ mod tests {
             );
             s.book.sessions.chats[0].input.text = "resume".into();
         });
-        assert!(
-            History::at(path.clone()).is_err(),
-            "two writers would replace each other’s history"
-        );
+        let mut other = History::at(path.clone()).unwrap();
+        assert!(!other.saves_chats());
+        let secondary = Context::default();
+        other.install(&secondary);
         writer.finish(&ctx);
+        other.finish(&secondary);
         let restored = load(&path).unwrap();
         let chat = &restored.sessions.chats[0];
         assert_eq!(chat.input.text, "resume");
@@ -497,47 +474,20 @@ mod tests {
         write(&path, &book).unwrap();
         assert!(load(&path).is_err());
     }
-}
 
-#[cfg(test)]
-mod migration {
-    use super::{Book, History, load, write};
-    use crate::ui::context::{ComposerDraft, ModelSelection};
     #[test]
-    fn old_picker_indices_never_become_real_targets() {
+    fn startup_ignores_previous_histories_and_rejects_corrupt_current_history() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("context-v2.json");
-        let original = dir.path().join("context-v1.json");
-        let mut book = Book::default();
-        book.submit(
-            None,
-            ComposerDraft {
-                quotes: vec![],
-                text: "saved question".into(),
-                model: Some(ModelSelection::Api(4)),
-            },
-        );
-        write(&original, &book).unwrap();
-        // Simulate the v1 process holding its lock without writing v2 data.
-        let prior = super::preferences::lock(&original).unwrap();
-        assert!(
-            History::at(path.clone()).is_err(),
-            "v1 must be locked during import"
-        );
-        let ctx = egui::Context::default();
-        drop(prior);
-        let mut imported = History::at(path.clone()).unwrap();
-        assert_eq!(imported.book.sessions.chats[0].input.model, None);
-        assert_eq!(
-            load(&original).unwrap().sessions.chats[0].input.model,
-            Some(ModelSelection::Api(4))
-        );
-        imported.install(&ctx);
-        imported.finish(&ctx);
+        let path = dir.path().join(HISTORY_FILE);
+        for old in ["context-v1.json", "context-v2.json"] {
+            std::fs::write(dir.path().join(old), b"broken").unwrap();
+        }
+        let mut history = History::at(path.clone()).unwrap();
+        assert!(history.book.sessions.chats.is_empty());
+        let ctx = Context::default();
+        history.install(&ctx);
+        history.finish(&ctx);
         std::fs::write(&path, b"broken").unwrap();
-        assert!(
-            History::at(path).is_err(),
-            "corrupt v2 must not reload outdated history"
-        );
+        assert!(History::at(path).is_err());
     }
 }

@@ -233,20 +233,13 @@ models and quotas separately. No ListFoundationModels permission required.
    fragment and redirects. Allow HTTP only on literal loopback, bypass proxies
    there, require HTTPS with certificate checks elsewhere. No repository config,
    automatic endpoint discovery, arbitrary headers or ambient API keys.
-3. **Migrate without rerouting.** Replace numeric inputs in
-   [context.rs](../src/ui/context.rs), the temporary review editor selection
-   and the [shared picker](../src/ui/context/surface.rs) with stable IDs.
-   Lock v2 for the session. Load it if present, reporting corruption without
-   falling back. Only if absent, also acquire the existing v1 sibling lock
-   before reading context-v1.json. Validate and atomically publish v2 before
-   releasing v1. Leave v1 untouched, preserving message, thread and source IDs
-   in the import. Abort on lock failure. Map indices
-   0–2 to the three original *simulated* labels and unknown indices to
-   unavailable. Freeze display label, protocol, provider model ID and connection
-   revision together with the complete target on each message. On restart,
-   mark pending messages cancelled as today. A missing or edited target
-   blocks resubmission until explicitly reselected.
-   Never fall back to the first entry. A new installation starts in demo mode.
+3. **Keep model IDs stable.** Load provider settings from `ai-models.json`.
+   Reserve zero for an empty selection. Save chats and notes in
+   `context-v3.json` and ignore earlier histories. One window holds the
+   history lock and other windows keep their chats in memory. Report corrupt
+   current history without falling back. Preserve the display name on each
+   message and mark pending messages cancelled on restart. Clear unsaved
+   destinations before writing so retries cannot reach a different provider.
 4. **Capture source before submission.** Today State::send forwards only a
    question. Give chat, inline and review composers one request builder. Pin
    the displayed immutable buffer and document identity at composition, including
@@ -307,7 +300,7 @@ source, fake credentials, recorded protocol fixtures and loopback stubs only.
 
 | Order | Deliverable | Proof required |
 | --- | --- | --- |
-| 1 | Registry, keyring abstraction, settings page, shared picker and migration | Reorder and delete duplicate names across two endpoints. Restart with old drafts, unknown indices, concurrent migration, corrupt v2, failed writes and locked keyring. Check history, new tabs, no checkout, narrow widths and both themes. |
+| 1 | Registry, keyring abstraction, settings page, shared picker and history | Reorder and delete duplicate names across two endpoints. Restart with saved drafts, missing destinations, concurrent windows, corrupt history, failed writes and locked keyring. Check history, new tabs, no checkout, narrow widths and both themes. |
 | 2 | Source capture and simulated request worker | Assert exact bytes for split sides, unified deletion, renamed path, PR revision, Zen hunk, unsaved changes and whole file. Switch tabs during preparation. Check shortcut attachments and conversation scope. Switch repositories in one chat and models on one gateway. Verify unrelated turns stay local. |
 | 3 | Opt-in compatible HTTP, local presets, OpenAI, Gemini and manual OpenRouter | Assert URL, headers and JSON against two stubs. Reject redirects, oversized/chunked errors, unexpected roles and missing text. Count one inference request on 429/503 for HTTP and AWS. Stall a read, cancel and retry, then deliver a late reply. Verify a unique fake secret and source never appear in logs. |
 | 4 | Anthropic Messages and streaming | Split UTF-8 and SSE frames across reads, test refusal, partial EOF, provider errors, usage-only frames and cancellation under backpressure. Verify one terminal result and no layout shift. |

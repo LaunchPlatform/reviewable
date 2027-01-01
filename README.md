@@ -69,9 +69,10 @@ If the model includes a separate thinking block in its answer, expand **Thinking
 
 **AI models** are shared across projects for your user account. Reviewable
 stores provider settings, display names, CLI model choices and permissions in
-`ai-models.json` in its local user data directory. Existing API models migrate
-automatically. Each window loads these settings at startup. Only one window
-saves chat history at a time. Remembered Codex sign-ins can reconnect across restarts.
+`ai-models.json` in its local user data directory. Each window loads these
+settings at startup. Only one window saves chat history at a time. Reviewable
+uses `context-v3.json` for chats and notes and ignores older history files.
+Remembered Codex sign-ins can reconnect across restarts.
 
 Click a PR or reviewed file reference to jump there in Reviewable. Right-click
 and choose **Open in browser** to visit GitHub. **Copy Markdown** keeps the GitHub URLs.
