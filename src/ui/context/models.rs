@@ -13,8 +13,57 @@ use reviewable_ai::{
     provider::{self, Result},
 };
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Selection {
+    Api(usize),
+    Cli { provider: String, model: String },
+}
+
+impl Selection {
+    pub(super) fn resolve(&self, registry: &Registry) -> Option<usize> {
+        match self {
+            Self::Api(id) => registry.items.iter().find(|m| m.id == *id && m.available()),
+            Self::Cli { provider, model } => registry
+                .connected
+                .iter()
+                .find(|m| m.root == *provider && m.model == *model && m.available()),
+        }
+        .map(|m| m.id)
+    }
+}
+
+impl Registry {
+    pub(super) fn selection(&self, id: usize) -> Option<Selection> {
+        self.find(id).map(|target| {
+            if self.agent(id) {
+                Selection::Cli {
+                    provider: target.root.clone(),
+                    model: target.model.clone(),
+                }
+            } else {
+                Selection::Api(id)
+            }
+        })
+    }
+
+    pub(super) fn remember(&mut self, id: usize) {
+        if let Some(selection) = self.selection(id) {
+            self.last = Some(selection);
+        }
+    }
+
+    pub(super) fn initial(&self) -> usize {
+        self.find(self.default)
+            .map(|m| m.id)
+            .or_else(|| self.last.as_ref()?.resolve(self))
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(in crate::ui) struct Registry {
+    #[serde(skip)]
+    pub(super) last: Option<Selection>,
     pub(super) items: Vec<Target>,
     #[serde(default)]
     pub(super) cli: [super::subscriptions::Preferences; 2],
@@ -120,6 +169,9 @@ impl Registry {
         if let Some(previous) = replace
             && let Some(old) = self.items.iter_mut().find(|m| m.id == previous)
         {
+            if self.last == Some(Selection::Api(previous)) {
+                self.last = Some(Selection::Api(model.id));
+            }
             if self.default == previous {
                 self.default = model.id;
             }
@@ -748,7 +800,7 @@ impl Settings {
         let mut dirty = false;
         if !r.items.is_empty() {
             dirty |= ui
-                .radio_value(&mut r.default, 0, "Choose a model in each new chat")
+                .radio_value(&mut r.default, 0, "Use last selected model")
                 .changed();
         }
         for (index, provider) in CLI.into_iter().enumerate() {

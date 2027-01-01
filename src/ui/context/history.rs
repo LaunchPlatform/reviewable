@@ -26,11 +26,20 @@ fn clear_unavailable(book: &mut Book, saved: &super::models::Registry) {
             *id = super::MODELS.len();
         }
     };
+    let clear_input = |input: &mut super::Input| {
+        if input.model != super::MODELS.len() {
+            input.pending_cli = book
+                .models
+                .selection(input.model)
+                .filter(|s| matches!(s, super::models::Selection::Cli { .. }));
+        }
+        clear(&mut input.model);
+    };
     for note in &mut book.notes {
-        clear(&mut note.input.model);
+        clear_input(&mut note.input);
     }
     for chat in &mut book.sessions.chats {
-        clear(&mut chat.input.model);
+        clear_input(&mut chat.input);
         for message in &mut chat.messages {
             clear(&mut message.model);
         }
@@ -169,11 +178,10 @@ impl History {
                             break;
                         }
                     }
-                    let settings_failed = preferences
-                        .save(std::mem::take(&mut snapshot.models))
-                        .is_err();
+                    let settings_failed = preferences.save(snapshot.models.clone()).is_err();
                     if save_chats {
                         clear_unavailable(&mut snapshot, preferences.saved());
+                        snapshot.models = super::models::Registry::default();
                     }
                     let chats_failed = save_chats && write(&path, &snapshot).is_err();
                     let lost = settings_failed || chats_failed;
@@ -226,6 +234,70 @@ mod tests {
     use super::{Book, Context, History, load, with, write};
     use crate::ui::context::{Input, Status};
     #[test]
+    fn picking_an_api_model_without_sending_persists_independently_of_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("context-v2.json");
+        let mut owner = History::at(path.clone()).unwrap();
+        let mut window = History::at(path.clone()).unwrap();
+        let ctx = Context::default();
+        window.install(&ctx);
+        crate::ui::kit::install_fonts(&ctx);
+        let (models, id) = crate::ui::context::models::Registry::example();
+        with(&ctx, |s| {
+            s.book.sessions.create();
+            s.book.models = models.clone();
+            ctx.data_mut(|data| {
+                data.insert_temp(egui::Id::unique("ai-registry"), std::sync::Arc::new(models))
+            });
+        });
+        super::super::tests::click(&ctx, "Select model");
+        super::super::tests::click(&ctx, "Local");
+        window.finish(&ctx);
+        owner.install(&ctx);
+        owner.finish(&ctx);
+        let restored = History::at(path).unwrap();
+        assert!(restored.book.sessions.chats.is_empty());
+        assert_eq!(restored.book.model(), id);
+    }
+    #[test]
+    fn picked_cli_model_survives_restart_and_registration_order_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("context-v2.json");
+        let ctx = Context::default();
+        let mut first = History::at(path.clone()).unwrap();
+        first.install(&ctx);
+        crate::ui::kit::install_fonts(&ctx);
+        with(&ctx, |s| {
+            s.book.sessions.create();
+            s.book.models.connect("Codex CLI", "example-large");
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique("ai-registry"),
+                    std::sync::Arc::new(s.book.models.clone()),
+                )
+            });
+        });
+        super::super::tests::click(&ctx, "Select model");
+        super::super::tests::click(&ctx, "Example Large");
+        with(&ctx, |s| {
+            assert_eq!(s.book.sessions.chats[0].input.model, usize::MAX);
+            s.book.sessions.close(0);
+            assert_eq!(s.book.model(), usize::MAX);
+            s.book.sessions.select(super::super::Tab::Chat(0));
+        });
+        first.finish(&ctx);
+
+        let mut second = History::at(path).unwrap();
+        let book = &mut second.book;
+        book.models.connect("Grok Build", "example-large");
+        book.models.connect("Codex CLI", "example-small");
+        assert!(book.models.find(book.model()).is_none());
+        let correct = book.models.connect("Codex CLI", "example-large");
+        assert_eq!(book.model(), correct);
+        book.sessions.close(0);
+        assert_eq!(book.model(), correct);
+    }
+    #[test]
     fn model_preferences_survive_a_second_project_window_without_sharing_chat_writes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("context-v2.json");
@@ -259,6 +331,7 @@ mod tests {
             s.book.submit(
                 None,
                 Input {
+                    pending_cli: None,
                     model: id,
                     draft: "Keep my question".into(),
                     quotes: vec![],
@@ -284,6 +357,7 @@ mod tests {
         let id = book.submit(
             None,
             Input {
+                pending_cli: None,
                 quotes: vec![],
                 draft: "why?".into(),
                 model: 1,
@@ -312,6 +386,7 @@ mod tests {
             s.book.submit(
                 None,
                 Input {
+                    pending_cli: None,
                     quotes: vec![],
                     draft: "pending".into(),
                     model: 1,
@@ -353,6 +428,7 @@ mod migration {
         book.submit(
             None,
             Input {
+                pending_cli: None,
                 quotes: vec![],
                 draft: "saved question".into(),
                 model: 4,

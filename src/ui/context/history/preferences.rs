@@ -41,6 +41,13 @@ impl Preferences {
             }
             Err(e) => return Err(e),
         };
+        // A picker change must not conflict with model edits in another window.
+        let selection = path.with_file_name("ai-selection.json");
+        registry.last = match fs::read(selection) {
+            Ok(data) => serde_json::from_slice(&data).ok(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
         Ok(Self {
             path,
             committed: registry.clone(),
@@ -61,10 +68,7 @@ impl Preferences {
 
     pub(super) fn save(&mut self, registry: Registry) -> io::Result<()> {
         let bytes = serde_json::to_vec(&registry)?;
-        if bytes == self.bytes {
-            return Ok(());
-        }
-        {
+        if bytes != self.bytes {
             let _lock = lock(&self.path)?;
             if fs::read(&self.path)? != self.bytes {
                 return Err(io::ErrorKind::AlreadyExists.into());
@@ -72,6 +76,14 @@ impl Preferences {
             Self::replace(&self.path, &bytes)?;
         }
         self.bytes = bytes;
+        if registry.last != self.committed.last
+            && let Some(last) = &registry.last
+        {
+            Self::replace(
+                &self.path.with_file_name("ai-selection.json"),
+                &serde_json::to_vec(last)?,
+            )?;
+        }
         // Remove retired keyring entries only after their replacements are durable.
         for prior in &self.committed.items {
             if let Some(id) = &prior.credential

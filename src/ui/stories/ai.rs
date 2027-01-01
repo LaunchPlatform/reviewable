@@ -168,6 +168,7 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &[
                 "configuration",
                 "ai",
+                "default model",
                 "tools",
                 "providers",
                 "sign-in",

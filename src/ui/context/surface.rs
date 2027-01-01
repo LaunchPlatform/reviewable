@@ -209,12 +209,14 @@ enum Destination {
 fn input(
     ui: &mut Ui,
     value: &mut Input,
+    models: &mut super::models::Registry,
     destination: Destination,
     focus: Option<Focus>,
 ) -> (bool, bool, bool) {
+    value.model = value.selected(models);
     let old = value.model;
     let mut removed = false;
-    let controls = |ui: &mut Ui, ready| actions(ui, &mut value.model, ready);
+    let controls = |ui: &mut Ui, ready| model_actions(ui, &mut value.model, ready, models);
     let (edit, clicked) = match destination {
         Destination::Chat => thread::composer_with_header(
             ui,
@@ -244,7 +246,10 @@ fn input(
     let shortcut = matches!(destination, Destination::Chat)
         && thread::ask_shortcut(ui, &edit)
         && !value.draft.trim().is_empty();
-    let submit = (clicked || shortcut) && registry(ui).find(value.model).is_some();
+    if old != value.model {
+        models.remember(value.model);
+    }
+    let submit = (clicked || shortcut) && models.find(value.model).is_some();
     (
         submit,
         escape,
@@ -393,7 +398,7 @@ pub(in crate::ui) fn header(
             events.push(event);
         }
         for chat in &mut sessions.chats[previous_len..] {
-            chat.input.model = s.book.models.default;
+            chat.input.model = s.book.models.initial();
         }
         for chat in &mut sessions.chats {
             s.dirty |= std::mem::take(&mut chat.title_changed);
@@ -520,7 +525,8 @@ impl State {
                 }
                 let value = &mut self.book.sessions.chats[i].input;
                 let focus = (self.focus_chat.take() == Some(i)).then_some(Focus::AfterQuote);
-                let (send, _, changed) = input(ui, value, Destination::Chat, focus);
+                let (send, _, changed) =
+                    input(ui, value, &mut self.book.models, Destination::Chat, focus);
                 self.dirty |= changed;
                 if send {
                     submit = Some(std::mem::take(value));
@@ -708,6 +714,10 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
         let mut selected = ui
             .data(|d| d.get_temp(id))
             .unwrap_or_else(|| s.book.model());
+        if selected == 0 {
+            selected = s.book.models.initial();
+        }
+        let old = selected;
         let ready = !draft.body.trim().is_empty() && s.document.is_some();
         let send = actions(
             ui,
@@ -718,6 +728,10 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
                 kit::Readiness::Empty
             },
         );
+        if old != selected {
+            s.book.models.remember(selected);
+            s.dirty = true;
+        }
         ui.data_mut(|d| d.insert_temp(id, selected));
         if ready
             && (send || shortcut.is_some())
@@ -739,6 +753,7 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
                 ui.ctx(),
                 Some(key),
                 Input {
+                    pending_cli: None,
                     quotes: vec![],
                     draft: std::mem::take(&mut draft.body),
                     model: selected,
@@ -824,12 +839,14 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                     let (send, escape, changed) = input(
                         ui,
                         &mut n.input,
+                        &mut s.book.models,
                         Destination::Annotation,
                         focus.then_some(Focus::Resume),
                     );
                     s.dirty |= changed;
                     if send {
                         submit = Some(Input {
+                            pending_cli: None,
                             quotes: vec![],
                             draft: std::mem::take(&mut n.input.draft),
                             model: n.input.model,
@@ -966,14 +983,9 @@ mod tests {
             for modifiers in [Modifiers::NONE, Modifiers::SHIFT, Modifiers::COMMAND] {
                 let ctx = Context::default();
                 kit::install_fonts(&ctx);
-                let (registry, model) = super::super::models::Registry::example();
-                ctx.data_mut(|d| {
-                    d.insert_temp(
-                        egui::Id::unique("ai-registry"),
-                        std::sync::Arc::new(registry),
-                    )
-                });
+                let (mut registry, model) = super::super::models::Registry::example();
                 let mut value = Input {
+                    pending_cli: None,
                     model: if configured { model } else { 0 },
                     draft: "question".into(),
                     quotes: vec![],
@@ -994,6 +1006,7 @@ mod tests {
                         sent |= input(
                             ui,
                             &mut value,
+                            &mut registry,
                             destination,
                             first.then_some(Focus::AfterQuote),
                         )

@@ -25,6 +25,8 @@ pub(super) const MODELS: [&str; 3] = ["Claude Sonnet 4", "GPT-5", "Gemini 2.5 Pr
 pub(super) const FIRST: u64 = 1 << 62;
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct Input {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_cli: Option<models::Selection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     quotes: Vec<quotes::Quote>,
     draft: String,
@@ -267,6 +269,20 @@ impl Default for Book {
         }
     }
 }
+impl Input {
+    fn selected(&self, models: &models::Registry) -> usize {
+        if self.model == 0 {
+            models.initial()
+        } else if self.model == MODELS.len()
+            && let Some(cli) = &self.pending_cli
+        {
+            cli.resolve(models).unwrap_or(self.model)
+        } else {
+            self.model
+        }
+    }
+}
+
 impl Book {
     fn note(&mut self, location: Location) -> u64 {
         let key = self.next;
@@ -294,9 +310,10 @@ impl Book {
             .any(|c| c.messages.iter().any(|m| m.thread == Some(key)))
     }
     fn model(&self) -> usize {
-        self.sessions
-            .active
-            .map_or(self.models.default, |i| self.sessions.chats[i].input.model)
+        self.sessions.active.map_or_else(
+            || self.models.initial(),
+            |i| self.sessions.chats[i].input.selected(&self.models),
+        )
     }
     fn message(&mut self, id: u64) -> Option<&mut Message> {
         self.sessions
@@ -855,6 +872,7 @@ pub(super) fn explain(
             ctx,
             Some(key),
             Input {
+                pending_cli: None,
                 quotes: vec![],
                 model: s.book.model(),
                 draft: format!("Explain the {} `{}` here.", target.kind, hover.name),

@@ -21,6 +21,7 @@ pub(super) fn document() -> Document {
 }
 fn question(model: usize) -> Input {
     Input {
+        pending_cli: None,
         quotes: vec![],
         model,
         draft: "why?".into(),
@@ -688,6 +689,7 @@ fn retry_preserves_the_chat_draft_and_original_model() {
     let first = state.book.submit(None, question(model));
     state.cancel(first);
     state.book.sessions.chats[0].input = Input {
+        pending_cli: None,
         quotes: vec![],
         draft: "unfinished".into(),
         model: 2,
@@ -773,6 +775,7 @@ fn configured_model_sends_on_first_submit_without_a_second_click() {
         let prior = s.book.submit(
             None,
             Input {
+                pending_cli: None,
                 quotes: vec![],
                 draft: "private question".into(),
                 model,
@@ -1019,7 +1022,7 @@ fn literal_replacement_character_is_valid_source() {
     );
 }
 
-fn click(ctx: &egui::Context, label: &str) {
+pub(super) fn click(ctx: &egui::Context, label: &str) {
     click_at(ctx, label, if label == "×" { 250. } else { 0. });
 }
 
@@ -1351,6 +1354,7 @@ pub(super) fn ask_selection(
             &ctx,
             Some(key),
             Input {
+                pending_cli: None,
                 quotes: vec![],
                 model: s.book.models.items[0].id,
                 draft: question.into(),
@@ -2430,6 +2434,7 @@ fn ask_large(
             &ctx,
             s.focus,
             Input {
+                pending_cli: None,
                 quotes: vec![],
                 model: s.book.models.items[0].id,
                 draft: "Annotate changes".into(),

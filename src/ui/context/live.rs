@@ -727,6 +727,7 @@ impl State {
             super::Intent::Question
         };
         let input = super::Input {
+            pending_cli: None,
             quotes: message.quotes.clone(),
             draft: message.question.clone(),
             model: message.model,
@@ -1348,6 +1349,7 @@ mod tests {
             let id = s.book.submit(
                 None,
                 Input {
+                    pending_cli: None,
                     quotes: vec![],
                     model,
                     draft: "Summarize this PR".into(),

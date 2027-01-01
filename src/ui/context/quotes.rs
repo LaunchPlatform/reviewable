@@ -208,6 +208,7 @@ impl State {
                 ctx,
                 None,
                 Input {
+                    pending_cli: None,
                     draft: "Explain this selection.".into(),
                     model,
                     quotes: vec![quote],
