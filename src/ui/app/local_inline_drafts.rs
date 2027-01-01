@@ -2,30 +2,30 @@
 use super::{revision, session};
 
 #[derive(Default)]
-pub(in crate::ui) struct LocalReviews {
+pub(in crate::ui) struct LocalInlineDrafts {
     current: Option<revision::IndexRevisions>,
     comparisons: std::collections::HashMap<revision::IndexRevisions, Drafts>,
-    parked: std::collections::HashMap<String, crate::shell::ReviewDraft>,
+    parked: std::collections::HashMap<String, crate::shell::InlineDraft>,
 }
 
-type Drafts = std::collections::HashMap<String, crate::shell::ReviewDraft>;
+type Drafts = std::collections::HashMap<String, crate::shell::InlineDraft>;
 
 impl crate::ui::ReviewApp {
-    pub(super) fn sync_local_reviews(&mut self) {
+    pub(super) fn sync_local_inline_drafts(&mut self) {
         let Some(session) = self.session.as_ref() else {
             return;
         };
         let Some(path) = session::selected_path(session) else {
             return;
         };
-        let reviews = &mut self.local_reviews;
+        let drafts = &mut self.local_inline_drafts;
         let sources = session.sources();
-        let changed = reviews.current.as_ref() != Some(&sources);
+        let changed = drafts.current.as_ref() != Some(&sources);
         if !changed
             && self
                 .draft
                 .as_ref()
-                .map_or_else(|| !reviews.parked.contains_key(path), |d| d.path == path)
+                .map_or_else(|| !drafts.parked.contains_key(path), |d| d.path == path)
         {
             return;
         }
@@ -33,24 +33,24 @@ impl crate::ui::ReviewApp {
             && draft.has_text()
         {
             draft.source = crate::shell::DraftSource::Pointer;
-            reviews.parked.insert(draft.path.clone(), draft);
+            drafts.parked.insert(draft.path.clone(), draft);
         }
         if changed {
-            if let Some(previous) = reviews.current.replace(sources) {
-                let active = std::mem::take(&mut reviews.parked);
+            if let Some(previous) = drafts.current.replace(sources) {
+                let active = std::mem::take(&mut drafts.parked);
                 if !active.is_empty() {
-                    reviews.comparisons.insert(previous, active);
+                    drafts.comparisons.insert(previous, active);
                 }
             }
-            if let Some(restored) = reviews
+            if let Some(restored) = drafts
                 .current
                 .as_ref()
-                .and_then(|key| reviews.comparisons.remove(key))
+                .and_then(|key| drafts.comparisons.remove(key))
             {
-                reviews.parked = restored;
+                drafts.parked = restored;
             }
         }
-        self.draft = reviews.parked.remove(path);
-        self.review_flags = crate::ui::ReviewFlags::default();
+        self.draft = drafts.parked.remove(path);
+        self.inline_draft_flags = crate::ui::InlineDraftFlags::default();
     }
 }

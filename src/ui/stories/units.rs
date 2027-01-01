@@ -2,7 +2,7 @@
 use super::{Story, StoryState};
 use crate::ui::{
     branch_picker, file_icons,
-    review::{self, thread},
+    inline_annotations::{self, thread},
 };
 
 pub(super) fn stories() -> Vec<Story> {
@@ -31,7 +31,7 @@ pub(super) fn stories() -> Vec<Story> {
             folder: "Components/Review",
             group: "Comment composer",
             tags: &["comments", "review"],
-            name: "Single comment or pending review",
+            name: "Immediate comment or pending GitHub review",
             make: || Box::new(Composer::default()),
         },
         Story {
@@ -41,7 +41,7 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Direct reply at narrow width",
             make: || {
                 Box::new(Composer {
-                    posting: review::Posting::DirectOnly,
+                    posting: inline_annotations::Posting::ImmediateOnly,
                     width: Some(260.),
                     draft: "Looks good to me.".into(),
                     ..Default::default()
@@ -127,7 +127,7 @@ impl StoryState for Branches {
 #[derive(Default)]
 struct Composer {
     draft: String,
-    posting: review::Posting,
+    posting: inline_annotations::Posting,
     last: String,
     width: Option<f32>,
 }
@@ -236,7 +236,7 @@ impl StoryState for Question {
                             ui,
                             "Checked the fields on the key.",
                             &[],
-                            crate::ui::context::Status::Complete,
+                            crate::ui::context::RequestStatus::Complete,
                         );
                         ui.label("The key is stored under name.");
                     });

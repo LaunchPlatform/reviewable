@@ -78,8 +78,8 @@ pub(in crate::ui) enum ReviewAccess {
     #[default]
     ReadOnly,
     Submitting,
-    DirectOnly,
-    Pull,
+    ImmediateOnly,
+    PendingOrImmediate,
 }
 
 #[derive(Default)]
@@ -104,9 +104,10 @@ pub(in crate::ui) struct PatchState {
     hunk_policy: Option<ScrollPolicy>,
     gutter: Option<crate::ui::GutterDrag>,
     pub(in crate::ui) pull: u64,
-    active_book: Option<(u64, String, String)>,
+    active_comparison_key: Option<(u64, String, String)>,
 
-    books: std::collections::HashMap<(u64, String, String), composer::Book>,
+    threads_by_comparison:
+        std::collections::HashMap<(u64, String, String), composer::PrThreadState>,
     document: Option<u64>,
     first_text: Option<std::time::Instant>,
     first_color: Option<std::time::Instant>,
@@ -273,7 +274,7 @@ impl PatchState {
         self.park_review();
         *self = Self {
             recent: std::mem::take(&mut self.recent),
-            books: std::mem::take(&mut self.books),
+            threads_by_comparison: std::mem::take(&mut self.threads_by_comparison),
             split: self.split,
             zen: self.zen,
             nav: std::mem::take(&mut self.nav),
@@ -356,12 +357,12 @@ impl PatchState {
         let mut cmds = Vec::new();
         let drag = self
             .pointer(ui)
-            .map(|drag| (drag, crate::ui::review::initial_mode(ui.ctx())));
+            .map(|drag| (drag, crate::ui::inline_annotations::initial_mode(ui.ctx())));
         let key = (self.pull, before_oid.to_owned(), after_oid.to_owned());
-        self.active_book = Some(key.clone());
-        let book = self.books.entry(key).or_default();
-        book.reveal_comment(path, self.initial_comment.take().as_deref());
-        let visual = book.select_navigation(
+        self.active_comparison_key = Some(key.clone());
+        let thread_state = self.threads_by_comparison.entry(key).or_default();
+        thread_state.reveal_comment(path, self.initial_comment.take().as_deref());
+        let visual = thread_state.select_navigation(
             &mut self.nav,
             &mut self.compose_selection,
             drag,
@@ -369,7 +370,7 @@ impl PatchState {
             mode,
             self.zen,
         );
-        book.set_delivery(self.access);
+        thread_state.set_delivery(self.access);
         let marks = self.interactions.marks(&self.indexes);
         let hover = self.interactions.hover.as_ref();
         let washes = crate::ui::app::pin_washes(&self.interactions.pins, path, |pane| {
@@ -402,14 +403,14 @@ impl PatchState {
                 symbol_marks: &marks,
                 pin_washes: &washes,
                 pins: &self.interactions.pins,
-                gutter_span: visual.or_else(|| book.span(path, self.gutter.as_ref(), mode)),
+                gutter_span: visual.or_else(|| thread_state.span(path, self.gutter.as_ref(), mode)),
                 hunk_at: mark.map_or(0, |m| m.anchor_line),
                 hunk_index: index,
                 search: &mut self.search,
                 find_active,
                 open_deletion: &mut self.deletion,
                 deletion_popup: &mut self.popup,
-                review: book.ui(&cache.mapped_unified, avatar),
+                annotations: thread_state.ui(&cache.mapped_unified, avatar),
                 hover_bar: self.interactions.hover.as_ref().and_then(|h| h.bar),
                 chrome: self.chrome,
                 line_wrap: self.wrap,
@@ -417,10 +418,10 @@ impl PatchState {
         );
 
         if let Some(action) = self.code.hunk_action.take() {
-            book.select_hunk(&mut self.nav, action, &source, mode, self.zen);
+            thread_state.select_hunk(&mut self.nav, action, &source, mode, self.zen);
         }
-        book.finish_selection(&mut self.nav);
-        if let Some(jump) = book.annotation_jump() {
+        thread_state.finish_selection(&mut self.nav);
+        if let Some(jump) = thread_state.annotation_jump() {
             self.jump_locally(jump, None);
             ui.ctx().request_repaint();
         }
@@ -600,7 +601,7 @@ impl PatchState {
                     return Some(target);
                 }
                 Cmd::ScrollToRow(row)
-                | Cmd::ScrollToComment { row, .. }
+                | Cmd::ScrollToAnnotation { row, .. }
                 | Cmd::RevealScope { row, .. } => {
                     if let Cmd::RevealScope { side, line, .. } = cmd {
                         if !self.request_navigation(PatchNavigation::InPlace {
@@ -624,7 +625,7 @@ impl PatchState {
                         ));
                     }
                     self.code.pending_minimap_scroll = Some(match cmd {
-                        Cmd::ScrollToComment { key, .. } => PendingMinimapScroll::Comment(key),
+                        Cmd::ScrollToAnnotation { key, .. } => PendingMinimapScroll::Comment(key),
                         _ => PendingMinimapScroll::Row(row),
                     });
                     ui.ctx().request_repaint();
@@ -1386,7 +1387,7 @@ impl PatchState {
         };
         assert!(self.follow_link(
             &event,
-            crate::ui::context::widgets::Tab::References,
+            crate::ui::context::widgets::ToolTab::References,
             &mut panel::ContextUiState::default(),
             path
         ));
@@ -2053,12 +2054,18 @@ fn pr_reference_selects_the_exact_occurrence_in_the_before_pane() {
 fn pr_gutter_opens_the_shared_review_composer() {
     use crate::shell::ComposerMode;
     use crate::ui::NavMode;
-    check_pr_gutter(NavMode::Zen, DiffMode::Split, 0, Some(ComposerMode::Ask), 2);
+    check_pr_gutter(
+        NavMode::Zen,
+        DiffMode::Split,
+        0,
+        Some(ComposerMode::AskAi),
+        2,
+    );
     check_pr_gutter(
         NavMode::Off,
         DiffMode::Split,
         1,
-        Some(ComposerMode::Review),
+        Some(ComposerMode::ReviewComment),
         2,
     );
     check_pr_gutter(NavMode::Off, DiffMode::Split, 0, None, 2);
@@ -2089,7 +2096,7 @@ fn check_pr_gutter(
     let mut viewer = PatchState {
         split: mode == DiffMode::Split,
         zen,
-        access: ReviewAccess::Pull,
+        access: ReviewAccess::PendingOrImmediate,
         ..Default::default()
     };
     let frame = |viewer: &mut PatchState, events| {
@@ -2145,7 +2152,7 @@ fn check_pr_gutter(
         let bar = viewer.code.hunk_preview.unwrap().bar;
         let button = bar.left_center()
             + egui::vec2(
-                if action == crate::shell::ComposerMode::Ask {
+                if action == crate::shell::ComposerMode::AskAi {
                     32.
                 } else {
                     120.
@@ -2167,7 +2174,7 @@ fn check_pr_gutter(
     );
     frame(&mut viewer, vec![egui::Event::Text("ready".into())]);
     let draft = viewer
-        .books
+        .threads_by_comparison
         .values()
         .next()
         .unwrap()
@@ -2177,7 +2184,7 @@ fn check_pr_gutter(
     assert_eq!((draft.start_line, draft.end_line), (1, last));
     assert_eq!(
         draft.mode,
-        action.unwrap_or(crate::shell::ComposerMode::Ask)
+        action.unwrap_or(crate::shell::ComposerMode::AskAi)
     );
     assert_eq!(draft.body, "ready", "the review editor retains focus");
     let (oid, path) = if mode == DiffMode::Split && side == 0 {
@@ -2213,7 +2220,7 @@ fn review_file_preserves_split_preference_and_routes_external_references() {
     };
     assert!(viewer.follow_link(
         &event,
-        crate::ui::context::widgets::Tab::References,
+        crate::ui::context::widgets::ToolTab::References,
         &mut panel::ContextUiState::default(),
         "main.rs"
     ));

@@ -47,8 +47,8 @@ impl State {
         let p = self.current()?;
         if self.preview.changes.is_some()
             || p.status == super::PullStatus::Unavailable
-            || self.pending_review.is_some()
-            || !(p.trusted || self.approved_once)
+            || self.request_awaiting_trust.is_some()
+            || !(p.trusted || self.one_time_access)
         {
             return None;
         }
@@ -288,7 +288,7 @@ impl State {
                 return;
             };
             let path = target.path.clone();
-            let retention = if self.approved_once {
+            let retention = if self.one_time_access {
                 crate::git::review::Retention::Session
             } else {
                 crate::git::review::Retention::Persistent

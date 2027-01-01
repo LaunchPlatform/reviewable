@@ -177,9 +177,9 @@ impl Preview {
             let ask = button(ui, "sparkle", "Ask AI");
             let comment = button(ui, "chat-circle", "Comment");
             if ask.clicked() {
-                Some(ComposerMode::Ask)
+                Some(ComposerMode::AskAi)
             } else if comment.clicked() {
-                Some(ComposerMode::Review)
+                Some(ComposerMode::ReviewComment)
             } else {
                 None
             }

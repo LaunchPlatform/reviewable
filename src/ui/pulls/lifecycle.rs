@@ -128,7 +128,10 @@ impl State {
         if let Some(d) = details {
             d.actions = actions;
         }
-        if self.selected == Some(i) && self.commit.is_none() && self.pending_review.is_none() {
+        if self.selected == Some(i)
+            && self.commit.is_none()
+            && self.request_awaiting_trust.is_none()
+        {
             // Navigation can supersede this read as soon as the write is confirmed.
             self.start(ctx, self.details_request(i));
             if self.details.is_some() {
@@ -329,7 +332,7 @@ mod tests {
             }
             assert_eq!(state.list[0].status, after);
             assert_eq!(state.number(), Some(249));
-            assert!(state.pending_review.is_some());
+            assert!(state.request_awaiting_trust.is_some());
         }
     }
 

@@ -228,7 +228,7 @@ impl State {
                         self.set_status(ctx, index, PullStatus::Merged);
                         if self.selected == Some(index)
                             && self.commit.is_none()
-                            && self.pending_review.is_none()
+                            && self.request_awaiting_trust.is_none()
                         {
                             self.start(ctx, self.details_request(index));
                         }
@@ -411,7 +411,7 @@ mod tests {
         assert!(tx.send(Ok(Response::Merged(None))).is_ok());
         state.poll(&ctx, &[]);
         assert_eq!(state.number(), Some(249));
-        assert!(state.pending_review.is_some());
+        assert!(state.request_awaiting_trust.is_some());
         assert_eq!(
             state
                 .open_pulls()

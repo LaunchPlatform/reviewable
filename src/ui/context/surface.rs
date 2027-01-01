@@ -1,16 +1,17 @@
 use super::{
-    ComposerDraft, Context, Location, Message, Note, Range, State, Status, Tab, widgets, with,
+    ChatTurn, ComposerDraft, Context, LocalNote, Location, Range, RequestStatus, State, ToolTab,
+    widgets, with,
 };
 use crate::diff::SourceSide;
-use crate::shell::ReviewDraft;
+use crate::shell::InlineDraft;
 use crate::ui::{
+    inline_annotations::{self, thread},
     kit::{self, AnnotationKind},
-    review::{self, thread},
     viewer::LineAttachment,
 };
 use egui::{Align, Frame, Key, Layout, Modifiers, Ui};
 
-impl Message {
+impl ChatTurn {
     fn scope_label(&self) -> &'static str {
         match self.source_scope {
             Some(super::SourceScope::Side(SourceSide::Before)) => "Before",
@@ -249,7 +250,7 @@ fn input(
         Destination::Chat => thread::composer_with_header(
             ui,
             &mut value.text,
-            thread::InputMode::Agent("Ask a follow-up…"),
+            thread::InputMode::Ai("Ask a follow-up…"),
             |ui| removed = super::quotes::pills(ui, &mut value.quotes),
             controls,
         ),
@@ -289,20 +290,20 @@ enum TurnAction {
     Retry(u64),
     Cite(u64, std::sync::Arc<crate::exploration::LineLink>),
 }
-pub(in crate::ui) fn continue_review(ui: &mut Ui) -> bool {
-    ui.button("Continue review").on_hover_text("Send up to eight more parts of the same source to the same model. Provider charges may apply.").clicked()
+pub(in crate::ui) fn continue_ai_review(ui: &mut Ui) -> bool {
+    ui.button("Continue AI review").on_hover_text("Send up to eight more parts of the same source to the same model. Provider charges may apply.").clicked()
 }
 fn response(
     ui: &mut Ui,
     disclosure: Option<thread::Collapsed>,
-    m: &Message,
+    m: &ChatTurn,
     action: &mut Option<TurnAction>,
     layout: Option<(&mut widgets::Rows, widgets::Reflow)>,
 ) {
     let calls = m.activity.as_ref().map_or(&[][..], |a| a.as_slice());
     widgets::approval(ui, calls, m.status);
     widgets::answer(ui, disclosure, |ui| {
-        if layout.is_some() || m.status == Status::Pending {
+        if layout.is_some() || m.status == RequestStatus::Pending {
             widgets::thinking(ui, &m.thinking, calls, m.status);
         }
         response_body(ui, m, action, layout);
@@ -311,23 +312,23 @@ fn response(
 
 fn response_body(
     ui: &mut Ui,
-    m: &Message,
+    m: &ChatTurn,
     action: &mut Option<TurnAction>,
     layout: Option<(&mut widgets::Rows, widgets::Reflow)>,
 ) {
     match m.status {
-        Status::Queued => {
+        RequestStatus::Queued => {
             ui.weak("Queued");
         }
-        Status::Pending => {
+        RequestStatus::Pending => {
             if let Some(body) = &m.streaming {
                 let _ = body.show_answer(ui, layout);
             }
         }
-        Status::Cancelled => {
+        RequestStatus::Cancelled => {
             ui.weak("Cancelled");
         }
-        Status::Failed => {
+        RequestStatus::Failed => {
             ui.colored_label(
                 ui.visuals().error_fg_color,
                 if m.error.is_empty() {
@@ -337,7 +338,7 @@ fn response_body(
                 },
             );
         }
-        Status::Complete => {
+        RequestStatus::Complete => {
             if !m.thinking.is_empty() && m.answer.trim().is_empty() {
                 ui.weak("No final answer received.");
             }
@@ -365,7 +366,7 @@ fn response_body(
                 *action = Some(TurnAction::Replace(m.id));
             }
             if m.next.is_some() {
-                if continue_review(ui) {
+                if continue_ai_review(ui) {
                     *action = Some(TurnAction::Retry(m.id));
                 }
                 if let Some(reason) = m.retry_notice {
@@ -377,7 +378,7 @@ fn response_body(
             }
         }
     }
-    if matches!(m.status, Status::Failed | Status::Cancelled) {
+    if matches!(m.status, RequestStatus::Failed | RequestStatus::Cancelled) {
         ui.horizontal_wrapped(|ui| {
             let (label, hint) = if m.revision.is_some() {
                 (
@@ -407,34 +408,34 @@ pub(in crate::ui) fn header(
     layout: crate::ui::context::panel::ContextUiState,
     tool: Option<super::dock::Tool>,
     events: &mut Vec<crate::ui::context::panel::ContextEvent>,
-) -> Tab {
+) -> ToolTab {
     with(&ui.ctx().clone(), |s| {
-        let sessions = &mut s.book.sessions;
-        let tool = tool.unwrap_or_else(|| sessions.tool());
-        let snapshot = |sessions: &super::Sessions<ComposerDraft, Message>| {
+        let tool_tabs = &mut s.chat_and_notes.tool_tabs;
+        let tool = tool.unwrap_or_else(|| tool_tabs.tool());
+        let snapshot = |tool_tabs: &super::ToolTabs<ComposerDraft, ChatTurn>| {
             (
-                sessions.selected,
-                sessions.chats.iter().filter(|c| c.open).count(),
+                tool_tabs.selected_tool_tab,
+                tool_tabs.chats.iter().filter(|c| c.open).count(),
             )
         };
-        let prev = snapshot(sessions);
-        let previous_len = sessions.chats.len();
-        if let Some(event) = sessions.header(ui, layout, tool, |i| s.live.queued(i)) {
+        let prev = snapshot(tool_tabs);
+        let previous_len = tool_tabs.chats.len();
+        if let Some(event) = tool_tabs.header(ui, layout, tool, |i| s.live.queued(i)) {
             events.push(event);
         }
-        for chat in &mut sessions.chats[previous_len..] {
-            chat.input.model = s.book.models.new_chat_model();
+        for chat in &mut tool_tabs.chats[previous_len..] {
+            chat.input.model = s.chat_and_notes.models.new_chat_model();
         }
-        for chat in &mut sessions.chats {
+        for chat in &mut tool_tabs.chats {
             s.dirty |= std::mem::take(&mut chat.title_changed);
         }
-        if prev != snapshot(sessions) {
+        if prev != snapshot(tool_tabs) {
             s.dirty = true;
         }
-        let Some(selected) = sessions.tab(tool) else {
-            return sessions.selected;
+        let Some(selected) = tool_tabs.tab(tool) else {
+            return tool_tabs.selected_tool_tab;
         };
-        if let Tab::Chat(i) = selected {
+        if let ToolTab::Chat(i) = selected {
             let width = ui.available_width().min(920.);
             ui.horizontal_top(|ui| {
                 ui.add_space(
@@ -455,7 +456,7 @@ impl State {
         match action {
             TurnAction::Quote(quote) => self.visit_quote(quote),
             TurnAction::Source(key, excerpt) => {
-                let Some(note) = self.book.notes.iter().find(|n| n.key == key) else {
+                let Some(note) = self.chat_and_notes.notes.iter().find(|n| n.key == key) else {
                     return;
                 };
                 self.jump = Some(note.location.clone());
@@ -485,13 +486,19 @@ impl State {
         id: u64,
         link: &crate::exploration::LineLink,
     ) -> Option<Location> {
-        let message = self.book.message(id)?;
-        let thread = message.thread?;
-        let model = message.model;
-        if message.status != Status::Complete || self.book.models.find(model).is_none() {
+        let turn = self.chat_and_notes.turn(id)?;
+        let note_key = turn.note_key?;
+        let model = turn.model;
+        if turn.status != RequestStatus::Complete
+            || self.chat_and_notes.models.find(model).is_none()
+        {
             return None;
         }
-        let note = self.book.notes.iter().find(|n| n.key == thread)?;
+        let note = self
+            .chat_and_notes
+            .notes
+            .iter()
+            .find(|n| n.key == note_key)?;
         let doc = self.document.as_ref()?;
         if !doc.matches(&note.location.document)
             || doc.before_path != note.location.document.before_path
@@ -518,7 +525,11 @@ impl State {
     pub(super) fn queue_action(&mut self, action: widgets::QueueAction) {
         use widgets::QueueAction::{Cancel, Discard, Edit, Save};
         let (Edit(id) | Save(id) | Discard(id) | Cancel(id)) = action;
-        let Some(m) = self.book.message(id).filter(|m| m.status == Status::Queued) else {
+        let Some(m) = self
+            .chat_and_notes
+            .turn(id)
+            .filter(|m| m.status == RequestStatus::Queued)
+        else {
             return;
         };
         match action {
@@ -534,16 +545,16 @@ impl State {
         }
     }
     fn chat(&mut self, ui: &mut Ui, i: usize) {
-        let visible = self.book.sessions.chats[i]
-            .messages
-            .partition_point(|m| m.status != Status::Queued);
+        let visible = self.chat_and_notes.tool_tabs.chats[i]
+            .turns
+            .partition_point(|m| m.status != RequestStatus::Queued);
         let mut submit = None;
-        egui::Panel::bottom("message")
+        egui::Panel::bottom("chat-composer")
             .resizable(false)
             .frame(Frame::NONE.inner_margin(6))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 16.;
-                let rows = self.book.sessions.chats[i].messages[visible..]
+                let rows = self.chat_and_notes.tool_tabs.chats[i].turns[visible..]
                     .iter_mut()
                     .map(|m| widgets::Row {
                         id: m.id,
@@ -554,10 +565,15 @@ impl State {
                     self.queue_action(event);
                     ui.ctx().request_repaint();
                 }
-                let value = &mut self.book.sessions.chats[i].input;
+                let value = &mut self.chat_and_notes.tool_tabs.chats[i].input;
                 let focus = (self.focus_chat.take() == Some(i)).then_some(Focus::AfterQuote);
-                let (send, _, changed) =
-                    input(ui, value, &mut self.book.models, Destination::Chat, focus);
+                let (send, _, changed) = input(
+                    ui,
+                    value,
+                    &mut self.chat_and_notes.models,
+                    Destination::Chat,
+                    focus,
+                );
                 self.dirty |= changed;
                 if send {
                     submit = Some(std::mem::take(value));
@@ -567,26 +583,26 @@ impl State {
         self.transcript.scroll(ui, |ui, transcript| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 18.;
-            let chat = &self.book.sessions.chats[i];
-            if chat.messages.is_empty() {
+            let chat = &self.chat_and_notes.tool_tabs.chats[i];
+            if chat.turns.is_empty() {
                 ui.weak("Ask a question or select code to attach it.");
             }
             transcript.show(
                 ui,
                 i,
-                &chat.messages[..visible],
+                &chat.turns[..visible],
                 self.reveal_chat,
                 |ui, _, m, layout| {
                     let r = ui
                         .push_id(m.id, |ui| {
-                            if let Some(key) = m.thread
+                            if let Some(key) = m.note_key
                                 && let Some(note) =
-                                    self.book.notes.iter_mut().find(|n| n.key == key)
+                                    self.chat_and_notes.notes.iter_mut().find(|n| n.key == key)
                             {
                                 let card = widgets::ChatAnnotation {
                                     question: &m.question,
                                     source: &note.location.source_label(m.excerpt),
-                                    collapsible: m.status == Status::Complete
+                                    collapsible: m.status == RequestStatus::Complete
                                         || m.streaming.is_some(),
                                 };
                                 let jump = card
@@ -653,7 +669,7 @@ impl State {
             lines,
         };
         let key = self
-            .book
+            .chat_and_notes
             .notes
             .iter()
             .find(|n| {
@@ -661,11 +677,11 @@ impl State {
                     && n.location.document.matches(&location.document)
                     && !n.dismissed
                     && n.annotation.is_none()
-                    && !self.book.has_turns(n.key)
+                    && !self.chat_and_notes.has_turns(n.key)
             })
             .map(|n| n.key);
-        let key = key.unwrap_or_else(|| self.book.note(location));
-        if let Some(n) = self.book.notes.iter_mut().find(|n| n.key == key) {
+        let key = key.unwrap_or_else(|| self.chat_and_notes.note(location));
+        if let Some(n) = self.chat_and_notes.notes.iter_mut().find(|n| n.key == key) {
             n.editing = true;
             n.collapsed = false;
         }
@@ -676,14 +692,14 @@ impl State {
         let Some(doc) = &self.document else {
             return vec![];
         };
-        self.book
+        self.chat_and_notes
             .notes
             .iter()
             .filter(|n| {
                 !n.dismissed
                     && doc.view.path == path
                     && n.location.document.matches(doc)
-                    && (n.editing || n.annotation.is_some() || self.book.has_turns(n.key))
+                    && (n.editing || n.annotation.is_some() || self.chat_and_notes.has_turns(n.key))
             })
             .map(|n| {
                 let lines = n.location.lines.as_ref();
@@ -705,7 +721,7 @@ impl State {
 }
 pub(in crate::ui) fn blocks(ctx: &Context, path: &str, code: &mut crate::ui::CodeState) {
     with(ctx, |s| {
-        code.agent_blocks = s.attachments(path);
+        code.ai_annotations = s.attachments(path);
         code.source_flash = None;
         if let Some((doc, flash)) = &mut s.source_flash
             && doc.view.path == path
@@ -723,7 +739,7 @@ pub(in crate::ui) fn blocks(ctx: &Context, path: &str, code: &mut crate::ui::Cod
         }
         super::motion::prepare(ctx, code, &mut s.entry);
         if let Some(key) = s.reveal_code
-            && code.agent_blocks.iter().any(|b| b.key == key)
+            && code.ai_annotations.iter().any(|b| b.key == key)
         {
             code.pending_minimap_scroll = Some(crate::ui::PendingMinimapScroll::Comment(key));
             s.highlight = Some((key, ctx.input(|i| i.time) + 1.8));
@@ -735,13 +751,13 @@ pub(in crate::ui) fn whole(ctx: &Context) {
     with(ctx, State::whole);
     ctx.request_repaint();
 }
-pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<()>) -> bool {
+pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut InlineDraft, shortcut: Option<()>) -> bool {
     with(&ui.ctx().clone(), |s| {
         let id = ui.make_persistent_id(("model", draft.editor));
         let mut model = ui
             .data(|d| d.get_temp(id))
-            .or_else(|| s.book.annotation_model());
-        let mut selected = s.book.models.resolve_registry_id(model.as_ref());
+            .or_else(|| s.chat_and_notes.annotation_model());
+        let mut selected = s.chat_and_notes.models.resolve_registry_id(model.as_ref());
         let old = selected;
         let ready = !draft.body.trim().is_empty() && s.document.is_some();
         let send = actions(
@@ -756,8 +772,8 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
             model.as_ref(),
         );
         if old != selected {
-            s.book.models.remember(selected);
-            model.clone_from(&s.book.models.last_selected);
+            s.chat_and_notes.models.remember(selected);
+            model.clone_from(&s.chat_and_notes.models.last_selected);
             s.dirty = true;
         }
         if let Some(selection) = &model {
@@ -765,7 +781,7 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
         }
         if ready
             && (send || shortcut.is_some())
-            && s.book.models.find(selected).is_some()
+            && s.chat_and_notes.models.find(selected).is_some()
             && let Some(document) = s.document.clone().filter(|d| d.view.path == draft.path)
         {
             let lines = (draft.end_line != 0).then_some(Range {
@@ -773,9 +789,9 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut ReviewDraft, shortcut: Option<
                 start: draft.start_line,
                 end: draft.end_line,
             });
-            let key = s.book.note(Location { document, lines });
+            let key = s.chat_and_notes.note(Location { document, lines });
             s.entry = Some((key, super::motion::Entry::Submitted));
-            if let Some(n) = s.book.notes.last_mut() {
+            if let Some(n) = s.chat_and_notes.notes.last_mut() {
                 n.editing = false;
                 n.input.model.clone_from(&model);
             }
@@ -811,22 +827,26 @@ fn paint_highlight(ui: &Ui, rect: egui::Rect, highlight: Option<(u64, f64)>, key
             .request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
-pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>) -> bool {
+pub(in crate::ui) fn inline(
+    ui: &mut Ui,
+    key: u64,
+    state: &inline_annotations::InlineAnnotationUi<'_>,
+) -> bool {
     with(&ui.ctx().clone(), |s| {
-        let Some(n) = s.book.notes.iter_mut().find(|n| n.key == key) else {
+        let Some(n) = s.chat_and_notes.notes.iter_mut().find(|n| n.key == key) else {
             return false;
         };
         let prev = (n.dismissed, n.collapsed);
         let mut turns: Vec<_> = s
-            .book
-            .sessions
+            .chat_and_notes
+            .tool_tabs
             .chats
             .iter()
             .enumerate()
             .flat_map(|(i, c)| {
-                c.messages
+                c.turns
                     .iter()
-                    .filter(move |m| m.thread == Some(key))
+                    .filter(move |m| m.note_key == Some(key))
                     .map(move |m| (i, m))
             })
             .collect();
@@ -847,7 +867,9 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                     if follow_up {
                         ui.separator();
                     }
-                    if follow_up || matches!(m.status, Status::Pending | Status::Queued) {
+                    if follow_up
+                        || matches!(m.status, RequestStatus::Pending | RequestStatus::Queued)
+                    {
                         ui.colored_label(kit::accent(ui), format!("You   {}", m.question));
                     }
                     if follow_up {
@@ -867,7 +889,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                     |ui| {
                         if let Some(r) = &n.location.lines {
                             let anchor = r.source_side.map_or(thread::Anchor::File, |side| {
-                                review::saved::anchor(state, side, r.end)
+                                inline_annotations::saved::anchor(state, side, r.end)
                             });
                             if anchor.link(ui, r.start, r.end) {
                                 s.jump = Some(n.location.clone());
@@ -890,7 +912,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
                     let (send, escape, changed) = input(
                         ui,
                         &mut n.input,
-                        &mut s.book.models,
+                        &mut s.chat_and_notes.models,
                         Destination::Annotation,
                         focus.then_some(Focus::Resume),
                     );
@@ -922,7 +944,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
             s.dirty = true;
         }
         if let Some((i, id)) = open {
-            s.book.sessions.select(Tab::Chat(i));
+            s.chat_and_notes.tool_tabs.select(ToolTab::Chat(i));
             s.reveal_chat = Some(id);
             s.open = true;
         }
@@ -936,7 +958,7 @@ pub(in crate::ui) fn inline(ui: &mut Ui, key: u64, state: &review::ReviewUi<'_>)
     })
 }
 
-fn restore(ui: &mut Ui, note: &Note, current: Option<&super::Document>) -> bool {
+fn restore(ui: &mut Ui, note: &LocalNote, current: Option<&super::Document>) -> bool {
     if note.dismissed {
         let doc = &note.location.document;
         if current.is_some_and(|d| d.matches(doc)) {
@@ -955,16 +977,16 @@ fn restore(ui: &mut Ui, note: &Note, current: Option<&super::Document>) -> bool 
 }
 fn note_header(
     ui: &mut Ui,
-    n: &mut Note,
+    n: &mut LocalNote,
     actions: kit::HoverActions,
-    turns: &[(usize, &Message)],
+    turns: &[(usize, &ChatTurn)],
     focus: &mut Option<u64>,
     open: &mut Option<(usize, u64)>,
 ) {
     ui.horizontal_wrapped(|ui| {
         ui.set_row_height(24.);
         if n.annotation.is_some() {
-            AnnotationKind::Ai.heading(ui, "Agent note");
+            AnnotationKind::Ai.heading(ui, "Local note");
         } else if let Some((i, m)) = turns.first() {
             thread::provider(ui, AnnotationKind::Ai, "Annotation by");
             if ui
@@ -977,7 +999,7 @@ fn note_header(
             AnnotationKind::Ai.heading(ui, "Ask AI");
         }
         thread::header_tools(ui, |ui| {
-            widgets::agent_actions(ui, actions, &mut n.collapsed, &mut n.dismissed);
+            widgets::ai_actions(ui, actions, &mut n.collapsed, &mut n.dismissed);
             if n.collapsed && note_reply(ui, actions, n, turns) {
                 toggle_reply(n, focus);
             }
@@ -988,18 +1010,18 @@ fn note_header(
 fn note_reply(
     ui: &mut Ui,
     actions: kit::HoverActions,
-    n: &Note,
-    turns: &[(usize, &Message)],
+    n: &LocalNote,
+    turns: &[(usize, &ChatTurn)],
 ) -> bool {
     let label = if n.editing && n.annotation.is_none() && turns.is_empty() {
         thread::ReplyButton::CloseDraft
     } else {
         thread::ReplyButton::for_thread(n.editing.then_some(n.input.text.as_str()), &n.input.text)
     };
-    widgets::agent_reply(ui, actions, label).1
+    widgets::ai_reply(ui, actions, label).1
 }
 
-fn toggle_reply(n: &mut Note, focus: &mut Option<u64>) {
+fn toggle_reply(n: &mut LocalNote, focus: &mut Option<u64>) {
     n.editing = !n.editing;
     n.revision_target = None;
     n.collapsed = false;
@@ -1014,21 +1036,21 @@ mod tests {
     #[test]
     fn source_scope_cannot_consume_a_model_name_suffix() {
         let mut state = State::default();
-        let id = state.book.submit(None, ComposerDraft::default());
-        let message = state.book.message(id).unwrap();
-        message.model_display_name = "Local · Reviewed side".into();
-        message.source_scope = Some(super::super::SourceScope::Side(SourceSide::Before));
-        let bytes = serde_json::to_vec(message).unwrap();
-        let restored: Message = serde_json::from_slice(&bytes).unwrap();
+        let id = state.chat_and_notes.submit(None, ComposerDraft::default());
+        let turn = state.chat_and_notes.turn(id).unwrap();
+        turn.model_display_name = "Local · Reviewed side".into();
+        turn.source_scope = Some(super::super::SourceScope::Side(SourceSide::Before));
+        let bytes = serde_json::to_vec(turn).unwrap();
+        let restored: ChatTurn = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(restored.attribution(None), "Local · Reviewed side");
-        assert_eq!(restored.attribution(Some(message)), "Before");
+        assert_eq!(restored.attribution(Some(turn)), "Before");
     }
 
     #[test]
     fn inline_draft_waits_for_reconnect_then_keeps_its_own_model() {
         let ctx = Context::default();
         kit::install_fonts(&ctx);
-        let show = |draft: &mut ReviewDraft, expected: &str| {
+        let show = |draft: &mut InlineDraft, expected: &str| {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ask(ui, draft, None);
             });
@@ -1038,26 +1060,26 @@ mod tests {
         let update = |name: &str| {
             with(&ctx, |s| {
                 let model = s
-                    .book
+                    .chat_and_notes
                     .models
                     .connect(reviewable_ai::CliProvider::Codex, name);
-                s.book.models.remember(model);
+                s.chat_and_notes.models.remember(model);
                 ctx.data_mut(|d| {
                     d.insert_temp(
                         egui::Id::unique("ai-registry"),
-                        std::sync::Arc::new(s.book.models.clone()),
+                        std::sync::Arc::new(s.chat_and_notes.models.clone()),
                     )
                 });
             });
         };
-        let mut draft = ReviewDraft::from_lines("f", 1, 1, SourceSide::After);
+        let mut draft = InlineDraft::from_lines("f", 1, 1, SourceSide::After);
         show(&mut draft, "Select model");
         update("large");
         show(&mut draft, "Large");
         draft.body = "Explain this".into();
         update("fast");
         show(&mut draft, "Large");
-        let mut fresh = ReviewDraft::from_lines("f", 2, 2, SourceSide::After);
+        let mut fresh = InlineDraft::from_lines("f", 2, 2, SourceSide::After);
         show(&mut fresh, "Fast");
     }
 

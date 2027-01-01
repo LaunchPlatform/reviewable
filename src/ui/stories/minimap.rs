@@ -16,8 +16,8 @@ use crate::ui::minimap::MinimapMode;
 use crate::ui::minimap::MinimapProps;
 use crate::ui::minimap::MinimapTextureCache;
 use crate::ui::minimap::MinimapViewport;
+use crate::ui::viewer::AnnotationAnchor;
 use crate::ui::viewer::BlockSpan;
-use crate::ui::viewer::ReviewAnchor;
 
 const GROUP: &str = "Mini-map";
 
@@ -189,7 +189,7 @@ impl StoryState for Fixture {
                 egui::vec2(crate::ui::minimap::widget_width(self.mode), 460.0),
             );
             let mut rail_ui = ui.new_child(egui::UiBuilder::new().max_rect(frame_rect));
-            let anchor = |key, row: usize, side| ReviewAnchor {
+            let anchor = |key, row: usize, side| AnnotationAnchor {
                 strip_index: 0,
                 key,
                 rows_before: row + 1,
@@ -199,14 +199,14 @@ impl StoryState for Fixture {
                 },
             };
             let props = MinimapProps {
-                comments: &[anchor(0, 14, 1), anchor(crate::ui::context::FIRST, 60, 0)],
+                annotations: &[anchor(0, 14, 1), anchor(crate::ui::context::FIRST, 60, 0)],
                 alternate: None,
                 unified_to_split: None,
                 reveal: self.mode.resting_reveal(),
                 data: self.map.data.as_ref(),
                 load_state: self.load_state,
                 viewport: Some(MinimapViewport {
-                    comment_extent: [top_frac, bottom_frac].map(|f| f * 2.),
+                    annotation_extent: [top_frac, bottom_frac].map(|f| f * 2.),
                     top_frac,
                     bottom_frac,
                 }),
@@ -222,7 +222,7 @@ impl StoryState for Fixture {
                         .clamp(0.0, 1.0);
                         self.last_event = format!("Jumped to hunk at line {line} (row {row})");
                     }
-                    MinimapEvent::JumpToComment { row, key } => {
+                    MinimapEvent::JumpToAnnotation { row, key } => {
                         self.scroll_fraction =
                             crate::count_f32(crate::idx(row)) / crate::count_f32(total_rows);
                         let kind = if crate::ui::context::is_note(key) {

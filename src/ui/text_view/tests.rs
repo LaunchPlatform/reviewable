@@ -819,7 +819,7 @@ fn code_drag_keeps_selecting_when_the_pointer_crosses_a_bar() {
 fn a_line_selection_spans_the_pane_not_the_gutter() {
     let pane = egui::Rect::from_min_size(egui::pos2(0.0, 80.0), egui::vec2(800.0, super::ROW_H));
     let text_x = super::GUTTER_W;
-    let band = super::document::review_line_band(pane, text_x);
+    let band = super::document::annotation_line_band(pane, text_x);
     assert!(
         (band.width() - pane.width()).abs() < 0.5,
         "highlight width {} stopped short of the pane {}",
@@ -831,7 +831,7 @@ fn a_line_selection_spans_the_pane_not_the_gutter() {
     assert!((band.height() - super::ROW_H).abs() < 0.5);
     // A split pane is the row that was passed in, not the other side.
     let right = egui::Rect::from_min_size(egui::pos2(420.0, 80.0), egui::vec2(300.0, super::ROW_H));
-    let right_band = super::document::review_line_band(right, right.left() + super::GUTTER_W);
+    let right_band = super::document::annotation_line_band(right, right.left() + super::GUTTER_W);
     assert!((right_band.width() - 300.0).abs() < 0.5);
     assert!((right_band.left() - 420.0).abs() < 0.5);
     assert!(right_band.width() > super::GUTTER_W + 40.0);
@@ -847,7 +847,7 @@ fn a_three_line_selection_is_full_rows_without_a_gap() {
                 egui::pos2(16.0, 40.0 + f32::from(index) * super::ROW_H),
                 egui::vec2(width, super::ROW_H),
             );
-            super::document::review_line_band(row, text_x)
+            super::document::annotation_line_band(row, text_x)
         })
         .collect();
     for band in &bands {
@@ -1123,15 +1123,15 @@ fn paint_file_hit(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) -> Option<s
             find_active: None,
             open_deletion: &mut app.open_deletion,
             deletion_popup: &mut app.deletion_popup,
-            review: crate::ui::review::ReviewUi {
-                threads: &mut crate::ui::review::Threads::default(),
+            annotations: crate::ui::inline_annotations::InlineAnnotationUi {
+                threads: &mut crate::ui::inline_annotations::Threads::default(),
                 mapped: None,
                 avatar: &|_| None,
                 comments: &app.comments,
                 draft: &mut app.draft,
-                edit_id: &mut app.review_edit_id,
-                draft_scroll: &mut app.review_flags.draft_scroll,
-                draft_focus: &mut app.review_flags.draft_focus,
+                edit_id: &mut app.inline_editor_id,
+                draft_scroll: &mut app.inline_draft_flags.draft_scroll,
+                draft_focus: &mut app.inline_draft_flags.draft_focus,
             },
             hover_bar: app.hover.as_ref().and_then(|hover| hover.bar),
             chrome: super::CenterChrome::Full,
@@ -1221,10 +1221,15 @@ fn clicking_or_dragging_the_gutter_opens_a_note_draft() {
     use crate::shell::ComposerMode;
     for mode in [crate::ui::NavMode::Off, crate::ui::NavMode::Zen] {
         for last in [1, 3] {
-            check_gutter_draft(mode, &egui::Context::default(), ComposerMode::Review, last);
+            check_gutter_draft(
+                mode,
+                &egui::Context::default(),
+                ComposerMode::ReviewComment,
+                last,
+            );
             let ctx = egui::Context::default();
             crate::ui::context::select_fixture_model(&ctx);
-            check_gutter_draft(mode, &ctx, ComposerMode::Ask, last);
+            check_gutter_draft(mode, &ctx, ComposerMode::AskAi, last);
         }
     }
 }
@@ -1268,7 +1273,10 @@ fn check_gutter_draft(
     assert_eq!(draft.path, "src/demo.rs");
     assert_eq!((draft.start_line, draft.end_line), (1, last));
     assert_eq!(draft.mode, expected);
-    assert!(app.review_edit_id.is_some(), "the review card was painted");
+    assert!(
+        app.inline_editor_id.is_some(),
+        "the review card was painted"
+    );
     assert_eq!(draft.delivery, crate::shell::Delivery::Unavailable);
     if mode == crate::ui::NavMode::Zen {
         assert_eq!(app.nav.visual_line_range(), Some((1, last)));
@@ -2312,8 +2320,8 @@ fn paint_marked_row(
         gutter_extra: 0.0,
         open_deletion: &mut open_deletion,
         deletion_popup: &mut deletion_popup,
-        review: crate::ui::review::ReviewUi {
-            threads: &mut crate::ui::review::Threads::default(),
+        annotations: crate::ui::inline_annotations::InlineAnnotationUi {
+            threads: &mut crate::ui::inline_annotations::Threads::default(),
             mapped: None,
             avatar: &|_| None,
             comments: &[],
@@ -2813,8 +2821,8 @@ fn with_paint_env(ui: &mut egui::Ui, paint: impl FnOnce(&mut egui::Ui, &mut supe
         gutter_extra: 0.0,
         open_deletion: &mut open_deletion,
         deletion_popup: &mut deletion_popup,
-        review: crate::ui::review::ReviewUi {
-            threads: &mut crate::ui::review::Threads::default(),
+        annotations: crate::ui::inline_annotations::InlineAnnotationUi {
+            threads: &mut crate::ui::inline_annotations::Threads::default(),
             mapped: None,
             avatar: &|_| None,
             comments: &[],
@@ -2999,15 +3007,15 @@ fn paint_center_cmds(
                     find_active: None,
                     open_deletion: &mut app.open_deletion,
                     deletion_popup: &mut app.deletion_popup,
-                    review: crate::ui::review::ReviewUi {
-                        threads: &mut crate::ui::review::Threads::default(),
+                    annotations: crate::ui::inline_annotations::InlineAnnotationUi {
+                        threads: &mut crate::ui::inline_annotations::Threads::default(),
                         mapped: None,
                         avatar: &|_| None,
                         comments: &app.comments,
                         draft: &mut app.draft,
-                        edit_id: &mut app.review_edit_id,
-                        draft_scroll: &mut app.review_flags.draft_scroll,
-                        draft_focus: &mut app.review_flags.draft_focus,
+                        edit_id: &mut app.inline_editor_id,
+                        draft_scroll: &mut app.inline_draft_flags.draft_scroll,
+                        draft_focus: &mut app.inline_draft_flags.draft_focus,
                     },
                     hover_bar: None,
                     chrome: super::CenterChrome::Full,
@@ -3164,7 +3172,7 @@ fn minimap_comment_click_tracks_live_threads_on_each_side_of_a_replacement() {
             time,
         )
     };
-    let is_comment = |cmd: &Cmd| matches!(cmd, Cmd::ScrollToComment { row: 3, key: 0 });
+    let is_comment = |cmd: &Cmd| matches!(cmd, Cmd::ScrollToAnnotation { row: 3, key: 0 });
     let is_hunk = |cmd: &Cmd| matches!(cmd, Cmd::RevealHunk { .. });
     app.comments.push(note(path, 2, 3, "Check this"));
     assert!(click(&mut app, 20., 14., 0.2).iter().any(is_comment));
@@ -3234,7 +3242,7 @@ fn minimap_click_centers_the_second_thread_on_the_same_line() {
         (center - card.y - card.height * 0.5).abs() < 2.,
         "center={center}, card={card:?}"
     );
-    assert!((layout.comment_extent(center) - 1.5).abs() < 0.02);
+    assert!((layout.annotation_extent(center) - 1.5).abs() < 0.02);
 }
 
 #[test]
@@ -3255,7 +3263,7 @@ fn inline_comments_keep_minimap_viewport_and_scrub_aligned_with_code_rows() {
         &mapped,
         &attachments,
         super::ROW_H,
-        crate::ui::viewer::review_block_height,
+        crate::ui::viewer::annotation_block_height,
     );
     // Find row 50's actual pixel Y, which is shifted down by the large note block after line 10.
     let row50 = layout
@@ -3546,7 +3554,7 @@ fn wrap_mode_folds_a_line_wider_than_the_pane() {
 }
 
 #[test]
-fn split_focus_skips_pinned_code_and_review_blocks() {
+fn split_focus_skips_pinned_code_and_annotation_blocks() {
     use crate::ui::viewer::{PlacedStrip, Strip, ViewerLayout};
 
     let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 300.));
@@ -3560,7 +3568,7 @@ fn split_focus_skips_pinned_code_and_review_blocks() {
             height: 60.,
         }],
         height: 400.,
-        review_anchors: vec![],
+        annotation_anchors: vec![],
         slots: std::collections::BTreeMap::new(),
     };
     for (side, reveal) in [(0, 1.), (1, 1.), (1, 0.04)] {
@@ -4411,7 +4419,7 @@ fn check_long_thread(line: u32) {
     ));
     let code = format!("```rust\n{}```", "another line\n".repeat(32));
     let mut reply = crate::ui::fixtures::note(path, line, line, &code);
-    reply.reply_to = Some(0);
+    reply.root_comment_index = Some(0);
     app.comments.push(reply);
     for comment in &mut app.comments {
         comment.markdown = Some(std::sync::Arc::new(
@@ -4527,11 +4535,11 @@ fn opening_a_reply_near_the_bottom_reveals_the_posting_controls() {
     };
     let _ = paint_center_cmds(&mut app, &ctx, screen, vec![], 0.);
     assert!(fully_visible(&app), "compact thread should fit");
-    let mut draft = crate::shell::ReviewDraft::reply(0, &app.comments[0]);
+    let mut draft = crate::shell::InlineDraft::reply(0, &app.comments[0]);
     draft.delivery = crate::shell::Delivery::Ready;
     app.draft = Some(draft);
-    app.review_flags.draft_focus = true;
-    app.review_flags.draft_scroll = true;
+    app.inline_draft_flags.draft_focus = true;
+    app.inline_draft_flags.draft_scroll = true;
     let animate = |app: &mut crate::ui::ReviewApp, start: f64| {
         let before = ctx.cumulative_pass_nr();
         for frame in 1..=30 {
@@ -5130,8 +5138,8 @@ fn hunk_hover_targets_only_changed_lines_and_yields_to_drag() {
     use crate::shell::ComposerMode;
     use crate::ui::{Center, DiffMode, DiffOrigin, NavMode};
     for (action, expected) in [
-        (Some(ComposerMode::Ask), (2, 5)),
-        (Some(ComposerMode::Review), (2, 5)),
+        (Some(ComposerMode::AskAi), (2, 5)),
+        (Some(ComposerMode::ReviewComment), (2, 5)),
         (None, (3, 4)),
     ] {
         let mut app = open_file_app();
@@ -5164,7 +5172,14 @@ fn hunk_hover_targets_only_changed_lines_and_yields_to_drag() {
         assert!(app.draft.is_none());
         if let Some(mode) = action {
             let button = bar.left_center()
-                + egui::vec2(if mode == ComposerMode::Ask { 32. } else { 120. }, 0.);
+                + egui::vec2(
+                    if mode == ComposerMode::AskAi {
+                        32.
+                    } else {
+                        120.
+                    },
+                    0.,
+                );
             run_code_frame(&mut app, &ctx, 0.5, Some(button), None);
             run_code_frame(&mut app, &ctx, 0.6, Some(button), Some(true));
             run_code_frame(&mut app, &ctx, 0.7, Some(button), Some(false));
@@ -5180,7 +5195,7 @@ fn hunk_hover_targets_only_changed_lines_and_yields_to_drag() {
             );
         }
         let draft = app.draft.as_ref().expect("opened a draft");
-        assert_eq!(draft.mode, action.unwrap_or(ComposerMode::Review));
+        assert_eq!(draft.mode, action.unwrap_or(ComposerMode::ReviewComment));
         assert_eq!((draft.start_line, draft.end_line), expected);
         assert_eq!(app.nav.visual_line_range(), Some(expected));
         assert!(app.code.selection.is_none());
@@ -5284,7 +5299,7 @@ fn hunk_toolbar_stays_above_the_first_line_and_accepts_diagonal_approach() {
     run_code_frame(&mut app, &ctx, 1., Some(button), Some(false));
     let draft = app.draft.unwrap();
     assert_eq!((draft.start_line, draft.end_line), (5, 8));
-    assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
+    assert_eq!(draft.mode, crate::shell::ComposerMode::AskAi);
 }
 
 #[test]

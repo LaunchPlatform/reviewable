@@ -68,7 +68,7 @@ impl Cmd {
             Self::SetSplitRatio(..) => "set_split_ratio",
             Self::RevealHunk { .. } => "reveal_hunk",
             Self::ScrollToRow(..) => "scroll_to_row",
-            Self::ScrollToComment { .. } => "scroll_to_comment",
+            Self::ScrollToAnnotation { .. } => "scroll_to_annotation",
             Self::RevealScope { .. } => "reveal_scope",
             Self::ScrubMinimap(..) => "scrub_minimap",
             Self::CancelMinimap => "cancel_minimap",
@@ -241,9 +241,9 @@ impl crate::ui::ReviewApp {
                 side,
                 index,
             } => self.apply_hunk_click(line, row, end_row, nav, side, index),
-            Cmd::ScrollToRow(row) | Cmd::ScrollToComment { row, .. } => {
+            Cmd::ScrollToRow(row) | Cmd::ScrollToAnnotation { row, .. } => {
                 self.apply_scroll_to_row(row);
-                if let Cmd::ScrollToComment { key, .. } = cmd {
+                if let Cmd::ScrollToAnnotation { key, .. } = cmd {
                     self.code.pending_minimap_scroll =
                         Some(crate::ui::PendingMinimapScroll::Comment(key));
                 }
@@ -387,7 +387,7 @@ impl crate::ui::ReviewApp {
             return;
         }
         if matches!(event, Event::TrustAuthor)
-            && let Some(author) = self.pulls.pending_author()
+            && let Some(author) = self.pulls.author_awaiting_trust()
         {
             self.preferences.trust_author(author.clone());
             self.pulls

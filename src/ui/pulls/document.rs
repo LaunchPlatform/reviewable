@@ -173,7 +173,7 @@ impl Changes {
 
 impl State {
     pub(super) fn poll_document(&mut self, ctx: &egui::Context) {
-        if !self.approved_once && !self.current().is_some_and(|p| p.trusted) {
+        if !self.one_time_access && !self.current().is_some_and(|p| p.trusted) {
             self.document = Load::default();
             self.warming = Warming::default();
             return;
@@ -394,7 +394,7 @@ fn review_once_keeps_git_store_between_commit_views_until_visit_ends() {
     let weak = Arc::downgrade(&store);
     let mut state = State::sample();
     state.list[0].trusted = false;
-    state.approved_once = true;
+    state.one_time_access = true;
     state.details = None;
     state.commit = Some((
         super::CommitSelection::One { oid: "abc".into() },
@@ -418,7 +418,7 @@ fn review_once_keeps_git_store_between_commit_views_until_visit_ends() {
 #[test]
 fn github_replies_attach_to_the_resolved_comparison() {
     use crate::diff::SourceSide;
-    use crate::shell::ReviewDraft;
+    use crate::shell::InlineDraft;
     let mut state = State::sample();
     let details = state.details.as_mut().unwrap();
     let changes = Arc::make_mut(&mut details.changes);
@@ -429,7 +429,7 @@ fn github_replies_attach_to_the_resolved_comparison() {
     };
     let path = changes.files[0].path.clone();
     changes.files[0].old_path = Some("old.rs".into());
-    let comment = ReviewDraft::from_lines(&path, 1, 1, SourceSide::Before).pending();
+    let comment = InlineDraft::from_lines(&path, 1, 1, SourceSide::Before).take_comment();
     details.inline = Some(vec![("root".into(), comment)]);
     state.install_threads();
     assert!(state.details.as_ref().unwrap().inline.is_none());

@@ -3,6 +3,7 @@
 use super::Story;
 use super::StoryState;
 use crate::git::FileStat;
+use crate::shell::ComposerMode;
 use crate::ui::nav::BranchItem;
 use crate::ui::nav::CommitItem;
 use crate::ui::nav::DEFAULT_PAGE_LINES;
@@ -16,7 +17,6 @@ use crate::ui::nav::NavKey;
 use crate::ui::nav::NavLevel;
 use crate::ui::nav::NavMapEvent;
 use crate::ui::nav::NavState;
-use crate::ui::nav::SelectionAction;
 use crate::ui::nav::TargetView;
 use crate::ui::nav::ZenDiffView;
 use crate::ui::nav::show;
@@ -72,7 +72,7 @@ fn cursor_story(keys: &[NavKey]) -> Box<dyn StoryState> {
         NavLevel::Hunk,
         TargetView::Branches,
         ZenDiffView::Unified,
-        SelectionAction::Idle,
+        ComposerMode::Idle,
     );
     for &key in keys {
         fixture.apply_key(key, -1.);
@@ -116,7 +116,7 @@ fn cursor_stories() -> Vec<Story> {
                     NavLevel::File,
                     TargetView::Branches,
                     ZenDiffView::Unified,
-                    SelectionAction::Review,
+                    ComposerMode::ReviewComment,
                 ))
             },
         },
@@ -156,7 +156,7 @@ fn diff_and_history() -> Vec<Story> {
                     NavLevel::Hunk,
                     TargetView::Branches,
                     ZenDiffView::Unified,
-                    SelectionAction::Review,
+                    ComposerMode::ReviewComment,
                 ))
             },
         },
@@ -170,7 +170,7 @@ fn diff_and_history() -> Vec<Story> {
                     NavLevel::Hunk,
                     TargetView::Branches,
                     ZenDiffView::SplitAfter,
-                    SelectionAction::Review,
+                    ComposerMode::ReviewComment,
                 ))
             },
         },
@@ -184,7 +184,7 @@ fn diff_and_history() -> Vec<Story> {
                     NavLevel::Line,
                     TargetView::Branches,
                     ZenDiffView::SplitBefore,
-                    SelectionAction::Idle,
+                    ComposerMode::Idle,
                 );
                 fixture.nav.set_visual_range_for_story(12, 18);
                 Box::new(fixture)
@@ -200,7 +200,7 @@ fn diff_and_history() -> Vec<Story> {
                     NavLevel::Selection,
                     TargetView::Branches,
                     ZenDiffView::SplitAfter,
-                    SelectionAction::Ask,
+                    ComposerMode::AskAi,
                 );
                 fixture.nav.set_visual_range_for_story(12, 18);
                 Box::new(fixture)
@@ -216,7 +216,7 @@ fn diff_and_history() -> Vec<Story> {
                     NavLevel::Target,
                     TargetView::Commits,
                     ZenDiffView::Unified,
-                    SelectionAction::Review,
+                    ComposerMode::ReviewComment,
                 ))
             },
         },
@@ -250,7 +250,7 @@ impl Fixture {
         level: NavLevel,
         target_view: TargetView,
         file_view: ZenDiffView,
-        selection_action: SelectionAction,
+        selection_action: ComposerMode,
     ) -> Self {
         let mut nav = NavState::new();
         nav.configure_for_story(level, target_view, file_view, selection_action);

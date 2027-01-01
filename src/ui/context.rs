@@ -1,11 +1,12 @@
-//! Local conversations shared by the Context panel and document hosts.
+//! Local conversations and notes shared by the AI panel and document hosts.
 mod actions;
 pub(super) mod annotations;
+mod chat_store;
 pub(super) mod cli_providers;
 pub(super) mod console;
 pub(super) mod dock;
-mod history;
 pub(super) mod live;
+mod model_preferences;
 pub(super) mod models;
 pub(super) mod motion;
 pub(super) mod panel;
@@ -14,12 +15,12 @@ mod surface;
 pub(super) mod widgets;
 use super::worker::Worker;
 use crate::shell::{ViewKind, ViewSnapshot, markdown::Markdown};
+pub use chat_store::ChatAndNoteStore;
 use egui::Context;
-pub use history::History;
 use models::ModelSelection;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
-use widgets::{Sessions, Tab};
+use widgets::{ToolTab, ToolTabs};
 
 // The default input has no selected destination.
 const NO_MODEL: usize = 0;
@@ -29,7 +30,6 @@ pub(super) const FIRST: u64 = 1 << 62;
 struct ComposerDraft {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     quotes: Vec<quotes::Quote>,
-    #[serde(rename = "draft")]
     text: String,
     model: Option<ModelSelection>,
 }
@@ -156,7 +156,7 @@ impl Location {
     }
 }
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
-pub(in crate::ui) enum Status {
+pub(in crate::ui) enum RequestStatus {
     Queued,
     Pending,
     Complete,
@@ -195,7 +195,7 @@ enum SourceScope {
 }
 
 #[derive(Serialize, Deserialize, Clone)]
-struct Message {
+struct ChatTurn {
     // Preserve the exact prefix in memory without persisting extra source.
     #[serde(skip)]
     prompt: Option<Arc<str>>,
@@ -221,7 +221,7 @@ struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     excerpt: Option<crate::shell::Excerpt>,
     id: u64,
-    thread: Option<u64>,
+    note_key: Option<u64>,
     question: String,
     model_display_name: String,
     source_scope: Option<SourceScope>,
@@ -230,7 +230,7 @@ struct Message {
     #[serde(skip)]
     retry_notice: Option<&'static str>,
     model: usize,
-    status: Status,
+    status: RequestStatus,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     thinking: String,
     #[serde(skip)]
@@ -242,7 +242,7 @@ struct Message {
     rendered: Option<Arc<Markdown>>,
 }
 #[derive(Serialize, Deserialize, Clone)]
-struct Note {
+struct LocalNote {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     created: Option<jiff::Timestamp>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -260,20 +260,20 @@ struct Note {
     editing: bool,
 }
 #[derive(Serialize, Deserialize, Clone)]
-struct Book {
-    sessions: Sessions<ComposerDraft, Message>,
-    notes: Vec<Note>,
+struct ChatAndNoteState {
+    tool_tabs: ToolTabs<ComposerDraft, ChatTurn>,
+    notes: Vec<LocalNote>,
     #[serde(skip)]
     models: models::ModelRegistry,
     next: u64,
 }
-impl Default for Book {
+impl Default for ChatAndNoteState {
     fn default() -> Self {
         Self {
-            sessions: Sessions {
-                selected: Tab::Paths,
-                inspection: Tab::Paths,
-                active: None,
+            tool_tabs: ToolTabs {
+                selected_tool_tab: ToolTab::CallPaths,
+                inspection: ToolTab::CallPaths,
+                active_chat_index: None,
                 chats: vec![],
             },
             notes: vec![],
@@ -282,11 +282,11 @@ impl Default for Book {
         }
     }
 }
-impl Book {
+impl ChatAndNoteState {
     fn note(&mut self, location: Location) -> u64 {
         let key = self.next;
         self.next += 1;
-        self.notes.push(Note {
+        self.notes.push(LocalNote {
             created: None,
             versions: vec![],
             revision_target: None,
@@ -304,30 +304,30 @@ impl Book {
         key
     }
     fn has_turns(&self, key: u64) -> bool {
-        self.sessions
+        self.tool_tabs
             .chats
             .iter()
-            .any(|c| c.messages.iter().any(|m| m.thread == Some(key)))
+            .any(|c| c.turns.iter().any(|m| m.note_key == Some(key)))
     }
     fn annotation_model(&self) -> Option<ModelSelection> {
         self.models.last_selected.clone().or_else(|| self.model())
     }
     fn model(&self) -> Option<ModelSelection> {
-        self.sessions.active.map_or_else(
+        self.tool_tabs.active_chat_index.map_or_else(
             || self.models.new_chat_model(),
-            |i| self.sessions.chats[i].input.model.clone(),
+            |i| self.tool_tabs.chats[i].input.model.clone(),
         )
     }
-    fn message(&mut self, id: u64) -> Option<&mut Message> {
-        self.sessions
+    fn turn(&mut self, id: u64) -> Option<&mut ChatTurn> {
+        self.tool_tabs
             .chats
             .iter_mut()
-            .flat_map(|c| &mut c.messages)
+            .flat_map(|c| &mut c.turns)
             .find(|m| m.id == id)
     }
-    fn submit(&mut self, thread: Option<u64>, input: ComposerDraft) -> u64 {
-        // A reply to an older, undated thread must not become its creation time.
-        if let Some(key) = thread
+    fn submit(&mut self, note_key: Option<u64>, input: ComposerDraft) -> u64 {
+        // Only the first turn sets the creation time for a local note.
+        if let Some(key) = note_key
             && !self.has_turns(key)
             && let Some(note) = self.notes.iter_mut().find(|n| n.key == key)
             && note.annotation.is_none()
@@ -337,7 +337,7 @@ impl Book {
         let id = self.next;
         self.next += 1;
         let model = self.models.resolve_registry_id(input.model.as_ref());
-        self.sessions.submit(Message {
+        self.tool_tabs.submit(ChatTurn {
             prompt: None,
             conversational: true,
             edit: None,
@@ -350,7 +350,7 @@ impl Book {
             annotation_notice: None,
             excerpt: None,
             id,
-            thread,
+            note_key,
             question: input.text,
             quotes: input.quotes,
             repo: None,
@@ -359,15 +359,15 @@ impl Book {
             model_display_name: self.models.label(model).to_owned(),
             source_scope: None,
             model,
-            status: Status::Pending,
+            status: RequestStatus::Pending,
             thinking: String::new(),
             activity: None,
             streaming: None,
             answer: String::new(),
             rendered: None,
         });
-        if let Some(i) = self.sessions.active {
-            self.sessions.chats[i].input.model = input.model;
+        if let Some(i) = self.tool_tabs.active_chat_index {
+            self.tool_tabs.chats[i].input.model = input.model;
         }
         id
     }
@@ -388,7 +388,7 @@ fn split_thinking(mut answer: &str) -> (String, &str) {
 }
 
 fn render(text: &str, cancel: &AtomicBool) -> Arc<Markdown> {
-    Arc::new(Markdown::agent_reply(text, cancel, |_| None))
+    Arc::new(Markdown::ai_reply(text, cancel, |_| None))
 }
 type Reply = Option<(String, Arc<Markdown>)>;
 #[derive(Clone)]
@@ -434,7 +434,7 @@ struct State {
     preview_y: Option<f32>,
     restore_preview: Option<(Document, Option<f32>)>,
     transcript: widgets::Transcript,
-    book: Book,
+    chat_and_notes: ChatAndNoteState,
     settings: models::Settings,
     live: live::Live,
     console: console::Console,
@@ -449,11 +449,12 @@ struct State {
     jump: Option<Location>,
     source_flash: Option<(Document, SourceFlash)>,
     dirty: bool,
-    store: Option<history::Store>,
+    store: Option<chat_store::ChatAndNoteWriter>,
 }
 impl State {
-    fn send(&mut self, ctx: &Context, thread: Option<u64>, input: ComposerDraft) {
-        let note = thread.and_then(|key| self.book.notes.iter_mut().find(|n| n.key == key));
+    fn send(&mut self, ctx: &Context, note_key: Option<u64>, input: ComposerDraft) {
+        let note =
+            note_key.and_then(|key| self.chat_and_notes.notes.iter_mut().find(|n| n.key == key));
         let excerpt = note
             .as_deref()
             .and_then(|n| n.annotation.as_ref())
@@ -464,7 +465,7 @@ impl State {
         });
         self.send_with_excerpt(
             ctx,
-            thread,
+            note_key,
             input,
             excerpt,
             version.map_or(Intent::Question, Intent::Revise),
@@ -474,32 +475,32 @@ impl State {
     fn send_with_excerpt(
         &mut self,
         ctx: &Context,
-        thread: Option<u64>,
+        note_key: Option<u64>,
         input: ComposerDraft,
         excerpt: Option<crate::shell::Excerpt>,
         intent: Intent,
     ) {
-        self.send_at(ctx, thread, input, excerpt, intent, None);
+        self.send_at(ctx, note_key, input, excerpt, intent, None);
     }
     fn send_at(
         &mut self,
         ctx: &Context,
-        thread: Option<u64>,
+        note_key: Option<u64>,
         input: ComposerDraft,
         excerpt: Option<crate::shell::Excerpt>,
         intent: Intent,
         resume: Option<live::Cursor>,
     ) {
-        let id = self.book.submit(thread, input);
-        if let Some(message) = self.book.message(id) {
-            message.resume = resume;
-            message.excerpt = excerpt;
+        let id = self.chat_and_notes.submit(note_key, input);
+        if let Some(turn) = self.chat_and_notes.turn(id) {
+            turn.resume = resume;
+            turn.excerpt = excerpt;
             match intent {
                 Intent::Question => {}
                 Intent::Revise(version) => {
-                    message.revision = Some(annotations::Revision::new(version));
+                    turn.revision = Some(annotations::Revision::new(version));
                 }
-                Intent::Explain(hover) => message.hover = Some(hover),
+                Intent::Explain(hover) => turn.hover = Some(hover),
             }
         }
         self.open = true;
@@ -507,28 +508,28 @@ impl State {
         self.enqueue(ctx, id);
     }
     fn complete(&mut self, id: u64, result: Reply) {
-        if let Some(m) = self.book.message(id)
-            && m.status == Status::Pending
+        if let Some(m) = self.chat_and_notes.turn(id)
+            && m.status == RequestStatus::Pending
         {
             m.streaming = None;
             if let Some((text, body)) = result {
                 m.answer = text;
                 m.rendered = Some(body);
-                m.status = Status::Complete;
+                m.status = RequestStatus::Complete;
             } else {
-                m.status = Status::Failed;
+                m.status = RequestStatus::Failed;
             }
             self.dirty = true;
         }
     }
     fn cancel(&mut self, id: u64) {
-        self.console.finish(id, Status::Cancelled, "");
+        self.console.finish(id, RequestStatus::Cancelled, "");
         self.live.cancel(id);
-        if let Some(m) = self.book.message(id)
-            && m.status == Status::Pending
+        if let Some(m) = self.chat_and_notes.turn(id)
+            && m.status == RequestStatus::Pending
         {
             m.streaming = None;
-            m.status = Status::Cancelled;
+            m.status = RequestStatus::Cancelled;
             self.dirty = true;
         }
     }
@@ -536,9 +537,7 @@ impl State {
 // Only the UI accesses this window-local handle. Workers receive immutable request data.
 fn with<R>(ctx: &Context, f: impl FnOnce(&mut State) -> R) -> R {
     let handle = ctx.data_mut(|d| {
-        Arc::clone(
-            d.get_temp_mut_or_default::<Arc<Mutex<State>>>(egui::Id::unique("review-context")),
-        )
+        Arc::clone(d.get_temp_mut_or_default::<Arc<Mutex<State>>>(egui::Id::unique("ai-state")))
     });
     let mut state = handle
         .lock()
@@ -548,7 +547,7 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut State) -> R) -> R {
 
 pub(super) fn has_available_model(ctx: &Context) -> bool {
     with(ctx, |s| {
-        let models = &s.book.models;
+        let models = &s.chat_and_notes.models;
         !models.connected_cli_models.is_empty()
             || models
                 .api_models
@@ -561,29 +560,29 @@ pub(super) fn has_available_model(ctx: &Context) -> bool {
 pub(super) fn select_fixture_model(ctx: &Context) {
     with(ctx, |s| {
         let id = s
-            .book
+            .chat_and_notes
             .models
             .connect(reviewable_ai::CliProvider::Codex, "fixture");
-        s.book.models.remember(id);
+        s.chat_and_notes.models.remember(id);
         ctx.data_mut(|d| {
             d.insert_temp(
                 egui::Id::unique("ai-registry"),
-                Arc::new(s.book.models.clone()),
+                Arc::new(s.chat_and_notes.models.clone()),
             )
         });
     });
 }
 /// After the event loop stops, release CLI handles and finish credential cleanup.
 pub fn shutdown_cli_providers(ctx: &Context) {
-    let sessions = with(ctx, |s| {
+    let cli_providers = with(ctx, |s| {
         s.live = live::Live::default();
         std::mem::take(&mut s.settings.cli_providers)
     });
-    sessions.shutdown();
+    cli_providers.shutdown();
     reviewable_ai::worker::wait_for_cleanup();
 }
 
-// Only the application drives real CLI sessions. Storybook also polls
+// Only the application drives real CLI connections. Storybook also polls
 // context state, but must never access the user's saved sign-in.
 pub(super) fn providers(ctx: &Context, repository: Option<&std::path::Path>) {
     with(ctx, |s| {
@@ -604,11 +603,11 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
         {
             s.settings.leave();
         }
-        s.dirty |= s.settings.poll(&mut s.book.models);
+        s.dirty |= s.settings.poll(&mut s.chat_and_notes.models);
         ctx.data_mut(|d| {
             d.insert_temp(
                 egui::Id::unique("ai-registry"),
-                Arc::new(s.book.models.clone()),
+                Arc::new(s.chat_and_notes.models.clone()),
             )
         });
         s.poll_live();
@@ -616,19 +615,19 @@ pub(super) fn poll(ctx: &Context, tabs: &crate::shell::TabStrip) {
         s.dirty |= s
             .settings
             .cli_providers
-            .retire(&mut s.book.models, |id| s.live.active_model(id));
+            .retire(&mut s.chat_and_notes.models, |id| s.live.active_model(id));
         s.console.poll_export(ctx);
         if s.dirty
             && let Some(store) = &s.store
         {
-            store.save(&s.book);
+            store.save(&s.chat_and_notes);
             s.dirty = false;
         }
     });
 }
 pub(super) use surface::{ask, blocks, header, inline, whole};
 #[cfg(feature = "storybook")]
-pub(super) use surface::{continue_review, model_actions};
+pub(super) use surface::{continue_ai_review, model_actions};
 fn quoted(text: &str) -> String {
     format!("> {}", text.replace('\n', "\n> "))
 }
@@ -883,10 +882,10 @@ pub(super) fn explain(
             start: line,
             end: line,
         });
-        let model = s.book.model();
-        let key = s.book.note(Location { document, lines });
+        let model = s.chat_and_notes.model();
+        let key = s.chat_and_notes.note(Location { document, lines });
         s.entry = Some((key, motion::Entry::Submitted));
-        if let Some(note) = s.book.notes.last_mut() {
+        if let Some(note) = s.chat_and_notes.notes.last_mut() {
             note.editing = false;
             note.input.model.clone_from(&model);
         }

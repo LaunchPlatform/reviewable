@@ -2,13 +2,13 @@
 use super::model::LaidOutHunk;
 use super::model::MinimapHunk;
 use super::model::rows_f32;
-use crate::ui::viewer::ReviewAnchor;
+use crate::ui::viewer::AnnotationAnchor;
 
 #[derive(Clone, Copy)]
 pub(super) struct Track<'a> {
     pub(super) full: egui::Rect,
     pub(super) code: egui::Rect,
-    comments: &'a [ReviewAnchor],
+    annotations: &'a [AnnotationAnchor],
     rows: usize,
     slot: f32,
 }
@@ -18,10 +18,10 @@ impl<'a> Track<'a> {
         available: egui::Rect,
         height: f32,
         rows: usize,
-        comments: &'a [ReviewAnchor],
+        annotations: &'a [AnnotationAnchor],
     ) -> Self {
         // Keep at least half the rail for code in very dense discussions.
-        let count = rows_f32(comments.len());
+        let count = rows_f32(annotations.len());
         let slot = 10_f32.min(available.height() * 0.5 / count.max(1.));
         let mut code = available;
         code.set_height(height.min(available.height() - count * slot));
@@ -30,13 +30,13 @@ impl<'a> Track<'a> {
         Self {
             full,
             code,
-            comments,
+            annotations,
             rows,
             slot,
         }
     }
 
-    fn boundary(self, anchor: &ReviewAnchor) -> f32 {
+    fn boundary(self, anchor: &AnnotationAnchor) -> f32 {
         rows_f32(anchor.rows_before) / rows_f32(self.rows.max(1))
     }
 
@@ -44,8 +44,8 @@ impl<'a> Track<'a> {
         rows_f32(index) * self.slot
     }
 
-    pub(super) fn slots(self) -> impl Iterator<Item = (&'a ReviewAnchor, egui::Rect)> {
-        self.comments.iter().enumerate().map(move |(i, anchor)| {
+    pub(super) fn slots(self) -> impl Iterator<Item = (&'a AnnotationAnchor, egui::Rect)> {
+        self.annotations.iter().enumerate().map(move |(i, anchor)| {
             let y = self.code.top() + self.boundary(anchor) * self.code.height() + self.offset(i);
             let rect = egui::Rect::from_min_size(
                 egui::pos2(self.full.left(), y),
@@ -67,8 +67,8 @@ impl<'a> Track<'a> {
         egui::pos2(pos.x, y)
     }
 
-    pub(super) fn fraction(self, code: f32, comments: f32) -> f32 {
-        (code * self.code.height() + comments * self.slot) / self.full.height()
+    pub(super) fn fraction(self, code: f32, annotations: f32) -> f32 {
+        (code * self.code.height() + annotations * self.slot) / self.full.height()
     }
 
     pub(super) fn image(self, painter: &egui::Painter, rect: egui::Rect, id: egui::TextureId) {
@@ -95,23 +95,24 @@ impl<'a> Track<'a> {
     /// Restrict expanded hunk hit targets to their own side of each break.
     /// A thread in the middle of a hunk splits the band into two pieces.
     pub(super) fn bands(self, laid: Vec<LaidOutHunk>, hunks: &[MinimapHunk]) -> Vec<LaidOutHunk> {
-        if self.comments.is_empty() {
+        if self.annotations.is_empty() {
             return laid;
         }
         let mut result = Vec::with_capacity(laid.len());
         for item in laid {
             let hunk = &hunks[item.hunk_index];
             let first = self
-                .comments
+                .annotations
                 .partition_point(|a| a.rows_before <= hunk.start_row);
             let end = hunk.start_row + hunk.row_span.max(1);
             let mut top = item.top;
-            let cut = |a: &ReviewAnchor| self.code.top() + self.boundary(a) * self.code.height();
+            let cut =
+                |a: &AnnotationAnchor| self.code.top() + self.boundary(a) * self.code.height();
             if first > 0 {
-                top = top.max(cut(&self.comments[first - 1]));
+                top = top.max(cut(&self.annotations[first - 1]));
             }
-            for i in first..=self.comments.len() {
-                let next = self.comments.get(i);
+            for i in first..=self.annotations.len() {
+                let next = self.annotations.get(i);
                 let bottom = next.map_or(item.bottom, |a| item.bottom.min(cut(a)));
                 if bottom > top {
                     let shift = self.offset(i);

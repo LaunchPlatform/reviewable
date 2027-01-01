@@ -1,5 +1,5 @@
 //! Export only AI requests observed in this window. Never read saved chats.
-use super::{Console, RAW, Status, Trace};
+use super::{Console, RAW, RequestStatus, Trace};
 use crate::ui::context::Worker;
 use egui::{Context, Ui};
 use serde::Serialize;
@@ -24,7 +24,7 @@ pub(super) struct Request {
     source: &'static str,
     chat: Option<usize>,
     model_slot: usize,
-    status: Status,
+    status: RequestStatus,
     provider_kind: super::ProviderKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     protocol: Option<reviewable_ai::provider::Protocol>,
@@ -363,7 +363,7 @@ mod tests {
         console.chunk(1, "private partial");
         for i in 0..20 {
             console.begin(RAW, None, &target, "", &format!("private raw {i}"));
-            console.finish(RAW, Status::Complete, "private answer");
+            console.finish(RAW, RequestStatus::Complete, "private answer");
         }
         let mut registry = super::super::ModelRegistry::default();
         let cli = registry.connect(reviewable_ai::CliProvider::GrokBuild, "private model");
@@ -374,7 +374,7 @@ mod tests {
             "",
             "private retry",
         );
-        console.finish(2, Status::Failed, "Connection failed.");
+        console.finish(2, RequestStatus::Failed, "Connection failed.");
         let snapshot = console.snapshot();
         console.chunk(1, " late");
         console.clear_finished();
@@ -417,12 +417,12 @@ mod tests {
         let target = ModelProvider::Api(ApiModelConfig::default());
         console.begin(RAW, None, &target, "instructions", "first raw");
         console.chunk(RAW, "partial");
-        console.finish(RAW, Status::Cancelled, "");
+        console.finish(RAW, RequestStatus::Cancelled, "");
         let mut reply = "例".repeat(2000);
         reply.push_str("\n{\"replace\":\"Removes one value.\"}");
         for id in 1..=20 {
             console.begin(id, Some(0), &target, "", "question");
-            console.finish(id, Status::Complete, &reply);
+            console.finish(id, RequestStatus::Complete, &reply);
         }
         let requests = console.snapshot().prepare(Content::Dialogue);
         let dir = tempfile::tempdir().unwrap();

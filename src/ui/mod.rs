@@ -9,7 +9,7 @@ mod branch_mark;
 mod branch_picker;
 mod call_path;
 mod context;
-pub use context::{History, shutdown_cli_providers};
+pub use context::{ChatAndNoteStore, shutdown_cli_providers};
 mod cli_install;
 mod command_panel;
 mod commit_graph;
@@ -24,6 +24,7 @@ mod folder_picker;
 mod github;
 mod global_search;
 mod hover_toolbar;
+mod inline_annotations;
 pub mod kit;
 mod mermaid;
 mod minimap;
@@ -33,7 +34,6 @@ mod progress;
 mod project_menu;
 mod pulls;
 mod references;
-mod review;
 mod settings;
 mod shortcut;
 mod sidebar;
@@ -129,11 +129,11 @@ pub struct ReviewApp {
     restoring: bool,
     hunk_at: u32,
     hunk_index: Option<usize>,
-    local_reviews: app::LocalReviews,
+    local_inline_drafts: app::LocalInlineDrafts,
     #[cfg(test)]
     comments: Vec<crate::shell::ReviewComment>,
-    draft: Option<crate::shell::ReviewDraft>,
-    review_flags: ReviewFlags,
+    draft: Option<crate::shell::InlineDraft>,
+    inline_draft_flags: InlineDraftFlags,
     gutter: Option<GutterDrag>,
     /// Unified gutter mark whose floating frame is open. One at a time.
     open_deletion: Option<usize>,
@@ -141,7 +141,7 @@ pub struct ReviewApp {
     deletion_popup: Option<egui::Rect>,
     /// Name of a graph block hovered on the previous frame.
     occurrence: Option<String>,
-    review_edit_id: Option<egui::Id>,
+    inline_editor_id: Option<egui::Id>,
     search: app::find_bar::DocumentFind,
     command_panel: command_panel::CommandPanelState,
     ranking: app::command_panel::Ranking,
@@ -507,7 +507,7 @@ impl std::fmt::Debug for ReviewApp {
 }
 
 #[derive(Default)]
-struct ReviewFlags {
+struct InlineDraftFlags {
     /// Scroll the open draft into view once, on the frame it is created.
     draft_scroll: bool,
     /// Focus the draft editor once it has been painted.
@@ -1575,7 +1575,7 @@ struct CodeState {
     hunk_preview: Option<text_view::hunk::Preview>,
     hunk_action: Option<(GutterDrag, crate::shell::ComposerMode)>,
     preview: pulls::file_preview::Preview,
-    agent_blocks: Vec<viewer::LineAttachment>,
+    ai_annotations: Vec<viewer::LineAttachment>,
     source_flash: Option<context::SourceFlash>,
     annotation_motion: std::collections::HashMap<u64, context::motion::Motion>,
     asked_deleted: Option<(u32, u32)>,
@@ -1603,7 +1603,7 @@ struct CodeState {
     quote_menu: Option<(CodeSelection, context::quotes::Action)>,
     menu_ident: Option<MenuIdent>,
     menu_pick: Option<MenuPick>,
-    review_heights: std::collections::HashMap<u64, f32>,
+    annotation_heights: std::collections::HashMap<u64, f32>,
     /// A minimap jump can start before the destination has been measured.
     measuring_jump: Option<u64>,
     viewer_layout: Option<CachedViewerLayout>,
@@ -1881,7 +1881,7 @@ enum Cmd {
     },
     /// Scroll smoothly to a 1-based viewport row (e.g. clicking the mini-map track).
     ScrollToRow(u32),
-    ScrollToComment {
+    ScrollToAnnotation {
         row: u32,
         key: u64,
     },

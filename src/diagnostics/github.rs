@@ -379,7 +379,7 @@ mod tests {
                     Some(122),
                     Some(&"a".repeat(40)),
                     Some(Comment {
-                        delivery: "direct",
+                        delivery: "publish_now",
                         start_line: Some(12),
                         start_side: Some("RIGHT"),
                         line: Some(end),

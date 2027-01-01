@@ -1283,7 +1283,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_mermaid_warning_keeps_source_and_skips_valid_diagrams_and_code() {
+    fn ai_reply_mermaid_warning_keeps_source_and_skips_valid_diagrams_and_code() {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let edge = "a[Read] --> b[Check]";
@@ -1305,7 +1305,7 @@ mod tests {
             ),
         ] {
             let fence = format!("```{language}\n{source}\n```");
-            let doc = Document::agent_reply(&fence, &AtomicBool::new(false), |_| None);
+            let doc = Document::ai_reply(&fence, &AtomicBool::new(false), |_| None);
             let output = ctx.run_ui(egui::RawInput::default(), |ui| doc.show_body(ui));
             let visible = position(&output, expected).is_some();
             let warned = output.shapes.iter().any(|shape| {

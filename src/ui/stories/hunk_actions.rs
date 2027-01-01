@@ -23,7 +23,7 @@ struct Example {
 impl Example {
     fn new() -> Self {
         let mut viewer = PatchState::default();
-        viewer.access = ReviewAccess::Pull;
+        viewer.access = ReviewAccess::PendingOrImmediate;
         viewer.zen = crate::ui::NavMode::Zen;
         let patch = "@@ -1,9 +1,12 @@
  /// Calculate the total for this order.

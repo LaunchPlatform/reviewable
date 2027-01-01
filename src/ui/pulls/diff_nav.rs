@@ -46,7 +46,7 @@ impl State {
             .borrow()
             .menu_document(self.review_document()?)?;
         doc.compose = self.browser.target.is_none()
-            && self.pending_review.is_none()
+            && self.request_awaiting_trust.is_none()
             && !self.unavailable()
             && self.hunk_can_compose();
         Some(doc)

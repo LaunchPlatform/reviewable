@@ -152,15 +152,15 @@ pub(in crate::ui) enum MinimapLoadState {
 /// Scroll state of the adjacent code viewport in fractional code-row coordinates (`0.0..=1.0`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::ui) struct MinimapViewport {
-    /// Number of comment slots before the top and bottom edges, including partial slots.
-    pub(in crate::ui) comment_extent: [f32; 2],
+    /// Number of annotation slots before the top and bottom edges, including partial slots.
+    pub(in crate::ui) annotation_extent: [f32; 2],
     pub(in crate::ui) top_frac: f32,
     pub(in crate::ui) bottom_frac: f32,
 }
 
 /// Borrowed inputs for [`show`].
 pub(in crate::ui) struct MinimapProps<'a> {
-    pub(in crate::ui) comments: &'a [crate::ui::viewer::ReviewAnchor],
+    pub(in crate::ui) annotations: &'a [crate::ui::viewer::AnnotationAnchor],
     /// `0.0` is one bar. `1.0` is the resting split pair. The open curve may pass `1.0`.
     pub(in crate::ui) reveal: f32,
     pub(in crate::ui) data: Option<&'a MinimapData>,
@@ -184,7 +184,7 @@ pub(in crate::ui) enum MinimapEvent {
         nav: Option<u32>,
     },
     /// Center the inline thread, even when several share its code row.
-    JumpToComment { row: u32, key: u64 },
+    JumpToAnnotation { row: u32, key: u64 },
     /// Clicked outside a hunk: ease scroll to this 1-based viewport row.
     ScrollToRow(u32),
     /// Dragged vertically on the mini-map rail: scrub directly to this fraction (`0.0..=1.0`).
@@ -318,7 +318,7 @@ fn paint_minimap_content(
     };
     let height = |map: &MinimapData| minimap_content_height(map.total_rows, track_rect.height());
     let content_h = egui::lerp(height(unified.unwrap_or(data))..=height(data), mix);
-    let track = Track::new(track_rect, content_h, data.total_rows, props.comments);
+    let track = Track::new(track_rect, content_h, data.total_rows, props.annotations);
     let content_rect = track.full;
     let response = ui.interact(
         content_rect,
@@ -344,8 +344,8 @@ fn paint_minimap_content(
     hits.paint(painter, track, props, data, cache, mix);
 
     let viewport = props.viewport.map(|vp| MinimapViewport {
-        top_frac: track.fraction(vp.top_frac, vp.comment_extent[0]),
-        bottom_frac: track.fraction(vp.bottom_frac, vp.comment_extent[1]),
+        top_frac: track.fraction(vp.top_frac, vp.annotation_extent[0]),
+        bottom_frac: track.fraction(vp.bottom_frac, vp.annotation_extent[1]),
         ..vp
     });
     paint_viewport_lens(painter, content_rect, viewport, props.hunk_flash, shade);
@@ -354,7 +354,7 @@ fn paint_minimap_content(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    if let Some(anchor) = paint_comments(
+    if let Some(anchor) = paint_annotations(
         painter,
         shade,
         track,
@@ -368,7 +368,7 @@ fn paint_minimap_content(
             "Jump to review comment"
         });
         if clicked && !decidedly_dragging {
-            return Some(MinimapEvent::JumpToComment {
+            return Some(MinimapEvent::JumpToAnnotation {
                 row: u32::try_from(anchor.rows_before.max(1)).ok()?,
                 key: anchor.key,
             });
@@ -394,14 +394,14 @@ fn paint_minimap_content(
     resolve_track_event(hits.clicked, pointer_action, track.code, data.total_rows)
 }
 
-fn paint_comments<'a>(
+fn paint_annotations<'a>(
     painter: &egui::Painter,
     shade: Shade,
     track: Track<'a>,
     reveal: f32,
     bar_count: usize,
     hit_pos: Option<egui::Pos2>,
-) -> Option<&'a crate::ui::viewer::ReviewAnchor> {
+) -> Option<&'a crate::ui::viewer::AnnotationAnchor> {
     use crate::ui::viewer::BlockSpan;
 
     let mut slots = track.slots().peekable();
@@ -1134,7 +1134,7 @@ mod tests {
                     ui.painter(),
                     egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40., 400.)),
                     Some(MinimapViewport {
-                        comment_extent: [0.; 2],
+                        annotation_extent: [0.; 2],
                         top_frac: 0.25,
                         bottom_frac: 0.5,
                     }),
@@ -1286,14 +1286,14 @@ mod tests {
         );
 
         let props = MinimapProps {
-            comments: &[],
+            annotations: &[],
             alternate: None,
             unified_to_split: None,
             reveal: MinimapMode::Single.resting_reveal(),
             data: Some(&data),
             load_state: MinimapLoadState::Idle,
             viewport: Some(MinimapViewport {
-                comment_extent: [0.; 2],
+                annotation_extent: [0.; 2],
                 top_frac: 0.0,
                 bottom_frac: 0.03,
             }),
@@ -1355,7 +1355,7 @@ mod tests {
         );
 
         let props = MinimapProps {
-            comments: &[],
+            annotations: &[],
             alternate: None,
             unified_to_split: None,
             reveal: MinimapMode::Split.resting_reveal(),
@@ -1419,7 +1419,7 @@ mod tests {
             egui::vec2(widget_width(MinimapMode::Single), 500.0),
         );
         let props = MinimapProps {
-            comments: &[],
+            annotations: &[],
             alternate: None,
             unified_to_split: None,
             reveal: MinimapMode::Single.resting_reveal(),
@@ -1439,17 +1439,17 @@ mod tests {
     }
 
     #[test]
-    fn file_comments_get_separate_clickable_slots_below_the_same_row() {
-        check_comment_slots(11);
+    fn annotations_get_separate_clickable_slots_below_the_same_row() {
+        check_annotation_slots(11);
     }
 
     #[test]
     fn file_discussions_get_clickable_slots_before_the_first_row() {
-        check_comment_slots(0);
+        check_annotation_slots(0);
     }
 
-    fn check_comment_slots(rows_before: usize) {
-        use crate::ui::viewer::{BlockSpan, ReviewAnchor};
+    fn check_annotation_slots(rows_before: usize) {
+        use crate::ui::viewer::{AnnotationAnchor, BlockSpan};
 
         let data = build_minimap(
             1,
@@ -1461,21 +1461,21 @@ mod tests {
         )
         .unwrap();
         let keys = [0, crate::ui::context::FIRST];
-        let comments = keys.map(|key| ReviewAnchor {
+        let annotations = keys.map(|key| AnnotationAnchor {
             strip_index: 0,
             key,
             rows_before,
             span: BlockSpan::Full,
         });
         let props = MinimapProps {
-            comments: &comments,
+            annotations: &annotations,
             alternate: None,
             unified_to_split: None,
             reveal: 0.,
             data: Some(&data),
             load_state: MinimapLoadState::Idle,
             viewport: Some(super::MinimapViewport {
-                comment_extent: [0., 2.],
+                annotation_extent: [0., 2.],
                 top_frac: 0.,
                 bottom_frac: 1.,
             }),
@@ -1535,7 +1535,7 @@ mod tests {
         for (key, center) in keys.into_iter().zip(centers) {
             assert_eq!(
                 run_click(&props, screen, center),
-                Some(MinimapEvent::JumpToComment {
+                Some(MinimapEvent::JumpToAnnotation {
                     row: u32::try_from(rows_before.max(1)).unwrap(),
                     key
                 })
@@ -1552,7 +1552,7 @@ mod tests {
         let width = widget_width(MinimapMode::Single);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 300.0));
         let props = MinimapProps {
-            comments: &[],
+            annotations: &[],
             alternate: None,
             unified_to_split: None,
             reveal: MinimapMode::Single.resting_reveal(),

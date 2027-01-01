@@ -328,7 +328,7 @@ pub(in crate::ui) fn composer_target(
     center: &Center,
     index: Option<usize>,
     nav: &crate::ui::nav::NavState,
-    draft: Option<&crate::shell::ReviewDraft>,
+    draft: Option<&crate::shell::InlineDraft>,
 ) -> Option<(ZenDiffView, u32, u32)> {
     let view = nav.file_view();
     let path = match center {
@@ -358,7 +358,7 @@ pub(in crate::ui) fn composer_target(
     // or repurpose a failed submission as a draft on another range.
     if let Some(draft) = draft
         && draft.path == *path
-        && (draft.reply_to.is_some()
+        && (draft.root_comment_index.is_some()
             || draft.has_text()
                 && (draft.source_side.is_before() != (target == ZenDiffView::SplitBefore)
                     || (draft.start_line, draft.end_line) != (start, end)))
@@ -865,7 +865,7 @@ impl crate::ui::ReviewApp {
                     .is_some_and(|draft| draft.source == crate::shell::DraftSource::Zen)
                 {
                     self.leave_zen_draft();
-                    self.review_flags.draft_focus = false;
+                    self.inline_draft_flags.draft_focus = false;
                 }
             }
         }
@@ -1420,7 +1420,7 @@ impl crate::ui::ReviewApp {
         });
         if matches!(key, NavKey::Tab | NavKey::ShiftTab)
             && self.nav.visual_line_range().is_some()
-            && self.nav.selection_action() == crate::shell::ComposerMode::Review
+            && self.nav.selection_action() == crate::shell::ComposerMode::ReviewComment
         {
             self.focus_nav_composer();
         }
@@ -2091,13 +2091,13 @@ impl crate::ui::ReviewApp {
             return;
         };
         let origin = self.nav_source_side();
-        let mut draft = crate::shell::ReviewDraft::from_lines(&path, start_line, end_line, origin);
+        let mut draft = crate::shell::InlineDraft::from_lines(&path, start_line, end_line, origin);
         draft.source = crate::shell::DraftSource::Zen;
         draft.mode = self.nav.selection_action();
         self.pin_review_address(&mut draft);
         self.draft = Some(draft);
-        self.review_flags.draft_scroll = true;
-        self.review_flags.draft_focus = true;
+        self.inline_draft_flags.draft_scroll = true;
+        self.inline_draft_flags.draft_focus = true;
     }
 
     /// Keep the composer in sync for both whole hunks and manual line ranges.
@@ -2117,7 +2117,7 @@ impl crate::ui::ReviewApp {
             .is_some_and(|draft| draft.source == crate::shell::DraftSource::Zen)
         {
             self.leave_zen_draft();
-            self.review_flags.draft_focus = false;
+            self.inline_draft_flags.draft_focus = false;
         }
     }
 
@@ -2179,8 +2179,8 @@ impl crate::ui::ReviewApp {
         }
         if let Some((start, end)) = self.nav.visual_line_range() {
             // A motion earlier in this frame may have changed either endpoint.
-            self.review_flags.draft_focus = self.ensure_zen_draft(start, end);
-            if self.review_flags.draft_focus
+            self.inline_draft_flags.draft_focus = self.ensure_zen_draft(start, end);
+            if self.inline_draft_flags.draft_focus
                 && let Some(draft) = &mut self.draft
                 && !draft.has_text()
             {
@@ -2207,7 +2207,7 @@ impl crate::ui::ReviewApp {
                 && draft.source_side == origin
                 && draft.start_line == start_line
                 && draft.end_line == end_line
-                && draft.reply_to.is_none()
+                && draft.root_comment_index.is_none()
             {
                 draft.mode = self.nav.selection_action();
                 draft.source = crate::shell::DraftSource::Zen;
@@ -2218,7 +2218,7 @@ impl crate::ui::ReviewApp {
             }
         }
         self.open_nav_comment_draft(start_line, end_line);
-        self.review_flags.draft_focus = false;
+        self.inline_draft_flags.draft_focus = false;
         true
     }
 }
@@ -2394,11 +2394,11 @@ mod tests {
         let patch =
             "@@ -10,5 +20,6 @@\n before\n-old\n-older\n+new\n+newer\n+newest\n after\n last\n";
         for (keys, mode, range) in [
-            (&[Key::C][..], ComposerMode::Review, (12, 12)),
-            (&[Key::V, Key::K, Key::A], ComposerMode::Ask, (11, 12)),
+            (&[Key::C][..], ComposerMode::ReviewComment, (12, 12)),
+            (&[Key::V, Key::K, Key::A], ComposerMode::AskAi, (11, 12)),
             (
                 &[Key::V, Key::J, Key::L, Key::C],
-                ComposerMode::Review,
+                ComposerMode::ReviewComment,
                 (12, 13),
             ),
         ] {
@@ -2429,7 +2429,7 @@ mod tests {
             assert_eq!(draft.mode, mode);
             assert_eq!(draft.source_side, SourceSide::Before);
             assert_eq!((draft.start_line, draft.end_line), range);
-            assert!(app.review_flags.draft_focus);
+            assert!(app.inline_draft_flags.draft_focus);
         }
     }
 
@@ -2441,7 +2441,7 @@ mod tests {
         }
         app.sync_zen_composer();
         let start = app.draft.as_ref().unwrap().start_line;
-        app.review_flags.draft_focus = false;
+        app.inline_draft_flags.draft_focus = false;
 
         // Both keys arrive before the next paint.
         app.apply_nav_key(NavKey::J, 1.1);
@@ -2449,8 +2449,8 @@ mod tests {
         app.sync_zen_composer();
         let draft = app.draft.unwrap();
         assert_eq!((draft.start_line, draft.end_line), (start, start + 1));
-        assert_eq!(draft.mode, crate::shell::ComposerMode::Review);
-        assert!(app.review_flags.draft_focus);
+        assert_eq!(draft.mode, crate::shell::ComposerMode::ReviewComment);
+        assert!(app.inline_draft_flags.draft_focus);
     }
 
     #[test]
@@ -2462,7 +2462,7 @@ mod tests {
             (
                 egui::Key::C,
                 "c",
-                ComposerMode::Review,
+                ComposerMode::ReviewComment,
                 false,
                 SourceSide::After,
                 (21, 23),
@@ -2470,7 +2470,7 @@ mod tests {
             (
                 egui::Key::A,
                 "a",
-                ComposerMode::Ask,
+                ComposerMode::AskAi,
                 true,
                 SourceSide::Before,
                 (11, 12),
@@ -2505,7 +2505,7 @@ mod tests {
             assert_eq!(draft.mode, mode);
             assert_eq!(draft.source_side, origin);
             assert_eq!((draft.start_line, draft.end_line), range);
-            assert!(app.review_flags.draft_focus);
+            assert!(app.inline_draft_flags.draft_focus);
         }
     }
 
@@ -2523,7 +2523,7 @@ mod tests {
             app.apply_nav_key(key, 1.);
         }
         let draft = app.draft.unwrap();
-        assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
+        assert_eq!(draft.mode, crate::shell::ComposerMode::AskAi);
         assert_eq!(
             draft.excerpt,
             Some(crate::shell::Excerpt { start: 6, end: 7 })
@@ -2631,10 +2631,10 @@ mod tests {
         let draft = app.draft.as_mut().unwrap();
         draft.source = crate::shell::DraftSource::Pointer;
         draft.body = "unfinished".into();
-        app.review_flags.draft_focus = false;
+        app.inline_draft_flags.draft_focus = false;
         app.apply_nav_key(NavKey::Ask, 1.1);
         app.sync_zen_composer();
-        assert!(!app.review_flags.draft_focus);
+        assert!(!app.inline_draft_flags.draft_focus);
         assert_eq!(app.nav.level(), NavLevel::Hunk);
         assert_eq!(app.draft.unwrap().body, "unfinished");
     }
@@ -2870,7 +2870,7 @@ mod tests {
         frame(&mut app);
         app.open_nav_comment_draft(1, 2);
         let draft = app.draft.as_mut().unwrap();
-        draft.mode = crate::shell::ComposerMode::Review;
+        draft.mode = crate::shell::ComposerMode::ReviewComment;
         draft.body = "Still editing".into();
         let switch = |app: &mut ReviewApp, path: &str| {
             app.session.as_mut().unwrap().center = Center::diff(
@@ -2914,7 +2914,7 @@ mod tests {
         )
         .drop_without_applying_deltas();
         let _ = app.repaint_ctx.set(keys);
-        app.draft.as_mut().unwrap().mode = crate::shell::ComposerMode::Review;
+        app.draft.as_mut().unwrap().mode = crate::shell::ComposerMode::ReviewComment;
         app.mirror_composer_mode_to_nav();
         app.frame_time = 5.1;
         app.mirror_composer_mode_to_nav();
@@ -2953,27 +2953,27 @@ mod tests {
         app.apply_nav_key(NavKey::Ask, 1.35);
         app.sync_zen_composer();
         let draft = app.draft.as_ref().expect("composer follows the selection");
-        assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
+        assert_eq!(draft.mode, crate::shell::ComposerMode::AskAi);
         assert_eq!(draft.source, crate::shell::DraftSource::Zen);
-        assert!(app.review_flags.draft_focus);
+        assert!(app.inline_draft_flags.draft_focus);
         let range = app.nav.visual_line_range().expect("visual range");
         assert_eq!((draft.start_line, draft.end_line), range);
 
         app.apply_nav_key(NavKey::Comment, 1.4);
         app.sync_zen_composer();
         let draft = app.draft.as_ref().expect("composer stays open");
-        assert_eq!(draft.mode, crate::shell::ComposerMode::Review);
+        assert_eq!(draft.mode, crate::shell::ComposerMode::ReviewComment);
         assert_eq!(app.nav.visual_line_range(), Some(range));
         assert_eq!(app.nav.level(), NavLevel::Line);
         assert_eq!(draft.body, "");
-        assert!(app.review_flags.draft_focus, "C focuses Review");
+        assert!(app.inline_draft_flags.draft_focus, "C focuses Review");
 
         app.apply_nav_key(NavKey::Enter, 1.5);
-        assert!(app.review_flags.draft_focus);
+        assert!(app.inline_draft_flags.draft_focus);
         assert_eq!(app.nav.level(), NavLevel::Line);
         assert_eq!(
             app.draft.as_ref().map(|draft| draft.mode),
-            Some(crate::shell::ComposerMode::Review)
+            Some(crate::shell::ComposerMode::ReviewComment)
         );
     }
 
@@ -5971,7 +5971,7 @@ mod tests {
         crate::ui::context::whole(&ctx);
         let _ = paint_split_frame(&ctx, &mut app, 1.1, Vec::new());
         let _ = paint_split_frame(&ctx, &mut app, 1.2, Vec::new());
-        assert_eq!(app.code.agent_blocks.len(), 1);
+        assert_eq!(app.code.ai_annotations.len(), 1);
         let divider = app.code.split_dividers[0];
         assert!(
             divider.top() > initial.top() + 80.,

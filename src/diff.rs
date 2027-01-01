@@ -29,7 +29,7 @@ pub(crate) struct DiffLine {
 }
 
 /// Source ownership is independent of layout, including deletions in Unified.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Hash, Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SourceSide {
     Before,

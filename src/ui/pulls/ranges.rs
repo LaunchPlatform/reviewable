@@ -19,8 +19,8 @@ impl State {
     pub(super) fn start_ranges(&mut self, ctx: &egui::Context) {
         let Some(pull) = self.current() else { return };
         if pull.status == super::PullStatus::Unavailable
-            || (!pull.trusted && !self.approved_once)
-            || self.pending_review.is_some()
+            || (!pull.trusted && !self.one_time_access)
+            || self.request_awaiting_trust.is_some()
         {
             return;
         }
@@ -53,7 +53,7 @@ impl State {
 }
 
 use crate::diff::SourceSide;
-use crate::shell::ReviewDraft;
+use crate::shell::InlineDraft;
 
 #[derive(Clone, Default)]
 pub(super) struct Ranges {
@@ -113,7 +113,7 @@ impl Ranges {
         ranges
     }
 
-    fn contains(&self, draft: &ReviewDraft) -> bool {
+    fn contains(&self, draft: &InlineDraft) -> bool {
         let hunks = if draft.source_side.is_before() {
             &self.before_hunks
         } else {
@@ -127,8 +127,8 @@ impl Ranges {
 
     /// Only suggest an unambiguous intersection. Never change the submitted
     /// range unless the reviewer explicitly picks it.
-    pub(super) fn suggestion(&self, draft: &ReviewDraft) -> Option<(u32, u32)> {
-        if draft.reply_to.is_some() {
+    pub(super) fn suggestion(&self, draft: &InlineDraft) -> Option<(u32, u32)> {
+        if draft.root_comment_index.is_some() {
             return None;
         }
         let hunks = if draft.source_side.is_before() {
@@ -155,13 +155,13 @@ impl super::Changes {
         self.review_ranges.get()?.get(&self.files.get(i)?.path)
     }
 
-    pub(super) fn outside_patch(&self, i: usize, draft: &ReviewDraft) -> bool {
-        draft.reply_to.is_none() && !self.ranges_for(i).is_some_and(|r| r.contains(draft))
+    pub(super) fn outside_patch(&self, i: usize, draft: &InlineDraft) -> bool {
+        draft.root_comment_index.is_none() && !self.ranges_for(i).is_some_and(|r| r.contains(draft))
     }
 
     // Translate only a wholly unchanged run. A Before selection that
     // includes deletions and context keeps both Before coordinates.
-    pub(super) fn review_target(&self, i: usize, draft: &mut ReviewDraft) {
+    pub(super) fn remap_unchanged_lines_to_after(&self, i: usize, draft: &mut InlineDraft) {
         if !draft.source_side.is_before() {
             return;
         }
@@ -201,7 +201,7 @@ fn suggest_only_the_selected_part_of_a_single_github_hunk() {
  {";
     let ranges = Ranges::from_patch(&crate::diff::parse_unified(patch).lines);
     let select = |a, b, origin: SourceSide| {
-        let draft = ReviewDraft::from_lines("src/ui/app/nav.rs", a, b, origin);
+        let draft = InlineDraft::from_lines("src/ui/app/nav.rs", a, b, origin);
         ranges.suggestion(&draft)
     };
     assert_eq!(select(1943, 1955, SourceSide::After), Some((1944, 1953)));

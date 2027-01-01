@@ -410,9 +410,9 @@ pub(in crate::ui) fn note(
         body: body.to_owned(),
         markdown: None,
         subject: if end == 0 {
-            crate::shell::ReviewSubject::File
+            crate::shell::CommentSubject::File
         } else {
-            crate::shell::ReviewSubject::Lines
+            crate::shell::CommentSubject::Lines
         },
         github_body: None,
         author: "You".into(),
@@ -422,9 +422,9 @@ pub(in crate::ui) fn note(
         delete_id: None,
         edit_id: None,
         last_edited_at: None,
-        thread_id: String::new(),
+        github_thread_id: String::new(),
         database_id: None,
-        reply_to: None,
+        root_comment_index: None,
         submitted: false,
         address: format!("reviewable://worktree/{path}#L{start}-{end}"),
         source_side: crate::diff::SourceSide::After,

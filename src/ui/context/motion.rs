@@ -45,12 +45,16 @@ impl Motion {
 pub(super) fn prepare(ctx: &Context, code: &mut CodeState, entry: &mut Option<(u64, Entry)>) {
     let now = ctx.input(|i| i.time);
     if let Some((key, kind)) = *entry
-        && code.agent_blocks.iter().any(|b| b.key == key)
+        && code.ai_annotations.iter().any(|b| b.key == key)
     {
         *entry = None;
         let motion = match kind {
             Entry::Submitted => Motion {
-                from: code.review_heights.get(&DRAFT_KEY).copied().unwrap_or(178.),
+                from: code
+                    .annotation_heights
+                    .get(&DRAFT_KEY)
+                    .copied()
+                    .unwrap_or(178.),
                 start: None,
                 fade: false,
             },
@@ -59,10 +63,14 @@ pub(super) fn prepare(ctx: &Context, code: &mut CodeState, entry: &mut Option<(u
         code.annotation_motion.insert(key, motion);
     }
     code.annotation_motion.retain(|key, motion| {
-        let Some(block) = code.agent_blocks.iter_mut().find(|b| b.key == *key) else {
+        let Some(block) = code.ai_annotations.iter_mut().find(|b| b.key == *key) else {
             return false;
         };
-        let target = code.review_heights.get(key).copied().unwrap_or(motion.from);
+        let target = code
+            .annotation_heights
+            .get(key)
+            .copied()
+            .unwrap_or(motion.from);
         let (height, _) = motion.frame(now, target);
         if motion.start.is_some() {
             if (target - height).abs() < 0.25 {
@@ -86,7 +94,7 @@ pub(in crate::ui) fn opacity(ctx: &Context, code: &mut CodeState, key: u64) -> f
 }
 
 pub(in crate::ui) fn resize(ctx: &Context, code: &mut CodeState, key: u64, shown: f32) {
-    if code.review_heights.contains_key(&key) {
+    if code.annotation_heights.contains_key(&key) {
         code.annotation_motion.entry(key).or_insert_with(|| Motion {
             from: shown,
             start: Some(ctx.input(|i| i.time)),

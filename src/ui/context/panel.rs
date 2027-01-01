@@ -1,7 +1,7 @@
 //! Context panel. Independent source inspections for both sides of a comparison.
 use super::{
     dock::{self, Tool},
-    widgets::Tab,
+    widgets::ToolTab,
 };
 use crate::diff::DiffLine;
 use crate::diff::LineKind;
@@ -73,7 +73,7 @@ pub(in crate::ui) enum SymbolTone {
 pub(in crate::ui) struct ContextPanes {
     pub(in crate::ui) refresh: Option<Worker<Inspection>>,
     pub(in crate::ui) refreshing_path: Option<u64>,
-    pub(in crate::ui) requested: std::cell::Cell<Option<Tab>>,
+    pub(in crate::ui) requested: std::cell::Cell<Option<ToolTab>>,
     /// Current commit.
     pub(in crate::ui) current: Option<CursorInfo>,
     /// Structure before the commit.
@@ -218,7 +218,7 @@ pub(in crate::ui) enum ContextEvent {
 
 #[derive(Default)]
 pub(in crate::ui) struct ContextReport {
-    pub tab: Tab,
+    pub tab: ToolTab,
     pub events: Vec<ContextEvent>,
     /// Graph node under the pointer, so the code view can mark its occurrences.
     pub node_hover: Option<String>,
@@ -323,7 +323,7 @@ pub(in crate::ui) fn place_call_path(
     pane: ContextPane,
     path: CallPathView,
 ) {
-    panes.requested.set(Some(Tab::Paths));
+    panes.requested.set(Some(ToolTab::CallPaths));
     match pane {
         ContextPane::Current => panes.current_path = Some(path),
         ContextPane::Before => panes.before_path = Some(path),
@@ -334,7 +334,7 @@ pub(in crate::ui) fn place_references(
     pane: ContextPane,
     list: ReferenceList,
 ) {
-    panes.requested.set(Some(Tab::References));
+    panes.requested.set(Some(ToolTab::References));
     match pane {
         ContextPane::Current => panes.current_refs = Some(list),
         ContextPane::Before => panes.before_refs = Some(list),
@@ -1093,7 +1093,7 @@ pub(in crate::ui) fn show_cursor(
 struct ContextPaint<'a> {
     processing_paths: bool,
     panes: &'a ContextPanes,
-    tab: Tab,
+    tab: ToolTab,
     editor_symbol: Option<&'a str>,
 }
 impl ContextPaint<'_> {
@@ -1149,7 +1149,7 @@ fn paint_result(
     paint: &ContextPaint<'_>,
     events: &mut Vec<ContextEvent>,
 ) -> Option<String> {
-    if paint.tab == Tab::Paths {
+    if paint.tab == ToolTab::CallPaths {
         if let Some(path) = call_path_in(paint.panes, pane) {
             return show_call_path(
                 ui,
@@ -1250,12 +1250,12 @@ pub(in crate::ui) fn show(
         if (state.open || state.windows.contains(Tool::Context))
             && let Some(tab) = props.repo.as_ref().and_then(|r| r.panes.requested.take())
         {
-            s.book.sessions.select(tab);
+            s.chat_and_notes.tool_tabs.select(tab);
             if state.windows.contains(Tool::Context) {
                 Tool::Context.focus(ui.ctx());
             }
         }
-        s.book.sessions.tool()
+        s.chat_and_notes.tool_tabs.tool()
     });
     let event = dock::show(ui, state, selected, |ui, tool| {
         let mut actions = Vec::new();
@@ -1269,7 +1269,7 @@ pub(in crate::ui) fn show(
             let mut inspection = state;
             inspection.expanded &= !state.windows.contains(Tool::Context);
             report.node_hover = show_frame(ui, inspection, props, &mut report);
-        } else if !matches!(tab, Tab::Chat(_)) && state.top.is_some() {
+        } else if !matches!(tab, ToolTab::Chat(_)) && state.top.is_some() {
             return Some(ContextEvent::Hide);
         }
         actions.pop()
@@ -1283,11 +1283,11 @@ pub(in crate::ui) fn show(
                 | ContextEvent::DockBack(_)
         ) {
             super::with(ui.ctx(), |s| {
-                let sessions = &mut s.book.sessions;
-                let first = sessions.chats.len();
-                sessions.dock_event(&event);
-                if let Some(chat) = sessions.chats.get_mut(first) {
-                    chat.input.model = s.book.models.new_chat_model();
+                let tool_tabs = &mut s.chat_and_notes.tool_tabs;
+                let first = tool_tabs.chats.len();
+                tool_tabs.dock_event(&event);
+                if let Some(chat) = tool_tabs.chats.get_mut(first) {
+                    chat.input.model = s.chat_and_notes.models.new_chat_model();
                 }
                 s.dirty = true;
             });
@@ -1297,7 +1297,7 @@ pub(in crate::ui) fn show(
     if state.open
         && state.expanded
         && !state.windows.contains(Tool::Context)
-        && report.tab == Tab::Paths
+        && report.tab == ToolTab::CallPaths
         && let Some(repo) = &props.repo
     {
         defer_map_jump(ui, repo.panes, &mut report.events);
@@ -1372,7 +1372,7 @@ fn show_frame(
         editor_symbol: props.editor_symbol,
     };
     let has = |pane| {
-        if tab == Tab::Paths {
+        if tab == ToolTab::CallPaths {
             call_path_in(panes, pane).is_some()
         } else {
             refs_in(panes, pane).is_some()
@@ -1397,7 +1397,7 @@ fn show_frame(
                 .id_salt("symbol-details")
                 .show(ui, |ui| {
                     paint_index_status(ui, repo);
-                    ui.weak(if tab == Tab::Paths {
+                    ui.weak(if tab == ToolTab::CallPaths {
                         "Choose Call path to here on a function."
                     } else {
                         "Choose References on a symbol."
@@ -2034,7 +2034,7 @@ mod tests {
             let paint = super::ContextPaint {
                 processing_paths: false,
                 panes: &panes,
-                tab: super::Tab::Paths,
+                tab: super::ToolTab::CallPaths,
                 editor_symbol: None,
             };
             let mut events = Vec::new();

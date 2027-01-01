@@ -80,11 +80,11 @@ jq -c 'select(.pid == 1234 and .operation == 17)' reviewable-0.jsonl > operation
 
 ### PR #122 offline examples
 
-These are abbreviated, synthetic projections of two error records. Both have the same HTTP status. In the first, the end line exceeds the original patch hunk. In the second, the range fits but a pending review blocks direct delivery.
+These are abbreviated, synthetic projections of two error records. Both have the same HTTP status. In the first, the end line exceeds the original patch hunk. In the second, the range fits but a pending GitHub review blocks direct delivery.
 
 ```jsonl
-{"event":"api_error","github":{"endpoint":"pulls.comments.create","pr":122,"status":422,"comment":{"delivery":"direct","start_line":12,"start_side":"RIGHT","line":19,"side":"RIGHT","inside_hunk":false,"pending_review":false},"validation":{"field":"line","message":"line outside diff hunk"}}}
-{"event":"api_error","github":{"endpoint":"pulls.comments.create","pr":122,"status":422,"comment":{"delivery":"direct","start_line":12,"start_side":"RIGHT","line":14,"side":"RIGHT","inside_hunk":true,"pending_review":true},"validation":{"message":"pending review already exists"}}}
+{"event":"api_error","github":{"endpoint":"pulls.comments.create","pr":122,"status":422,"comment":{"delivery":"publish_now","start_line":12,"start_side":"RIGHT","line":19,"side":"RIGHT","inside_hunk":false,"pending_review":false},"validation":{"field":"line","message":"line outside diff hunk"}}}
+{"event":"api_error","github":{"endpoint":"pulls.comments.create","pr":122,"status":422,"comment":{"delivery":"publish_now","start_line":12,"start_side":"RIGHT","line":14,"side":"RIGHT","inside_hunk":true,"pending_review":true},"validation":{"message":"pending review already exists"}}}
 ```
 
 The review worker records the submitted side and line numbers after coordinate translation. A selection outside the original patch may be delivered as a linked file thread. Replies and conversation comments have no new range. The pending flag reflects the preflight check. A later 422 can indicate that a review started after that check. A `pending_review_conflict` event means preflight prevented the write. Offline tests exercise both 422 causes, successful submissions, null mutation results and refresh failures without posting to GitHub.

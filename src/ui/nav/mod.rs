@@ -31,8 +31,6 @@ pub(in crate::ui) use state::NavMapModel;
 pub(in crate::ui) use state::NavMotion;
 pub(in crate::ui) use state::NavNodeLabel;
 pub(in crate::ui) use state::NavState;
-#[cfg(feature = "storybook")]
-pub(in crate::ui) use state::SelectionAction;
 pub(in crate::ui) use state::StackedViewTab;
 pub(in crate::ui) use state::TargetView;
 pub(in crate::ui) use state::TransitionKind;

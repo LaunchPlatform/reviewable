@@ -35,7 +35,7 @@ mod jobs;
 mod zen_search;
 pub(in crate::ui) use jobs::format_analysis_progress;
 mod layout;
-mod local_reviews;
+mod local_inline_drafts;
 mod metrics;
 pub(super) mod nav;
 mod picker;
@@ -49,7 +49,7 @@ mod settings;
 pub(in crate::ui) use settings::Preferences;
 
 pub(super) use jobs::ViewLoadMode;
-pub(super) use local_reviews::LocalReviews;
+pub(super) use local_inline_drafts::LocalInlineDrafts;
 pub(super) use nav::DeferredNavLoad;
 pub(super) use picker::FolderBrowse;
 pub(super) use session::ReloadCommits;
@@ -165,16 +165,16 @@ impl super::ReviewApp {
             restoring: false,
             hunk_at: 0,
             hunk_index: None,
-            local_reviews: LocalReviews::default(),
+            local_inline_drafts: LocalInlineDrafts::default(),
             #[cfg(test)]
             comments: Vec::new(),
             draft: None,
-            review_flags: super::ReviewFlags::default(),
+            inline_draft_flags: super::InlineDraftFlags::default(),
             gutter: None,
             open_deletion: None,
             deletion_popup: None,
             occurrence: None,
-            review_edit_id: None,
+            inline_editor_id: None,
             search: find_bar::DocumentFind::default(),
             ranking: command_panel::Ranking::default(),
             command_panel: super::command_panel::CommandPanelState::default(),
@@ -1434,8 +1434,8 @@ impl super::ReviewApp {
                     find_active,
                     open_deletion: &mut self.open_deletion,
                     deletion_popup: &mut self.deletion_popup,
-                    review: super::review::ReviewUi {
-                        threads: &mut crate::ui::review::Threads::default(),
+                    annotations: super::inline_annotations::InlineAnnotationUi {
+                        threads: &mut crate::ui::inline_annotations::Threads::default(),
                         mapped: self
                             .session
                             .as_ref()
@@ -1446,9 +1446,9 @@ impl super::ReviewApp {
                         avatar: &|_| None,
                         comments: &[],
                         draft: &mut self.draft,
-                        edit_id: &mut self.review_edit_id,
-                        draft_scroll: &mut self.review_flags.draft_scroll,
-                        draft_focus: &mut self.review_flags.draft_focus,
+                        edit_id: &mut self.inline_editor_id,
+                        draft_scroll: &mut self.inline_draft_flags.draft_scroll,
+                        draft_focus: &mut self.inline_draft_flags.draft_focus,
                     },
                     hover_bar: self.hover.as_ref().and_then(|hover| hover.bar),
                     chrome,
@@ -1658,7 +1658,7 @@ impl super::ReviewApp {
     fn handle_history_shortcuts(&self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
         let typing = ctx.text_edit_focused()
             || self.global_search.input_focused
-            || ctx.memory(|mem| self.review_edit_id.is_some_and(|id| mem.has_focus(id)));
+            || ctx.memory(|mem| self.inline_editor_id.is_some_and(|id| mem.has_focus(id)));
         let (mouse_back, mouse_forward, alt_left, alt_right) = ctx.input(|input| {
             (
                 input.pointer.button_pressed(egui::PointerButton::Extra1),
@@ -1918,7 +1918,7 @@ impl super::ReviewApp {
         self.sync_minimap();
         self.pulls.set_zen(self.nav_mode);
         self.handle_panel_and_tab_shortcuts(ui.ctx());
-        self.sync_local_reviews();
+        self.sync_local_inline_drafts();
         let mut cmds = self.apply_navigation_shortcuts(ui.ctx());
         self.project_shortcuts(ui.ctx(), &mut cmds);
         self.menu_shortcuts(ui.ctx(), &mut cmds);
@@ -2627,15 +2627,15 @@ fn paint_washes(
                 find_active: None,
                 open_deletion: &mut app.open_deletion,
                 deletion_popup: &mut app.deletion_popup,
-                review: super::review::ReviewUi {
-                    threads: &mut crate::ui::review::Threads::default(),
+                annotations: super::inline_annotations::InlineAnnotationUi {
+                    threads: &mut crate::ui::inline_annotations::Threads::default(),
                     mapped: None,
                     avatar: &|_| None,
                     comments: &app.comments,
                     draft: &mut app.draft,
-                    edit_id: &mut app.review_edit_id,
-                    draft_scroll: &mut app.review_flags.draft_scroll,
-                    draft_focus: &mut app.review_flags.draft_focus,
+                    edit_id: &mut app.inline_editor_id,
+                    draft_scroll: &mut app.inline_draft_flags.draft_scroll,
+                    draft_focus: &mut app.inline_draft_flags.draft_focus,
                 },
                 hover_bar: None,
                 chrome: super::text_view::CenterChrome::Full,
@@ -3834,7 +3834,7 @@ mod global_search_tests {
     fn pending_pull_search_never_reads_the_checkout() {
         let repo = make_repo("pending-pull-search");
         let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
-        app.pulls = crate::ui::pulls::State::pending_sample();
+        app.pulls = crate::ui::pulls::State::pr_access_sample();
         app.tabs.active_mut().view = app.pulls.snapshot().unwrap();
         app.global_search.query = "checkout".into();
         app.start_global_search();
@@ -5373,8 +5373,8 @@ mod worker_progress_and_repaint_tests {
         use crate::shell::ComposerMode;
         use crate::ui::nav::NavKey;
         for (title, mode) in [
-            ("Comment…", ComposerMode::Review),
-            ("Ask AI…", ComposerMode::Ask),
+            ("Comment…", ComposerMode::ReviewComment),
+            ("Ask AI…", ComposerMode::AskAi),
         ] {
             let (_dir, mut app) = app_with_file_session("menu-zen");
             let ctx = egui::Context::default();

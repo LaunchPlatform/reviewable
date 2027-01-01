@@ -785,7 +785,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let mut state = State::list_sample();
-        state.approved_once = true;
+        state.one_time_access = true;
         state.selected = Some(state.list.len() - 1);
         let frame = |state: &State, step: u32| {
             let mut y = 0.;

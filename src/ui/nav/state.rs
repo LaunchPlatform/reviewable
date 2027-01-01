@@ -150,30 +150,30 @@ fn split_pane_nav_label(name: &str, role: &str, oid: &str) -> String {
     }
 }
 
-pub(in crate::ui) use crate::shell::ComposerMode as SelectionAction;
+use crate::shell::ComposerMode;
 
-impl SelectionAction {
+impl ComposerMode {
     const fn annotation(self) -> Option<AnnotationKind> {
         match self {
             Self::Idle => None,
-            Self::Ask => Some(AnnotationKind::Ai),
-            Self::Review => Some(AnnotationKind::Review),
+            Self::AskAi => Some(AnnotationKind::Ai),
+            Self::ReviewComment => Some(AnnotationKind::Review),
         }
     }
 
-    const ALL: [Self; 3] = [Self::Idle, Self::Ask, Self::Review];
+    const ALL: [Self; 3] = [Self::Idle, Self::AskAi, Self::ReviewComment];
     pub(in crate::ui) const fn subtitle(self) -> &'static str {
         match self {
             Self::Idle => "Tab to annotate",
-            Self::Ask => "A to ask",
-            Self::Review => "C to comment",
+            Self::AskAi => "A to ask",
+            Self::ReviewComment => "C to comment",
         }
     }
 
     pub(in crate::ui) const fn step(self, dir: ViewStep) -> Self {
         match (self, dir) {
-            (Self::Idle, ViewStep::Next) | (Self::Review, ViewStep::Prev) => Self::Ask,
-            (Self::Ask, ViewStep::Next) | (Self::Idle, ViewStep::Prev) => Self::Review,
+            (Self::Idle, ViewStep::Next) | (Self::ReviewComment, ViewStep::Prev) => Self::AskAi,
+            (Self::AskAi, ViewStep::Next) | (Self::Idle, ViewStep::Prev) => Self::ReviewComment,
             _ => Self::Idle,
         }
     }
@@ -525,7 +525,7 @@ pub(in crate::ui) struct NavState {
     level: NavLevel,
     target_view: TargetView,
     file_view: ZenDiffView,
-    selection_action: SelectionAction,
+    selection_action: ComposerMode,
     line_cursor: u32,
     line_mode: LineMode,
     visual_anchor: Option<u32>,
@@ -566,14 +566,14 @@ impl NavState {
         self.visual_commit_anchor.as_deref()
     }
 
-    pub(in crate::ui) const fn selection_action(&self) -> SelectionAction {
+    pub(in crate::ui) const fn selection_action(&self) -> ComposerMode {
         self.selection_action
     }
 
     /// Focused editors consume Tab themselves. Only replay a change the HUD hasn't seen.
     pub(in crate::ui) fn set_composer_mode(
         &mut self,
-        mode: SelectionAction,
+        mode: ComposerMode,
         key: Option<NavKey>,
         now: f64,
     ) {
@@ -603,7 +603,7 @@ impl NavState {
     /// Points the visual line range at a mouse selection in the initial selection mode.
     pub(in crate::ui) fn adopt_line_selection(&mut self, start: u32, end: u32) {
         self.line_mode = LineMode::Lines;
-        self.selection_action = SelectionAction::Idle;
+        self.selection_action = ComposerMode::Idle;
         let start = start.max(1);
         let end = end.max(1);
         self.visual_anchor = Some(start.min(end));
@@ -615,7 +615,7 @@ impl NavState {
 
     /// Leave visual mode at the moving end of the range, even for backwards selections.
     pub(in crate::ui) fn finish_composing(&mut self) {
-        self.selection_action = SelectionAction::Idle;
+        self.selection_action = ComposerMode::Idle;
         if self.level == NavLevel::Hunk {
             self.line_cursor = 0;
         }
@@ -658,7 +658,7 @@ impl NavState {
             };
             LineMode::Free { preferred, anchor }
         };
-        self.selection_action = SelectionAction::Idle;
+        self.selection_action = ComposerMode::Idle;
         self.motion
             .start_transition(TransitionKind::ViewSwitch(ViewStep::Next), now);
     }
@@ -744,7 +744,7 @@ impl NavState {
         level: NavLevel,
         target_view: TargetView,
         file_view: ZenDiffView,
-        selection_action: SelectionAction,
+        selection_action: ComposerMode,
     ) {
         self.level = level;
         self.target_view = target_view;
@@ -920,7 +920,7 @@ impl NavState {
     fn release_editor_range(&mut self, key: NavKey) {
         if (self.level == NavLevel::Hunk && self.visual_anchor.is_some())
             || (self.free_form()
-                && self.selection_action != SelectionAction::Idle
+                && self.selection_action != ComposerMode::Idle
                 && !matches!(
                     key,
                     NavKey::Comment
@@ -991,9 +991,9 @@ impl NavState {
                     self.line_cursor = end;
                 }
                 self.selection_action = if key == NavKey::Comment {
-                    SelectionAction::Review
+                    ComposerMode::ReviewComment
                 } else {
-                    SelectionAction::Ask
+                    ComposerMode::AskAi
                 };
                 Some(NavEffect::FocusComposer)
             }
@@ -1533,7 +1533,7 @@ impl NavState {
                     let line = self.sync_line_cursor(ctx);
                     self.freeze_column();
                     self.visual_anchor = Some(line);
-                    self.selection_action = SelectionAction::Idle;
+                    self.selection_action = ComposerMode::Idle;
                     Some(NavEffect::FocusLine(line))
                 }
             }
@@ -1544,8 +1544,7 @@ impl NavState {
     fn confirm(&mut self, ctx: &NavContext<'_>, now: f64) -> Option<NavEffect> {
         match self.level {
             NavLevel::Line
-                if self.visual_anchor.is_some()
-                    && self.selection_action != SelectionAction::Idle =>
+                if self.visual_anchor.is_some() && self.selection_action != ComposerMode::Idle =>
             {
                 Some(NavEffect::FocusComposer)
             }
@@ -1657,14 +1656,14 @@ impl NavState {
                 }
             },
             NavLevel::Selection => {
-                let current = SelectionAction::ALL
+                let current = ComposerMode::ALL
                     .iter()
                     .position(|a| *a == self.selection_action);
-                let target = jump_index(SelectionAction::ALL.len(), current, jump)?;
+                let target = jump_index(ComposerMode::ALL.len(), current, jump)?;
                 if let Some(tr) = target.transition {
                     self.motion.begin_sibling_motion(tr, now);
                 }
-                self.selection_action = SelectionAction::ALL[target.index];
+                self.selection_action = ComposerMode::ALL[target.index];
                 None
             }
         }
@@ -1878,7 +1877,7 @@ impl NavState {
             NavLevel::Hunk => Self::center_hunks(ctx, self.shown_file(ctx)),
             NavLevel::Line => self.center_lines(ctx),
             NavLevel::Selection => {
-                let items: Vec<WindowItem> = SelectionAction::ALL
+                let items: Vec<WindowItem> = ComposerMode::ALL
                     .iter()
                     .map(|action| {
                         WindowItem::plain(
@@ -1887,7 +1886,7 @@ impl NavState {
                         )
                     })
                     .collect();
-                let active = SelectionAction::ALL
+                let active = ComposerMode::ALL
                     .iter()
                     .position(|a| *a == self.selection_action)
                     .unwrap_or(0);
@@ -2112,8 +2111,7 @@ impl NavState {
                 behind: vec![],
             }),
             NavLevel::Hunk | NavLevel::Line
-                if self.visual_anchor.is_some()
-                    && self.selection_action != SelectionAction::Idle =>
+                if self.visual_anchor.is_some() && self.selection_action != ComposerMode::Idle =>
             {
                 Some(Self::mode_stack(self.selection_action, context))
             }
@@ -2141,7 +2139,7 @@ impl NavState {
         }
     }
 
-    pub(in crate::ui) fn mode_stack(mode: SelectionAction, context: Option<String>) -> ViewStack {
+    pub(in crate::ui) fn mode_stack(mode: ComposerMode, context: Option<String>) -> ViewStack {
         let tab = |step, key| {
             let next = mode.step(step);
             StackedViewTab {
@@ -2286,8 +2284,7 @@ impl NavState {
             }
             NavLevel::Line if self.free_form() => (None, false),
             NavLevel::Line
-                if self.visual_anchor.is_some()
-                    && self.selection_action == SelectionAction::Idle =>
+                if self.visual_anchor.is_some() && self.selection_action == ComposerMode::Idle =>
             {
                 (
                     Some(NavNodeLabel {
@@ -2684,6 +2681,7 @@ mod tests {
     use super::AUTO_HIDE_HOLD_SECS;
     use super::BranchItem;
     use super::CommitItem;
+    use super::ComposerMode;
     use super::DEFAULT_PAGE_LINES;
     use super::FileItem;
     use super::FileLanding;
@@ -2696,7 +2694,6 @@ mod tests {
     use super::NavKey;
     use super::NavLevel;
     use super::NavState;
-    use super::SelectionAction;
     use super::TargetView;
     use super::ZenDiffView;
 
@@ -3100,7 +3097,7 @@ mod tests {
         // Tab changes granularity without opening an editor or moving the head.
         assert_eq!(nav.on_key(NavKey::Tab, &ctx, 1.5), None);
         assert!(nav.free_form());
-        assert_eq!(nav.selection_action(), SelectionAction::Idle);
+        assert_eq!(nav.selection_action(), ComposerMode::Idle);
         assert_eq!(nav.visual_line_range(), Some((31, 33)));
         nav.on_key(NavKey::Tab, &ctx, 1.6);
         assert!(!nav.free_form());
@@ -3110,7 +3107,7 @@ mod tests {
         nav.on_key(NavKey::L, &ctx, 1.8);
         assert_eq!(nav.level(), NavLevel::Selection);
         nav.on_key(NavKey::Tab, &ctx, 1.9);
-        assert_eq!(nav.selection_action(), SelectionAction::Ask);
+        assert_eq!(nav.selection_action(), ComposerMode::AskAi);
         assert_eq!(
             nav.on_key(NavKey::Enter, &ctx, 2.0),
             Some(NavEffect::FocusComposer)
@@ -3733,16 +3730,16 @@ mod tests {
         nav.on_key(NavKey::V, &ctx, 3.0);
         nav.on_key(NavKey::L, &ctx, 3.1);
         assert_eq!(nav.level(), NavLevel::Selection);
-        assert_eq!(nav.selection_action(), SelectionAction::Idle);
+        assert_eq!(nav.selection_action(), ComposerMode::Idle);
         assert_eq!(nav.on_key(NavKey::Bottom, &ctx, 3.2), None);
-        assert_eq!(nav.selection_action(), SelectionAction::Review);
+        assert_eq!(nav.selection_action(), ComposerMode::ReviewComment);
         assert_eq!(nav.on_g_press(&ctx, 3.3), None);
         assert_eq!(nav.on_g_press(&ctx, 3.4), None);
-        assert_eq!(nav.selection_action(), SelectionAction::Idle);
+        assert_eq!(nav.selection_action(), ComposerMode::Idle);
         assert_eq!(nav.on_key(NavKey::HalfPageDown, &ctx, 3.5), None);
-        assert_eq!(nav.selection_action(), SelectionAction::Review);
+        assert_eq!(nav.selection_action(), ComposerMode::ReviewComment);
         assert_eq!(nav.on_key(NavKey::HalfPageUp, &ctx, 3.6), None);
-        assert_eq!(nav.selection_action(), SelectionAction::Idle);
+        assert_eq!(nav.selection_action(), ComposerMode::Idle);
     }
 
     #[test]

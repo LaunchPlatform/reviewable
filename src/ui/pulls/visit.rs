@@ -45,7 +45,7 @@ impl State {
     }
 
     // A stack entry may be absent from the open list. Restore will look up
-    // its metadata in this repository before requesting author approval.
+    // its metadata in this repository before requesting PR author trust.
     pub(in crate::ui) fn overview_snapshot(&self, n: u64, title: String) -> ViewSnapshot {
         let mut view = InternalPage::PullRequest(n).snapshot();
         view.address = format!(
@@ -323,14 +323,14 @@ impl State {
         }
         let Some(i) = self.list.iter().position(|p| p.number == n) else {
             // Merged and closed PRs are absent from the open list. Fetch metadata
-            // so restoring it still goes through the usual author approval.
+            // so restoring it still goes through the usual PR author trust.
             if !self.repo.is_empty() && self.lookup != Some(n) {
                 self.handle(Event::Close, ctx, root);
                 self.start(ctx, super::Request::Lookup(self.repo.clone(), n));
             }
             return;
         };
-        let continuing = (same_review || local) && self.pending_review.is_none();
+        let continuing = (same_review || local) && self.request_awaiting_trust.is_none();
         // Switching files resets the patch viewer. Only the current side has
         // project-wide inspections that can follow a jump into another file.
         let inspection = if continuing && same_review && self.same_comparison(view) {
@@ -424,7 +424,7 @@ impl State {
             return;
         }
         let (i, view) = if let Some(view) = self.visit.pending.take() {
-            // A PR files link may precede author approval or comparison loading.
+            // A PR files link may precede PR author trust or comparison loading.
             let index = if view.path.is_empty() {
                 self.changes().filter(|c| !c.files.is_empty()).map(|_| 0)
             } else {
@@ -1002,7 +1002,7 @@ fn files_citation_waits_for_the_target_pr_comparison() {
         .unwrap();
     let ctx = egui::Context::default();
     let root = std::path::Path::new(".");
-    let mut pending = State::pending_sample();
+    let mut pending = State::pr_access_sample();
     pending.restore(8, 248, &view, &ctx, root);
     pending.handle(Event::ReviewOnce, &ctx, root);
     pending.worker = None;

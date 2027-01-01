@@ -465,7 +465,7 @@ impl State {
             self.images.end_visit();
             return;
         }
-        if self.pending_review.is_some()
+        if self.request_awaiting_trust.is_some()
             || self.visit.pending.is_some()
             || self.file.is_some()
             || self.commit.is_some()

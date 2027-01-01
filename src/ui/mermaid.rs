@@ -1,7 +1,7 @@
 //! Shared Mermaid controls for rendered Markdown and annotation examples.
 use super::{
+    inline_annotations::thread::green,
     kit::{self, HoverActions, accent, action_label},
-    review::thread::green,
 };
 use egui::{FontId, Ui};
 use std::fmt::Write as _;

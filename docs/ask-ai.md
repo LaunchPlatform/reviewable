@@ -114,7 +114,7 @@ or one quarter of the window up to 4,096 tokens. Provider tokenization can
 differ. Individual input budgets are capped at 64 KiB. Large tool results can
 be shortened with a visible marker in the model input.
 
-A send processes up to eight parts in sequence. **Continue review** resumes
+A send processes up to eight parts in sequence. **Continue AI review** resumes
 at the next unsent byte after checking that the source still matches. This
 may make additional billable requests. Each part uses the same recent completed exchanges
 from this chat and repository, oldest first. The current request and tools
@@ -208,7 +208,7 @@ models and quotas separately. No ListFoundationModels permission required.
 
 1. **Save connections separately from models.** Store versioned user settings
    outside every checkout with an ordered writer and atomic replacement like
-   [history.rs](../src/ui/context/history.rs). A connection has an opaque ID,
+   [chat_store.rs](../src/ui/context/chat_store.rs). A connection has an opaque ID,
    revision, label, protocol, canonical API root or AWS profile/region, and auth
    mode. A model has its own ID, connection ID, display name, exact provider ID,
    capabilities, optional output cap and supported sampling overrides. Allow
@@ -235,8 +235,8 @@ models and quotas separately. No ListFoundationModels permission required.
    automatic endpoint discovery, arbitrary headers or ambient API keys.
 3. **Keep model IDs stable.** Load provider settings from `model-registry.json`.
    Reserve zero for an empty selection. Save chats and notes in
-   `chat-and-notes-provider.json` and ignore earlier histories. One window holds the
-   history lock and other windows keep their chats in memory. Report corrupt
+   `chat-and-notes.json` and ignore earlier histories. One window holds the
+   chat and note lock and other windows keep chats and notes in memory. Report corrupt
    current history without falling back. Preserve the display name on each
    message and mark pending messages cancelled on restart. Clear unsaved
    destinations before writing so retries cannot reach a different provider.
@@ -319,7 +319,7 @@ A standalone `?` in Ask AI requests a plain-language explanation. Ask AI uses a 
 
 The default [system prompt](../reviewable-ai/src/review-guide.md) is shared by Ask AI with an API provider and the console’s **Load review prompt**. The tool is a portable response format for text providers. Only a completed API request with source can produce interactive suggestions. A single final `reviewable` fence contains one JSON object per line, with exactly `quote` and `note` fields. The worker validates the entire batch against the submitted selection. No paths, revisions, commands or edits come from the model. Invalid batches stay visible as Markdown. Raw console output is always inert.
 
-A **Revise this note** reply has a separate contract. Only the selected note’s current text is included with the code and question by default. Earlier versions stay local. The final fence must contain a single object such as `{"replace":"Removes the last item and returns it."}`. A reply cannot choose a note ID or move its location. The app records the version when preparing the request. Applying a proposal requires the same thread, revision, model availability and note version. Accepting and restoring both append to local history, so a late proposal cannot overwrite a restoration. Ordinary replies and raw sends cannot replace notes.
+A **Revise this note** reply has a separate contract. Only the selected note’s current text is included with the code and question by default. Earlier versions stay local. The final fence must contain a single object such as `{"replace":"Removes the last item and returns it."}`. A reply cannot choose a note ID or move its location. The app records the version when preparing the request. Applying a proposal requires the same local note, revision, model availability and note version. Accepting and restoring both append to local history, so a late proposal cannot overwrite a restoration. Ordinary replies and raw sends cannot replace notes.
 
 To repeat the synthetic evaluation, load the review prompt in the console, select Amazon Ergo 1.0 and send each example separately. Use a 2048-token output limit and leave temperature unset. The model rejected temperature and a 320-token ceiling left most answers empty. See [AGENTS.md](../AGENTS.md) for the test profile. Use the offline tests for enforcement checks.
 

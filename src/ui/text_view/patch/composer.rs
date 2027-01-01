@@ -1,18 +1,18 @@
 //! GitHub comments belong to the PR and exact comparison that supplied the lines.
 use super::{DiffMode, PatchState};
 use crate::diff::SourceSide;
-use crate::shell::{ReviewComment, ReviewDraft};
-use crate::ui::{GutterDrag, ReviewFlags, review::ReviewUi};
+use crate::shell::{InlineDraft, ReviewComment};
+use crate::ui::{GutterDrag, InlineDraftFlags, inline_annotations::InlineAnnotationUi};
 
 #[derive(Default)]
-pub(super) struct Book {
-    pub(super) threads: crate::ui::review::Threads,
+pub(super) struct PrThreadState {
+    pub(super) threads: crate::ui::inline_annotations::Threads,
     pub(super) comments: Vec<ReviewComment>,
     upstream: std::collections::HashMap<String, usize>,
-    parked: std::collections::HashMap<String, ReviewDraft>,
-    pub(super) draft: Option<ReviewDraft>,
+    parked: std::collections::HashMap<String, InlineDraft>,
+    pub(super) draft: Option<InlineDraft>,
     edit_id: Option<egui::Id>,
-    flags: ReviewFlags,
+    flags: InlineDraftFlags,
 }
 
 pub(super) struct AnnotationSource<'a> {
@@ -22,13 +22,13 @@ pub(super) struct AnnotationSource<'a> {
     pub after_oid: &'a str,
 }
 
-impl Book {
+impl PrThreadState {
     pub(super) fn reveal_comment(&mut self, path: &str, id: Option<&str>) {
         if let Some(&index) = id.and_then(|id| self.upstream.get(id))
             && let Some(comment) = self.comments.get(index)
             && comment.path == path
         {
-            let root = comment.reply_to.unwrap_or(index);
+            let root = comment.root_comment_index.unwrap_or(index);
             self.threads.collapsed.remove(&root);
             self.threads.reveal = Some(root);
         }
@@ -48,10 +48,10 @@ impl Book {
     }
     pub(super) fn set_delivery(&mut self, access: super::ReviewAccess) {
         self.threads.writes.submitting = access == super::ReviewAccess::Submitting;
-        self.threads.posting = if access == super::ReviewAccess::DirectOnly {
-            crate::ui::review::Posting::DirectOnly
+        self.threads.posting = if access == super::ReviewAccess::ImmediateOnly {
+            crate::ui::inline_annotations::Posting::ImmediateOnly
         } else {
-            crate::ui::review::Posting::ReviewOrDirect
+            crate::ui::inline_annotations::Posting::PendingOrImmediate
         };
         self.threads.read_only = access == super::ReviewAccess::ReadOnly;
         if let Some(draft) = &mut self.draft {
@@ -90,9 +90,9 @@ impl Book {
                 });
                 if d.mode == ComposerMode::Idle && d.has_text() {
                     d.mode = if key == NavKey::Tab {
-                        ComposerMode::Ask
+                        ComposerMode::AskAi
                     } else {
-                        ComposerMode::Review
+                        ComposerMode::ReviewComment
                     };
                 }
                 self.flags.draft_focus = d.mode != ComposerMode::Idle;
@@ -109,8 +109,8 @@ impl Book {
         &'a mut self,
         mapped: &'a crate::ui::viewer::MappedRows,
         avatar: &'a dyn Fn(&str) -> Option<egui::TextureId>,
-    ) -> ReviewUi<'a> {
-        ReviewUi {
+    ) -> InlineAnnotationUi<'a> {
+        InlineAnnotationUi {
             threads: &mut self.threads,
             mapped: Some(mapped),
             avatar,
@@ -215,7 +215,7 @@ impl Book {
         zen: crate::ui::NavMode,
     ) {
         // Only an explicit drag can reanchor a failed or out-of-range comment.
-        if self.draft.as_ref().is_some_and(ReviewDraft::has_text) {
+        if self.draft.as_ref().is_some_and(InlineDraft::has_text) {
             self.flags.draft_scroll = true;
             self.flags.draft_focus = true;
             return;
@@ -241,8 +241,8 @@ impl Book {
                 d.source != crate::shell::DraftSource::Zen
                     || matches!(
                         d.delivery,
-                        crate::shell::Delivery::Queue
-                            | crate::shell::Delivery::Publish
+                        crate::shell::Delivery::AddToPendingReview
+                            | crate::shell::Delivery::PublishNow
                             | crate::shell::Delivery::Sending
                     )
             })
@@ -291,13 +291,14 @@ impl Book {
             self.threads.highlight = None;
             self.threads.writes.park_sending(&mut self.draft);
             let retry = self.draft.take_if(|d| {
-                d.reply_to.is_none()
+                d.root_comment_index.is_none()
                     && d.has_text()
                     && (matches!(d.delivery, crate::shell::Delivery::Failed(_))
-                        || (self.threads.range_status == crate::ui::review::RangeStatus::Outside
+                        || (self.threads.range_status
+                            == crate::ui::inline_annotations::RangeStatus::Outside
                             && d.delivery == crate::shell::Delivery::Ready))
             });
-            if self.draft.as_ref().is_some_and(ReviewDraft::has_text) {
+            if self.draft.as_ref().is_some_and(InlineDraft::has_text) {
                 self.flags.draft_scroll = true;
                 self.flags.draft_focus = true;
                 return None;
@@ -308,7 +309,7 @@ impl Book {
                 SourceSide::After
             };
             self.open(
-                ReviewDraft::from_lines(source.path, drag.anchor, drag.head, origin),
+                InlineDraft::from_lines(source.path, drag.anchor, drag.head, origin),
                 source,
             );
             let fresh = retry.is_none();
@@ -327,7 +328,7 @@ impl Book {
         None
     }
 
-    fn open(&mut self, mut draft: ReviewDraft, source: &AnnotationSource<'_>) {
+    fn open(&mut self, mut draft: InlineDraft, source: &AnnotationSource<'_>) {
         let (oid, path) = if draft.source_side.is_before() {
             (source.before_oid, source.before_path)
         } else {
@@ -352,44 +353,51 @@ impl PatchState {
         viewer_handle: Option<String>,
         incoming: Vec<(String, ReviewComment)>,
     ) {
-        let book = self
-            .books
+        let thread_state = self
+            .threads_by_comparison
             .entry((pull, before_oid.into(), after_oid.into()))
             .or_default();
-        book.threads.viewer_handle = viewer_handle;
+        thread_state.threads.viewer_handle = viewer_handle;
         let mut positions = Vec::with_capacity(incoming.len());
-        for &index in book.upstream.values() {
-            book.comments[index].path.clear();
-            book.comments[index].body.clear();
-            book.comments[index].markdown = None;
+        for &index in thread_state.upstream.values() {
+            thread_state.comments[index].path.clear();
+            thread_state.comments[index].body.clear();
+            thread_state.comments[index].markdown = None;
         }
         for (id, mut comment) in incoming {
-            comment.reply_to = comment.reply_to.and_then(|i| positions.get(i).copied());
-            let index = *book.upstream.entry(id).or_insert(book.comments.len());
-            if comment.reply_to.is_none()
-                && book
+            comment.root_comment_index = comment
+                .root_comment_index
+                .and_then(|i| positions.get(i).copied());
+            let index = *thread_state
+                .upstream
+                .entry(id)
+                .or_insert(thread_state.comments.len());
+            if comment.root_comment_index.is_none()
+                && thread_state
                     .comments
                     .get(index)
                     .is_none_or(|old| old.resolved != comment.resolved)
             {
                 if comment.resolved {
-                    book.threads.collapsed.insert(index);
+                    thread_state.threads.collapsed.insert(index);
                 } else {
-                    book.threads.collapsed.remove(&index);
+                    thread_state.threads.collapsed.remove(&index);
                 }
             }
-            if index == book.comments.len() {
-                book.comments.push(comment);
+            if index == thread_state.comments.len() {
+                thread_state.comments.push(comment);
             } else {
-                book.comments[index] = comment;
+                thread_state.comments[index] = comment;
             }
             positions.push(index);
         }
         // A refresh may replace or remove a comment while its editor is open.
-        book.threads.editors.retain(|root, editor| {
-            book.upstream.get(&editor.id).is_some_and(|&i| {
-                let c = &book.comments[i];
-                !c.path.is_empty() && c.reply_to.unwrap_or(i) == *root && editor.matches(c)
+        thread_state.threads.editors.retain(|root, editor| {
+            thread_state.upstream.get(&editor.id).is_some_and(|&i| {
+                let c = &thread_state.comments[i];
+                !c.path.is_empty()
+                    && c.root_comment_index.unwrap_or(i) == *root
+                    && editor.matches(c)
             })
         });
     }
@@ -399,31 +407,38 @@ impl PatchState {
         ctx: &egui::Context,
         path: &str,
         before: Option<&str>,
-        suggest: impl FnOnce(&ReviewDraft) -> (crate::ui::review::RangeStatus, Option<(u32, u32)>),
+        suggest: impl FnOnce(
+            &InlineDraft,
+        ) -> (
+            crate::ui::inline_annotations::RangeStatus,
+            Option<(u32, u32)>,
+        ),
     ) {
-        let Some(key) = self.active_book.as_ref() else {
+        let Some(key) = self.active_comparison_key.as_ref() else {
             return;
         };
-        let Some(book) = self.books.get_mut(key) else {
+        let Some(thread_state) = self.threads_by_comparison.get_mut(key) else {
             return;
         };
-        let requested = std::mem::take(&mut book.threads.use_suggestion);
-        let (status, next) = book
+        let requested = std::mem::take(&mut thread_state.threads.use_suggestion);
+        let (status, next) = thread_state
             .draft
             .as_ref()
-            .filter(|d| !book.threads.read_only && d.path == path && d.reply_to.is_none())
+            .filter(|d| {
+                !thread_state.threads.read_only && d.path == path && d.root_comment_index.is_none()
+            })
             .map(|d| {
                 let (status, range) = suggest(d);
                 (status, range.map(|(start, end)| (d.editor, start, end)))
             })
             .unwrap_or_default();
-        if book.threads.suggestion != next || book.threads.range_status != status {
-            book.threads.range_status = status;
-            book.threads.suggestion = next;
+        if thread_state.threads.suggestion != next || thread_state.threads.range_status != status {
+            thread_state.threads.range_status = status;
+            thread_state.threads.suggestion = next;
             ctx.request_repaint();
         } else if requested
             && let Some((_, start, end)) = next
-            && let Some(mut draft) = book.draft.take()
+            && let Some(mut draft) = thread_state.draft.take()
         {
             self.gutter = None;
             self.code.selection = None;
@@ -432,13 +447,13 @@ impl PatchState {
             } else {
                 self.nav.set_line_cursor(end);
             }
-            book.threads.range_status = crate::ui::review::RangeStatus::Inline;
+            thread_state.threads.range_status = crate::ui::inline_annotations::RangeStatus::Inline;
             draft.excerpt = None;
             draft.start_line = start;
             draft.end_line = end;
             draft.delivery = crate::shell::Delivery::Ready;
-            book.threads.suggestion = None;
-            book.open(
+            thread_state.threads.suggestion = None;
+            thread_state.open(
                 draft,
                 &AnnotationSource {
                     path,
@@ -452,39 +467,39 @@ impl PatchState {
     }
 
     pub(in crate::ui) fn take_range_retry(&mut self) -> bool {
-        self.active_book
+        self.active_comparison_key
             .as_ref()
-            .and_then(|key| self.books.get_mut(key))
-            .is_some_and(|book| std::mem::take(&mut book.threads.retry_ranges))
+            .and_then(|key| self.threads_by_comparison.get_mut(key))
+            .is_some_and(|thread_state| std::mem::take(&mut thread_state.threads.retry_ranges))
     }
 
     pub(in crate::ui) fn take_edit(&mut self) -> Option<(usize, String)> {
-        self.books
-            .get_mut(self.active_book.as_ref()?)?
+        self.threads_by_comparison
+            .get_mut(self.active_comparison_key.as_ref()?)?
             .threads
             .edit
             .take()
     }
 
     pub(in crate::ui) fn take_delete(&mut self) -> Option<usize> {
-        self.books
-            .get_mut(self.active_book.as_ref()?)?
+        self.threads_by_comparison
+            .get_mut(self.active_comparison_key.as_ref()?)?
             .threads
             .delete
             .take()
     }
 
     pub(in crate::ui) fn take_toggle(&mut self) -> Option<usize> {
-        self.books
-            .get_mut(self.active_book.as_ref()?)?
+        self.threads_by_comparison
+            .get_mut(self.active_comparison_key.as_ref()?)?
             .threads
             .toggle
             .take()
     }
 
     pub(in crate::ui) fn thread(&self, index: usize) -> Option<&ReviewComment> {
-        self.books
-            .get(self.active_book.as_ref()?)?
+        self.threads_by_comparison
+            .get(self.active_comparison_key.as_ref()?)?
             .comments
             .get(index)
     }
@@ -494,9 +509,15 @@ impl PatchState {
         key: &(u64, String, String),
         id: &str,
     ) -> Option<usize> {
-        let book = self.books.get(key)?;
-        let &i = book.upstream.get(id)?;
-        Some(book.comments.get(i)?.reply_to.unwrap_or(i))
+        let thread_state = self.threads_by_comparison.get(key)?;
+        let &i = thread_state.upstream.get(id)?;
+        Some(
+            thread_state
+                .comments
+                .get(i)?
+                .root_comment_index
+                .unwrap_or(i),
+        )
     }
 
     pub(in crate::ui) fn thread_delivery(
@@ -505,75 +526,83 @@ impl PatchState {
         index: usize,
         status: Option<crate::shell::Delivery>,
     ) {
-        if let Some(book) = self.books.get_mut(key) {
+        if let Some(thread_state) = self.threads_by_comparison.get_mut(key) {
             if status == Some(crate::shell::Delivery::Sending) {
-                book.threads.writes.busy.insert(index);
+                thread_state.threads.writes.busy.insert(index);
             } else {
-                book.threads.writes.busy.remove(&index);
+                thread_state.threads.writes.busy.remove(&index);
             }
-            book.threads.writes.errors.remove(&index);
+            thread_state.threads.writes.errors.remove(&index);
             if let Some(crate::shell::Delivery::Failed(message)) = status {
-                book.threads.collapsed.remove(&index);
-                book.threads.writes.errors.insert(index, message);
+                thread_state.threads.collapsed.remove(&index);
+                thread_state.threads.writes.errors.insert(index, message);
             }
         }
     }
 
-    pub(in crate::ui) fn outgoing(&self) -> Option<(&ReviewDraft, Option<&ReviewComment>)> {
-        let book = self.books.get(self.active_book.as_ref()?)?;
-        let draft = book.draft.as_ref()?;
+    pub(in crate::ui) fn outgoing(&self) -> Option<(&InlineDraft, Option<&ReviewComment>)> {
+        let thread_state = self
+            .threads_by_comparison
+            .get(self.active_comparison_key.as_ref()?)?;
+        let draft = thread_state.draft.as_ref()?;
         if !matches!(
             draft.delivery,
-            crate::shell::Delivery::Queue | crate::shell::Delivery::Publish
+            crate::shell::Delivery::AddToPendingReview | crate::shell::Delivery::PublishNow
         ) {
             return None;
         }
         Some((
             draft,
-            draft.reply_to.and_then(|index| book.comments.get(index)),
+            draft
+                .root_comment_index
+                .and_then(|index| thread_state.comments.get(index)),
         ))
     }
 
     pub(in crate::ui) fn delivery(&mut self, editor: u64, status: Option<crate::shell::Delivery>) {
         // A file switch can park the draft or clear the active document before
         // GitHub replies. Editor IDs are unique across all comparisons.
-        for book in self.books.values_mut() {
-            if book.draft.as_ref().is_some_and(|d| d.editor == editor) {
-                Self::set_delivery_result(&mut book.draft, status);
-                book.finish_selection(&mut self.nav);
+        for thread_state in self.threads_by_comparison.values_mut() {
+            if thread_state
+                .draft
+                .as_ref()
+                .is_some_and(|d| d.editor == editor)
+            {
+                Self::set_delivery_result(&mut thread_state.draft, status);
+                thread_state.finish_selection(&mut self.nav);
                 return;
             }
-            if let Some(i) = book
+            if let Some(i) = thread_state
                 .threads
                 .writes
                 .displaced
                 .iter()
                 .position(|d| d.editor == editor)
             {
-                let mut draft = Some(book.threads.writes.displaced.remove(i));
+                let mut draft = Some(thread_state.threads.writes.displaced.remove(i));
                 Self::set_delivery_result(&mut draft, status);
                 if let Some(draft) = draft {
-                    book.threads.writes.displaced.push(draft);
+                    thread_state.threads.writes.displaced.push(draft);
                 }
                 return;
             }
-            if let Some(path) = book
+            if let Some(path) = thread_state
                 .parked
                 .values()
                 .find(|d| d.editor == editor)
                 .map(|d| d.path.clone())
             {
-                let mut draft = book.parked.remove(&path);
+                let mut draft = thread_state.parked.remove(&path);
                 Self::set_delivery_result(&mut draft, status);
                 if let Some(draft) = draft {
-                    book.parked.insert(path, draft);
+                    thread_state.parked.insert(path, draft);
                 }
                 return;
             }
         }
     }
 
-    fn set_delivery_result(slot: &mut Option<ReviewDraft>, status: Option<crate::shell::Delivery>) {
+    fn set_delivery_result(slot: &mut Option<InlineDraft>, status: Option<crate::shell::Delivery>) {
         let Some(draft) = slot.as_mut() else { return };
         if let Some(status) = status {
             draft.delivery = status;
@@ -584,51 +613,58 @@ impl PatchState {
 
     #[cfg(feature = "storybook")]
     pub(in crate::ui) fn preview_send(&mut self) {
-        let book = self
-            .books
+        let thread_state = self
+            .threads_by_comparison
             .entry((248, String::new(), String::new()))
             .or_default();
-        let mut draft = ReviewDraft::from_lines("src/nav.rs", 1, 1, SourceSide::After);
+        let mut draft = InlineDraft::from_lines("src/nav.rs", 1, 1, SourceSide::After);
         draft.body = "Can we keep the previous shortcut as an alias?".into();
         draft.delivery = crate::shell::Delivery::Sending;
-        book.draft = Some(draft);
-        book.shortcut(crate::ui::nav::NavKey::J);
+        thread_state.draft = Some(draft);
+        thread_state.shortcut(crate::ui::nav::NavKey::J);
     }
 
     #[cfg(test)]
     pub(in crate::ui) fn open_zen_draft_for_test(&mut self) {
         let key = (248, "base".to_string(), "head".to_string());
-        self.active_book = Some(key.clone());
-        let book = self.books.entry(key).or_default();
-        book.draft = Some(ReviewDraft::from_lines(
+        self.active_comparison_key = Some(key.clone());
+        let thread_state = self.threads_by_comparison.entry(key).or_default();
+        thread_state.draft = Some(InlineDraft::from_lines(
             "src/nav.rs",
             1,
             2,
             SourceSide::After,
         ));
-        book.start_visual();
+        thread_state.start_visual();
     }
 
-    pub(in crate::ui) fn draft_for_path(&self, path: &str) -> Option<&ReviewDraft> {
-        let book = self.books.get(self.active_book.as_ref()?)?;
-        book.draft
+    pub(in crate::ui) fn draft_for_path(&self, path: &str) -> Option<&InlineDraft> {
+        let thread_state = self
+            .threads_by_comparison
+            .get(self.active_comparison_key.as_ref()?)?;
+        thread_state
+            .draft
             .as_ref()
             .filter(|d| d.path == path)
-            .or_else(|| book.parked.get(path))
+            .or_else(|| thread_state.parked.get(path))
     }
 
     pub(in crate::ui) fn zen_composer_mode(&self) -> Option<crate::shell::ComposerMode> {
-        let draft = self.books.get(self.active_book.as_ref()?)?.draft.as_ref()?;
+        let draft = self
+            .threads_by_comparison
+            .get(self.active_comparison_key.as_ref()?)?
+            .draft
+            .as_ref()?;
         (draft.source == crate::shell::DraftSource::Zen
             && draft.delivery != crate::shell::Delivery::Sending)
             .then_some(draft.mode)
     }
 
     pub(in crate::ui) fn annotation_key(&mut self, key: crate::ui::nav::NavKey) -> bool {
-        self.active_book
+        self.active_comparison_key
             .as_ref()
-            .and_then(|id| self.books.get_mut(id))
-            .is_some_and(|book| book.shortcut(key))
+            .and_then(|id| self.threads_by_comparison.get_mut(id))
+            .is_some_and(|thread_state| thread_state.shortcut(key))
     }
 
     pub(super) fn pointer(&mut self, ui: &egui::Ui) -> Option<GutterDrag> {
@@ -663,12 +699,13 @@ impl PatchState {
 
     pub(in crate::ui) fn retain_reviews(&mut self, allowed: impl Fn(u64) -> bool) {
         self.recent.clear();
-        self.books.retain(|(n, _, _), _| allowed(*n));
+        self.threads_by_comparison
+            .retain(|(n, _, _), _| allowed(*n));
     }
 
     pub(in crate::ui) fn for_refresh(&mut self) -> Self {
         Self {
-            books: std::mem::take(&mut self.books),
+            threads_by_comparison: std::mem::take(&mut self.threads_by_comparison),
             ..Self::default()
         }
     }
@@ -678,13 +715,13 @@ impl PatchState {
             self.clear_document();
         }
         self.recent.retain(|entry| entry.pull != pull);
-        self.books.retain(|(n, _, _), _| *n != pull);
+        self.threads_by_comparison.retain(|(n, _, _), _| *n != pull);
     }
 }
 
 #[test]
-fn review_drafts_follow_the_file_and_revision() {
-    let mut book = Book::default();
+fn inline_drafts_follow_the_file_and_revision() {
+    let mut thread_state = PrThreadState::default();
     let a = AnnotationSource {
         path: "a.rs",
         before_path: "old.rs",
@@ -704,15 +741,21 @@ fn review_drafts_follow_the_file_and_revision() {
             side: 0,
         })
     };
-    book.select(drag(), &a, DiffMode::Unified, crate::ui::NavMode::Off);
-    let draft = book.draft.as_mut().unwrap();
+    thread_state.select(drag(), &a, DiffMode::Unified, crate::ui::NavMode::Off);
+    let draft = thread_state.draft.as_mut().unwrap();
     assert_eq!(draft.source_side, SourceSide::After);
     draft.body = "unfinished".into();
-    book.select(drag(), &b, DiffMode::Split, crate::ui::NavMode::Off);
-    book.select(None, &a, DiffMode::Split, crate::ui::NavMode::Off);
-    assert_eq!(book.draft.as_ref().unwrap().body, "unfinished");
-    assert_eq!(book.span(a.path, None, DiffMode::Split), Some((1, 1, 2)));
-    assert_eq!(book.span(a.path, None, DiffMode::Unified), Some((0, 1, 2)));
+    thread_state.select(drag(), &b, DiffMode::Split, crate::ui::NavMode::Off);
+    thread_state.select(None, &a, DiffMode::Split, crate::ui::NavMode::Off);
+    assert_eq!(thread_state.draft.as_ref().unwrap().body, "unfinished");
+    assert_eq!(
+        thread_state.span(a.path, None, DiffMode::Split),
+        Some((1, 1, 2))
+    );
+    assert_eq!(
+        thread_state.span(a.path, None, DiffMode::Unified),
+        Some((0, 1, 2))
+    );
 }
 
 #[cfg(test)]
@@ -723,7 +766,7 @@ impl PatchState {
         before_oid: &str,
         after_oid: &str,
     ) -> Option<&ReviewComment> {
-        self.books
+        self.threads_by_comparison
             .get(&(pull, before_oid.into(), after_oid.into()))?
             .comments
             .first()
@@ -733,7 +776,7 @@ impl PatchState {
 #[test]
 fn zen_hunk_actions_target_review_while_split_is_closing() {
     use crate::ui::{NavMode, nav::NavState};
-    let mut book = Book::default();
+    let mut thread_state = PrThreadState::default();
     let source = AnnotationSource {
         path: "a.rs",
         before_path: "old.rs",
@@ -742,15 +785,15 @@ fn zen_hunk_actions_target_review_while_split_is_closing() {
     };
     let mut nav = NavState::default();
     nav.adopt_line_selection(5, 7);
-    book.select_navigation(
+    thread_state.select_navigation(
         &mut nav,
-        &mut Some((crate::shell::ComposerMode::Review, None)),
+        &mut Some((crate::shell::ComposerMode::ReviewComment, None)),
         None,
         &source,
         DiffMode::Split,
         NavMode::Zen,
     );
-    let draft = book.draft.unwrap();
+    let draft = thread_state.draft.unwrap();
     assert_eq!(draft.source_side, SourceSide::After);
     assert!(
         draft
@@ -762,7 +805,7 @@ fn zen_hunk_actions_target_review_while_split_is_closing() {
 #[test]
 fn zen_gutter_keeps_navigation_on_a_typed_draft() {
     use crate::ui::{NavMode, nav::NavState};
-    let mut book = Book::default();
+    let mut thread_state = PrThreadState::default();
     let mut nav = NavState::default();
     let source = AnnotationSource {
         path: "a.rs",
@@ -770,13 +813,13 @@ fn zen_gutter_keeps_navigation_on_a_typed_draft() {
         before_oid: "base",
         after_oid: "head",
     };
-    let select = |book: &mut Book, nav: &mut NavState, side, anchor, head| {
-        book.select_navigation(
+    let select = |thread_state: &mut PrThreadState, nav: &mut NavState, side, anchor, head| {
+        thread_state.select_navigation(
             nav,
             &mut None,
             Some((
                 GutterDrag { anchor, head, side },
-                crate::shell::ComposerMode::Ask,
+                crate::shell::ComposerMode::AskAi,
             )),
             &source,
             DiffMode::Split,
@@ -784,32 +827,35 @@ fn zen_gutter_keeps_navigation_on_a_typed_draft() {
         );
     };
     nav.adopt_line_selection(10, 12);
-    select(&mut book, &mut nav, 0, 2, 2);
+    select(&mut thread_state, &mut nav, 0, 2, 2);
     assert_eq!(
         nav.line_target(),
         Some((crate::ui::nav::ZenDiffView::SplitBefore, 2, 2))
     );
-    let draft = book.draft.as_ref().expect("click opens the line editor");
-    assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
+    let draft = thread_state
+        .draft
+        .as_ref()
+        .expect("click opens the line editor");
+    assert_eq!(draft.mode, crate::shell::ComposerMode::AskAi);
     assert_eq!(draft.source_side, SourceSide::Before);
     assert_eq!((draft.start_line, draft.end_line), (2, 2));
-    assert!(book.flags.draft_focus);
+    assert!(thread_state.flags.draft_focus);
     // An empty selection outside a review hunk can be replaced by another drag.
-    select(&mut book, &mut nav, 1, 8, 10);
-    book.set_delivery(super::ReviewAccess::Pull);
-    book.threads.range_status = crate::ui::review::RangeStatus::Outside;
-    select(&mut book, &mut nav, 0, 2, 5);
+    select(&mut thread_state, &mut nav, 1, 8, 10);
+    thread_state.set_delivery(super::ReviewAccess::PendingOrImmediate);
+    thread_state.threads.range_status = crate::ui::inline_annotations::RangeStatus::Outside;
+    select(&mut thread_state, &mut nav, 0, 2, 5);
     assert_eq!(
-        book.draft.as_ref().unwrap().mode,
-        crate::shell::ComposerMode::Ask
+        thread_state.draft.as_ref().unwrap().mode,
+        crate::shell::ComposerMode::AskAi
     );
-    assert!(book.flags.draft_focus);
-    book.threads.range_status = crate::ui::review::RangeStatus::Inline;
-    let draft = book.draft.as_mut().unwrap();
+    assert!(thread_state.flags.draft_focus);
+    thread_state.threads.range_status = crate::ui::inline_annotations::RangeStatus::Inline;
+    let draft = thread_state.draft.as_mut().unwrap();
     draft.body = "keep".into();
     let editor = draft.editor;
-    select(&mut book, &mut nav, 1, 10, 13);
-    let draft = book.draft.unwrap();
+    select(&mut thread_state, &mut nav, 1, 10, 13);
+    let draft = thread_state.draft.unwrap();
     assert_eq!(draft.editor, editor);
     assert_eq!(draft.body, "keep");
     assert_eq!((draft.start_line, draft.end_line), (2, 5));
@@ -821,7 +867,7 @@ fn zen_gutter_keeps_navigation_on_a_typed_draft() {
 fn zen_tabs_never_hide_a_typed_pr_draft() {
     use crate::shell::ComposerMode;
     use crate::ui::{NavMode, nav::NavKey};
-    let mut book = Book::default();
+    let mut thread_state = PrThreadState::default();
     let source = AnnotationSource {
         path: "a.rs",
         before_path: "a.rs",
@@ -833,32 +879,41 @@ fn zen_tabs_never_hide_a_typed_pr_draft() {
         head: 2,
         side: 0,
     };
-    book.select(Some(drag), &source, DiffMode::Split, NavMode::Zen);
-    assert_eq!(book.draft.as_ref().unwrap().mode, ComposerMode::Idle);
-    assert!(book.shortcut(NavKey::Tab));
-    assert_eq!(book.draft.as_ref().unwrap().mode, ComposerMode::Ask);
-    assert!(book.shortcut(NavKey::Tab));
-    assert_eq!(book.draft.as_ref().unwrap().mode, ComposerMode::Review);
-    book.draft.as_mut().unwrap().body = "keep".into();
-    assert!(book.shortcut(NavKey::Tab));
-    book.select(None, &source, DiffMode::Split, NavMode::Off);
-    let draft = book.draft.unwrap();
+    thread_state.select(Some(drag), &source, DiffMode::Split, NavMode::Zen);
+    assert_eq!(
+        thread_state.draft.as_ref().unwrap().mode,
+        ComposerMode::Idle
+    );
+    assert!(thread_state.shortcut(NavKey::Tab));
+    assert_eq!(
+        thread_state.draft.as_ref().unwrap().mode,
+        ComposerMode::AskAi
+    );
+    assert!(thread_state.shortcut(NavKey::Tab));
+    assert_eq!(
+        thread_state.draft.as_ref().unwrap().mode,
+        ComposerMode::ReviewComment
+    );
+    thread_state.draft.as_mut().unwrap().body = "keep".into();
+    assert!(thread_state.shortcut(NavKey::Tab));
+    thread_state.select(None, &source, DiffMode::Split, NavMode::Off);
+    let draft = thread_state.draft.unwrap();
     assert_ne!(draft.mode, ComposerMode::Idle);
     assert_eq!(draft.body, "keep");
     assert_eq!((draft.start_line, draft.end_line), (2, 5));
 }
 
 #[test]
-fn reselect_after_failed_line_comment_preserves_the_review_draft() {
-    let mut book = Book::default();
+fn reselect_after_failed_line_comment_preserves_the_inline_draft() {
+    let mut thread_state = PrThreadState::default();
     let source = AnnotationSource {
         path: "nav.rs",
         before_path: "nav.rs",
         before_oid: "base",
         after_oid: "head",
     };
-    let select = |book: &mut Book, anchor, head| {
-        book.select(
+    let select = |thread_state: &mut PrThreadState, anchor, head| {
+        thread_state.select(
             Some(GutterDrag {
                 anchor,
                 head,
@@ -869,11 +924,11 @@ fn reselect_after_failed_line_comment_preserves_the_review_draft() {
             crate::ui::NavMode::Off,
         );
     };
-    select(&mut book, 818, 831);
-    let draft = book.draft.as_mut().unwrap();
+    select(&mut thread_state, 818, 831);
+    let draft = thread_state.draft.as_mut().unwrap();
     draft.body = "test".into();
     draft.delivery = crate::shell::Delivery::Failed("Select just the deletion".into());
-    book.select_hunk(
+    thread_state.select_hunk(
         &mut crate::ui::nav::NavState::default(),
         (
             GutterDrag {
@@ -881,17 +936,17 @@ fn reselect_after_failed_line_comment_preserves_the_review_draft() {
                 head: 6,
                 side: 1,
             },
-            crate::shell::ComposerMode::Ask,
+            crate::shell::ComposerMode::AskAi,
         ),
         &source,
         DiffMode::Split,
         crate::ui::NavMode::Off,
     );
-    let saved = book.draft.as_ref().unwrap();
+    let saved = thread_state.draft.as_ref().unwrap();
     assert_eq!((saved.start_line, saved.end_line), (818, 831));
     assert!(matches!(saved.delivery, crate::shell::Delivery::Failed(_)));
-    select(&mut book, 828, 823);
-    let draft = book.draft.unwrap();
+    select(&mut thread_state, 828, 823);
+    let draft = thread_state.draft.unwrap();
     assert_eq!(draft.body, "test");
     assert_eq!((draft.start_line, draft.end_line), (823, 828));
     assert_eq!(draft.delivery, crate::shell::Delivery::Ready);
@@ -902,24 +957,34 @@ fn accepting_a_suggestion_reanchors_the_text_without_sending_it() {
     let mut viewer = PatchState::default();
     let key = (122, "base".to_string(), "head".to_string());
     let path = "src/ui/app/nav.rs";
-    viewer.active_book = Some(key.clone());
-    let mut draft = ReviewDraft::from_lines(path, 1943, 1955, SourceSide::After);
+    viewer.active_comparison_key = Some(key.clone());
+    let mut draft = InlineDraft::from_lines(path, 1943, 1955, SourceSide::After);
     draft.body = "abc".into();
     draft.delivery = crate::shell::Delivery::Failed("could not be resolved".into());
-    viewer.books.entry(key.clone()).or_default().draft = Some(draft);
+    viewer
+        .threads_by_comparison
+        .entry(key.clone())
+        .or_default()
+        .draft = Some(draft);
     let ctx = egui::Context::default();
     viewer.review_suggestion(&ctx, path, None, |_| {
-        (crate::ui::review::RangeStatus::Outside, Some((1944, 1953)))
+        (
+            crate::ui::inline_annotations::RangeStatus::Outside,
+            Some((1944, 1953)),
+        )
     });
-    let book = viewer.books.get_mut(&key).unwrap();
-    assert_eq!(book.draft.as_ref().unwrap().start_line, 1943);
+    let thread_state = viewer.threads_by_comparison.get_mut(&key).unwrap();
+    assert_eq!(thread_state.draft.as_ref().unwrap().start_line, 1943);
     viewer.nav.adopt_line_selection(1943, 1955);
-    book.threads.use_suggestion = true;
+    thread_state.threads.use_suggestion = true;
     viewer.review_suggestion(&ctx, path, None, |_| {
-        (crate::ui::review::RangeStatus::Outside, Some((1944, 1953)))
+        (
+            crate::ui::inline_annotations::RangeStatus::Outside,
+            Some((1944, 1953)),
+        )
     });
     assert_eq!(viewer.nav.visual_line_range(), Some((1944, 1953)));
-    let draft = viewer.books[&key].draft.as_ref().unwrap();
+    let draft = viewer.threads_by_comparison[&key].draft.as_ref().unwrap();
     assert_eq!((draft.start_line, draft.end_line), (1944, 1953));
     assert_eq!(
         draft.address,
@@ -941,9 +1006,9 @@ fn second_selection_while_sending_keeps_both_drafts_on_failure() {
         before_oid: "base",
         after_oid: "head",
     };
-    let book = viewer.books.entry(key.clone()).or_default();
-    let select = |book: &mut Book, line| {
-        book.select(
+    let thread_state = viewer.threads_by_comparison.entry(key.clone()).or_default();
+    let select = |thread_state: &mut PrThreadState, line| {
+        thread_state.select(
             Some(GutterDrag {
                 anchor: line,
                 head: line,
@@ -954,20 +1019,20 @@ fn second_selection_while_sending_keeps_both_drafts_on_failure() {
             crate::ui::NavMode::Off,
         );
     };
-    select(book, 1);
-    let first = book.draft.as_mut().unwrap();
+    select(thread_state, 1);
+    let first = thread_state.draft.as_mut().unwrap();
     first.body = "first".into();
     first.delivery = Delivery::Sending;
     let editor = first.editor;
-    select(book, 8);
-    let second = book.draft.as_mut().unwrap();
+    select(thread_state, 8);
+    let second = thread_state.draft.as_mut().unwrap();
     assert_eq!(second.start_line, 8);
     second.body = "second".into();
     viewer.delivery(editor, Some(Delivery::Failed("retry".into())));
-    let book = viewer.books.get_mut(&key).unwrap();
-    assert_eq!(book.draft.take().unwrap().body, "second");
-    book.select(None, &source, DiffMode::Unified, crate::ui::NavMode::Off);
-    let retry = book.draft.as_ref().unwrap();
+    let thread_state = viewer.threads_by_comparison.get_mut(&key).unwrap();
+    assert_eq!(thread_state.draft.take().unwrap().body, "second");
+    thread_state.select(None, &source, DiffMode::Unified, crate::ui::NavMode::Off);
+    let retry = thread_state.draft.as_ref().unwrap();
     assert_eq!(retry.body, "first");
     assert!(matches!(retry.delivery, Delivery::Failed(_)));
 }

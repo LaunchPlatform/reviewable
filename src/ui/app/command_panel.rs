@@ -561,14 +561,14 @@ mod tests {
     }
 
     #[test]
-    fn opening_the_panel_keeps_command_enter_out_of_the_review_draft() {
+    fn opening_the_panel_keeps_command_enter_out_of_the_inline_draft() {
         use crate::diff::SourceSide;
-        use crate::shell::{Delivery, ReviewDraft};
-        use crate::ui::review::{self, RangeStatus};
+        use crate::shell::{Delivery, InlineDraft};
+        use crate::ui::inline_annotations::{self, RangeStatus};
 
         let ctx = egui::Context::default();
         let mut app = ReviewApp::new(None);
-        let mut draft = ReviewDraft::from_lines("f", 1, 1, SourceSide::After);
+        let mut draft = InlineDraft::from_lines("f", 1, 1, SourceSide::After);
         draft.delivery = Delivery::Ready;
         draft.body = "Unfinished".into();
         let mut focus = true;
@@ -584,13 +584,13 @@ mod tests {
             };
             let mut output = ctx.run_ui(input, |ui| {
                 app.take_command_panel_shortcut(ui.ctx());
-                submitted |= review::composer(
+                submitted |= inline_annotations::composer(
                     ui,
                     &mut draft,
                     &mut focus,
                     &mut None,
                     RangeStatus::Inline,
-                    crate::ui::review::Posting::ReviewOrDirect,
+                    crate::ui::inline_annotations::Posting::PendingOrImmediate,
                 )
                 .is_some();
             });

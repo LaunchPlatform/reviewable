@@ -1,7 +1,7 @@
 //! Route shared editor interactions to the two comparison blobs only.
 use super::{ComparisonIndexes, PatchNavigation, PatchState};
 use crate::symbols::{ReferenceLookup, SymbolIndex, SymbolMark};
-use crate::ui::context::widgets::Tab;
+use crate::ui::context::widgets::ToolTab;
 use crate::ui::{
     Center, Cmd, CursorInfo, EdgeCursor, Hover, IdentHit, SymbolPin, app, call_path,
     context::panel::{self, ContextEvent, ContextPane, ContextUiState},
@@ -326,7 +326,7 @@ impl PatchState {
     pub(super) fn follow_link(
         &mut self,
         event: &ContextEvent,
-        tab: Tab,
+        tab: ToolTab,
         state: &mut ContextUiState,
         current: &str,
     ) -> bool {
@@ -347,13 +347,13 @@ impl PatchState {
                 ..
             } if current != path
                 && match tab {
-                    Tab::Paths => self.panes.current_path.is_some(),
-                    Tab::References => self
+                    ToolTab::CallPaths => self.panes.current_path.is_some(),
+                    ToolTab::References => self
                         .panes
                         .current_refs
                         .as_ref()
                         .is_some_and(|list| &list.address == address),
-                    Tab::Chat(_) => false,
+                    ToolTab::Chat(_) => false,
                 } =>
             {
                 (ContextPane::Current, path.clone(), *line, None)
@@ -395,7 +395,7 @@ impl PatchState {
         self.go_to(current, pane, &path, line, span, None);
         if pane == ContextPane::Current
             && current != path
-            && tab == Tab::References
+            && tab == ToolTab::References
             && let Some(PatchNavigation::File { file, .. }) = &self.navigation
         {
             self.interactions.reference_jump = Some(file.clone());

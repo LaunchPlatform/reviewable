@@ -1,5 +1,5 @@
 //! The model can propose text. The host alone supplies paths, revisions and offsets.
-use super::{Location, Range, State, Status, motion};
+use super::{Location, Range, RequestStatus, State, motion};
 use crate::ui::kit;
 use crate::ui::kit::AnnotationKind;
 use serde::{Deserialize, Serialize};
@@ -88,7 +88,7 @@ impl Proposal {
             self.start_scalar_offset.saturating_add(1)
         ));
         ui.monospace(&self.quote);
-        crate::ui::review::thread::body_text(ui, &self.note);
+        crate::ui::inline_annotations::thread::body_text(ui, &self.note);
     }
     pub(super) fn card(&self, ui: &mut egui::Ui) -> bool {
         AnnotationKind::Ai
@@ -183,7 +183,7 @@ pub(super) fn replacement(args: &serde_json::Value, current: &str) -> Option<Str
     (args.as_object()?.len() == 1 && valid_note(text) && text != current).then(|| text.to_owned())
 }
 
-impl super::Note {
+impl super::LocalNote {
     pub(super) fn revision_option(&mut self, ui: &mut egui::Ui) {
         if self.annotation.is_none() || self.input.model.is_none() {
             self.revision_target = None;
@@ -249,27 +249,32 @@ impl super::Note {
 
 impl State {
     pub(super) fn replace_annotation(&mut self, id: u64) {
-        let Some(m) = self.book.message(id) else {
+        let Some(m) = self.chat_and_notes.turn(id) else {
             return;
         };
-        let (Some(thread), Some(r)) = (m.thread, &m.revision) else {
+        let (Some(note_key), Some(r)) = (m.note_key, &m.revision) else {
             return;
         };
         let Some(text) = r.replacement.clone() else {
             return;
         };
-        if r.applied || m.status != Status::Complete {
+        if r.applied || m.status != RequestStatus::Complete {
             return;
         }
         let version = r.version;
         let model = m.model;
-        let Some(n) = self.book.notes.iter_mut().find(|n| n.key == thread) else {
+        let Some(n) = self
+            .chat_and_notes
+            .notes
+            .iter_mut()
+            .find(|n| n.key == note_key)
+        else {
             return;
         };
         let doc = &n.location.document;
         let notice = if n.versions.len() != version {
             Some("This note has changed. Request a revision of the current version.")
-        } else if self.book.models.find(model).is_none()
+        } else if self.chat_and_notes.models.find(model).is_none()
             || n.dismissed
             || !self
                 .document
@@ -280,13 +285,13 @@ impl State {
         } else if n.change_text(text) {
             self.dirty = true;
             n.collapsed = false;
-            self.reveal_code = Some(thread);
+            self.reveal_code = Some(note_key);
             self.jump = Some(n.location.clone());
             None
         } else {
             return;
         };
-        if let Some(m) = self.book.message(id) {
+        if let Some(m) = self.chat_and_notes.turn(id) {
             m.annotation_notice = notice;
             if let Some(r) = &mut m.revision {
                 r.applied = notice.is_none();
@@ -297,27 +302,27 @@ impl State {
 
 impl State {
     pub(super) fn pin(&mut self, id: u64, index: usize) {
-        let Some(m) = self.book.message(id) else {
+        let Some(m) = self.chat_and_notes.turn(id) else {
             return;
         };
-        let (Some(thread), Some(proposal)) = (m.thread, m.proposals.get(index).cloned()) else {
+        let (Some(note_key), Some(proposal)) = (m.note_key, m.proposals.get(index).cloned()) else {
             return;
         };
         let model = m.model;
-        if m.status != Status::Complete {
+        if m.status != RequestStatus::Complete {
             return;
         }
-        let Some(parent) = self.book.notes.iter().find(|n| n.key == thread) else {
+        let Some(parent) = self.chat_and_notes.notes.iter().find(|n| n.key == note_key) else {
             return;
         };
         let doc = &parent.location.document;
-        if self.book.models.find(model).is_none()
+        if self.chat_and_notes.models.find(model).is_none()
             || !self
                 .document
                 .as_ref()
                 .is_some_and(|d| d.matches(doc) && d.before_path == doc.before_path)
         {
-            if let Some(m) = self.book.message(id) {
+            if let Some(m) = self.chat_and_notes.turn(id) {
                 m.annotation_notice =
                     Some("Return to the original source with the model enabled to show this note.");
             }
@@ -328,7 +333,7 @@ impl State {
             lines: Some(proposal.lines.clone()),
         };
         let existing = self
-            .book
+            .chat_and_notes
             .notes
             .iter()
             .find(|n| {
@@ -341,18 +346,18 @@ impl State {
                     && n.location.document.before_path == doc.before_path
             })
             .map(|n| n.key);
-        let key = existing.unwrap_or_else(|| self.book.note(location.clone()));
-        if let Some(n) = self.book.notes.iter_mut().find(|n| n.key == key) {
+        let key = existing.unwrap_or_else(|| self.chat_and_notes.note(location.clone()));
+        if let Some(n) = self.chat_and_notes.notes.iter_mut().find(|n| n.key == key) {
             if n.annotation.is_none() {
                 n.editing = false;
-                n.input.model = self.book.models.selection(model);
+                n.input.model = self.chat_and_notes.models.selection(model);
                 n.created = Some(jiff::Timestamp::now());
                 n.annotation = Some(proposal);
             }
             n.collapsed = false;
             n.dismissed = false;
         }
-        if let Some(m) = self.book.message(id) {
+        if let Some(m) = self.chat_and_notes.turn(id) {
             m.annotation_notice = None;
         }
         self.entry = Some((key, motion::Entry::Restored));
@@ -369,9 +374,9 @@ pub(in crate::ui) fn example(
 ) {
     let p=Proposal{lines:Range{source_side:Some(crate::diff::SourceSide::After),start:8,end:8},start_scalar_offset:10,quote:"cache.take()".into(),note:"Takes the current value and leaves the slot empty. Check what the next read should return.".into()};
     let id = ui.make_persistent_id("pinned");
-    if p.card(ui) && ui.data(|d| d.get_temp::<super::Note>(id).is_none()) {
-        let mut book = super::Book::default();
-        book.note(Location {
+    if p.card(ui) && ui.data(|d| d.get_temp::<super::LocalNote>(id).is_none()) {
+        let mut chat_and_notes = super::ChatAndNoteState::default();
+        chat_and_notes.note(Location {
             document: super::Document {
                 repo: "example".into(),
                 view: crate::ui::fixtures::view("cache.rs", super::ViewKind::File, 8, "cache"),
@@ -381,7 +386,7 @@ pub(in crate::ui) fn example(
             },
             lines: Some(p.lines.clone()),
         });
-        let mut note = book.notes.remove(0);
+        let mut note = chat_and_notes.notes.remove(0);
         note.created = Some(jiff::Timestamp::now());
         note.annotation = Some(p);
         note.input.model = Some(super::ModelSelection::Api {
@@ -389,14 +394,14 @@ pub(in crate::ui) fn example(
         });
         ui.data_mut(|d| d.insert_temp(id, note));
     }
-    if let Some(mut note) = ui.data(|d| d.get_temp::<super::Note>(id)) {
+    if let Some(mut note) = ui.data(|d| d.get_temp::<super::LocalNote>(id)) {
         ui.separator();
         let (line, column) = source(ui);
         ui.scope_builder(column, |ui| {
             AnnotationKind::Ai.show(ui, |ui| {
-                use crate::ui::review::thread;
+                use crate::ui::inline_annotations::thread;
                 let actions = kit::HoverActions::for_card(ui);
-                AnnotationKind::Ai.heading(ui, "Agent note");
+                AnnotationKind::Ai.heading(ui, "Local note");
                 note.show_annotation(ui);
                 thread::ai_footer(
                     ui,

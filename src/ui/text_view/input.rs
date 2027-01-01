@@ -112,15 +112,15 @@ impl crate::ui::ReviewApp {
         if self
             .draft
             .as_ref()
-            .is_some_and(crate::shell::ReviewDraft::has_text)
+            .is_some_and(crate::shell::InlineDraft::has_text)
         {
-            self.review_flags.draft_scroll = true;
-            self.review_flags.draft_focus = true;
+            self.inline_draft_flags.draft_scroll = true;
+            self.inline_draft_flags.draft_focus = true;
             return;
         }
         let mut draft =
-            crate::shell::ReviewDraft::from_lines(&path, drag.anchor, drag.head, origin);
-        draft.mode = action.unwrap_or_else(|| crate::ui::review::initial_mode(ctx));
+            crate::shell::InlineDraft::from_lines(&path, drag.anchor, drag.head, origin);
+        draft.mode = action.unwrap_or_else(|| crate::ui::inline_annotations::initial_mode(ctx));
         self.pin_review_address(&mut draft);
         if self.nav_mode == crate::ui::NavMode::Zen {
             // A plain file stays unified even when Split is the saved diff preference.
@@ -137,8 +137,8 @@ impl crate::ui::ReviewApp {
                 .set_composer_mode(draft.mode, None, self.frame_time);
         }
         self.draft = Some(draft);
-        self.review_flags.draft_scroll = true;
-        self.review_flags.draft_focus = true;
+        self.inline_draft_flags.draft_scroll = true;
+        self.inline_draft_flags.draft_focus = true;
     }
 
     fn sync_code_view_key(&mut self) {
