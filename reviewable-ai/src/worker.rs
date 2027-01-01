@@ -322,6 +322,9 @@ impl Process {
             // Check the approved file after all potentially slow setup.
             verify(&binary)?;
             paths.check()?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(CANCELLED);
+            }
             command.spawn().map_err(|_| LAUNCH)?
         };
         #[cfg(windows)]
@@ -630,3 +633,24 @@ fn validate(value: &Value) -> Result<()> {
 
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_cancel_during_verification_prevents_spawn() {
+    let temp = tempfile::tempdir().unwrap();
+    let exe = temp.path().join("codex.exe");
+    std::fs::write(&exe, "invalid executable").unwrap();
+    let cancel = AtomicBool::new(false);
+    let result = Process::launch_checked(
+        Agent::Codex,
+        &exe,
+        &Checkout::default(),
+        &cancel,
+        None,
+        |_| {
+            cancel.store(true, Ordering::Relaxed);
+            Ok(())
+        },
+    );
+    assert_eq!(result.unwrap_err(), CANCELLED);
+}

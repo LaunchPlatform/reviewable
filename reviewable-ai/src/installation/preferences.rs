@@ -86,7 +86,16 @@ fn load(dir: &Path, root: &Checkout, agent: Agent) -> Option<Record> {
             return None;
         }
     }
-    let record: Record = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+    let file = fs::File::open(file).ok()?;
+    #[cfg(windows)]
+    if winapi_util::file::information(&file)
+        .ok()?
+        .number_of_links()
+        != 1
+    {
+        return None;
+    }
+    let record: Record = serde_json::from_reader(std::io::BufReader::new(file)).ok()?;
     (record.provider == binary(agent)).then_some(record)
 }
 
@@ -351,5 +360,22 @@ fn windows_approval_survives_reload_until_executable_changes() {
     fs::write(&path, "other").unwrap();
     assert!(!reload().approved());
     clear(&dir, &root, agent).unwrap();
+    assert!(load(&dir, &root, agent).is_none());
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_rejects_hard_linked_approval() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("preferences");
+    let exe = temp.path().join("codex.exe");
+    fs::write(&exe, "offline").unwrap();
+    let root = Checkout::default();
+    let agent = Agent::Codex;
+    let cli = Installation::inspect(agent, exe, &root).unwrap();
+    save(&dir, &cli, &root, &AtomicBool::new(false)).unwrap();
+    let record = dir.join("codex.json");
+    assert!(load(&dir, &root, agent).is_some());
+    fs::hard_link(record, temp.path().join("alias")).unwrap();
     assert!(load(&dir, &root, agent).is_none());
 }

@@ -79,10 +79,15 @@ fn find(
                 ("x64", "x86_64")
             };
             let modules = dir.join("node_modules/@openai");
-            let vendor = format!("codex-win32-{platform}/vendor/{arch}-pc-windows-msvc/codex");
+            let vendor = format!("codex-win32-{platform}/vendor/{arch}-pc-windows-msvc");
+            let nested = modules.join("codex/node_modules/@openai").join(&vendor);
+            let hoisted = modules.join(vendor);
+            // Current packages use bin, older releases use codex.
             [
-                modules.join("codex/node_modules/@openai").join(&vendor),
-                modules.join(vendor),
+                nested.join("bin"),
+                nested.join("codex"),
+                hoisted.join("bin"),
+                hoisted.join("codex"),
             ]
         });
         std::iter::once(dir).chain(package.into_iter().flatten())
@@ -499,7 +504,7 @@ mod windows_tests {
     #[cfg(target_arch = "x86_64")]
     fn windows_discovers_npm_binary_without_executing_shim() {
         let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/codex/codex.exe");
+        let exe = dir.path().join("node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe");
         fs::create_dir_all(exe.parent().unwrap()).unwrap();
         fs::write(&exe, "offline").unwrap();
         fs::write(dir.path().join("codex.cmd"), "exit").unwrap();
