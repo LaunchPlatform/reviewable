@@ -1,6 +1,6 @@
 # Reviewable terminology review
 
-Proposal against `6a38b430`. The [glossary](../GLOSSARY.md) is for everyday use.
+Proposal against `49c3b300`. The [glossary](../GLOSSARY.md) is for everyday use.
 This report maps current names to candidates for a later refactor. The mappings cover
 the most consequential collisions found in the desktop app, Git and GitHub code,
 `reviewable-ai`, `reviewable-model`, tests, Storybook and product docs. They are
@@ -8,10 +8,10 @@ representative, not an inventory of every occurrence.
 
 ## Decisions to settle first
 
-1. **Reserve Context for inspection.** Use **tool dock** for the whole right region
-   and **tool rail** for the icon strip. This keeps the existing Context and AI labels
-   accurate when both panels are visible or detached.
-2. **Name source versions Original and Reviewed.** Reserve base and head for Git inputs,
+1. **Rename Context to Inspection.** Use **tool dock** for the whole right region
+   and **tool rail** for the icon strip. Use **Inspect** for the rail action and
+   **Inspection** for the panel. “Context” also describes model input and diff lines.
+2. **Name source versions Before and After.** Reserve base and head for Git inputs,
    left and right for geometry. A merge base can differ from the base tip. A single
    pane can present text from either version.
 3. **Classify providers by how Reviewable connects.** Use **direct API provider**
@@ -20,6 +20,20 @@ representative, not an inventory of every occurrence.
 4. **Name writes by destination.** An inline draft, a local note, a pending GitHub
    comment and a published comment have different lifetimes and audiences. This
    distinction matters more than how similar their cards look.
+
+## UI wording to change with the code
+
+| Where | Current wording | Proposed wording |
+| --- | --- | --- |
+| [Zen map](../src/ui/nav/state.rs) | Split left - Original, Split right - Review | Split left · Before, Split right · After. Keep the short revision ID. |
+| [Review threads](../src/ui/review/thread.rs) and [AI notes](../src/ui/context/annotations.rs) | Original line, Original, Reviewed | Before or After beside the line number. Use “Show line on the Before side in Split” for the action. |
+| [Command panel](../src/ui/command_panel.rs), [console](../src/ui/context/console.rs), errors and [stories](../src/ui/stories/ai.rs) | Agent console | AI request console. It shows request diagnostics across chats. |
+| [View menu](../src/ui/project_menu.rs) | Show context | Show tool panels. Use Inspect and AI on the rail. |
+
+Use Before and After only for source versions. Keep “Reviewed with Reviewable”
+for the optional review attribution, “Review” for the PR tab and “Current” for a
+current selection. The [storage audit](stored-terminology.md) identifies labels
+that are also parsed, saved or sent to another service.
 
 ## 1. Window layout and tool ownership
 
@@ -32,18 +46,22 @@ already calls the buttons a rail and treats Context and AI as peers. The shared
 | --- | --- | --- |
 | [layout](../src/ui/app/layout.rs) `ColumnRects`, `ColumnWidths`, `left / center / right` | `WorkspaceRects`, `WorkspaceWidths`, `sidebar / document / tool_dock` | Scope physical columns to the main window. |
 | Same file, `ContextColumn`, `CONTEXT_MIN`, `CONTEXT_COLLAPSED` | `ToolDockMode`, `TOOL_DOCK_MIN`, `TOOL_RAIL_WIDTH` | AI alone uses the same layout. |
-| [window state](../src/ui/mod.rs) `context_width`, `split_ratio`, `git_split_ratio` | `tool_dock_width`, `original_pane_width_share`, `sidebar_upper_height_share` | Three independent dimensions. Keep the existing `sidebar_width`. |
+| [window state](../src/ui/mod.rs) `context_width`, `split_ratio`, `git_split_ratio` | `tool_dock_width`, `before_pane_width_share`, `sidebar_upper_height_share` | Three independent dimensions. Keep the existing `sidebar_width`. |
 | [sidebar](../src/ui/sidebar.rs) `SidebarEvent::GitSplitRatio` | `SidebarEvent::SidebarUpperHeightShare` | The [PR list](../src/ui/pulls/view.rs) and Git tab share the changed-files divider. Check that dragging in either tab updates both. |
-| [panel](../src/ui/context/panel.rs) `ContextUiState`, `dock_ratio`, `stack_ratio` | `ToolDockState`, `top_tool_height_share`, `current_inspection_height_share` | Separate the tool stack from the pair of inspections. Move the last field to inspection layout state when separating owners. |
-| Same file, `ContextLayout::Vertical`, `ContextPane::{Before, Current}` | `InspectionLayout::SideBySide`, `InspectionSide::{Original, Current}` | Current can also be a standalone file. Keep physical `ContextRegion` separate. |
-| [dock](../src/ui/context/dock.rs) `Tool`, `Windows` | `DockTool`, `DetachedTools` | Includes detached Context and AI windows. AI tool calls are unrelated. |
+| [panel](../src/ui/context/panel.rs) `ContextUiState`, `dock_ratio`, `stack_ratio` | `ToolDockState`, `top_tool_height_share`, `after_inspection_height_share` | Separate the tool stack from the pair of inspections. Move the last field to inspection layout state when separating owners. |
+| Same file, `ContextLayout::Vertical`, `ContextPane::{Before, Current}` | `InspectionLayout::SideBySide`, `InspectionSource::{Before, After, File}` | Current can also be a standalone file. Rename physical `ContextRegion` to `InspectionRegion`. |
+| [dock](../src/ui/context/dock.rs) `Tool`, `Windows` | `DockTool`, `DetachedTools` | Includes detached Inspection and AI windows. AI tool calls are unrelated. |
 | [app events](../src/ui/app/events.rs) `show_context`, [panel](../src/ui/context/panel.rs) `ContextEvent` | `show_tool_dock`, then separate `ToolDockEvent` and `InspectionEvent` | Route expand, stack and detach to the dock. Keep symbol jumps with inspection. |
 | [View menu](../src/ui/project_menu.rs) `View::Context`, “Show context” | `View::ToolPanels`, “Show tool panels” | Alt+C controls the shared open state, including when AI is selected. |
 | [quotes](../src/ui/context/quotes.rs) `Origin::ContextPanel` | `Origin::ToolPanel`, “Tool panel” | Position and window identity alone currently group both panels. Label a specific tool only when known. |
 
-**Keep the short user-facing names** Context, AI, Call paths and References.
+Map `Tool::Context` to `DockTool::Inspection`, `ContextPanes` to `InspectionPanes`
+and `ContextTarget` to `InspectionTarget`. Separate the action label from the
+panel title in `Tool::name` callers. Update the detached window, accessible names,
+Storybook selectors and tests together. Keep AI, Call paths and References.
+Avoid replacing `egui::Context`, diff context or model context.
 For a later module move, start with `ui::tool_dock` for shared hosting,
-leave symbol inspection in `ui::context` and move conversations and model setup to
+move symbol inspection to `ui::inspection` and move conversations and model setup to
 `ui::ai`. Moving the entire directory to any one of those names would recreate the collision.
 
 ## 2. Tabs, navigation and search
@@ -55,7 +73,7 @@ leave symbol inspection in `ui::context` and move conversations and model setup 
 | Same file, `InternalPage::Ai`, `InternalPage::Cli` | `AiModels`, `ShellCommand` | These pages configure models and the `revw` launcher respectively. |
 | [window](../src/ui/mod.rs) `Center`, `Session` | `SourceDocument`, `RepositorySession` | The first holds a file, diff or neither. The second owns repository state across document changes. |
 | [tool widgets](../src/ui/context/widgets.rs) `Tab`, `Sessions.selected`, `Sessions.active` | `ToolTab`, `selected_tool_tab`, `active_chat_index` | The selected tab can be References while an inline question goes to a chat. Preserve the remembered inspection separately. |
-| [Zen state](../src/ui/nav/state.rs) `FileView::{Unified, SplitRight, SplitLeft}` | `ZenDiffView::{Unified, SplitReviewed, SplitOriginal}` | Encodes focus as well as layout. Keep `DiffMode::{Unified, Split}` for layout alone and the spatial UI labels for keyboard help. |
+| [Zen state](../src/ui/nav/state.rs) `FileView::{Unified, SplitRight, SplitLeft}` | `ZenDiffView::{Unified, SplitAfter, SplitBefore}` | Encodes focus as well as layout. Keep `DiffMode::{Unified, Split}` for layout alone and the spatial UI labels for keyboard help. |
 | [search widget](../src/ui/global_search.rs) and [worker host](../src/ui/app/project_search.rs) `GlobalSearchState`, `GlobalSearchCmd`, `GlobalSearchProps` | `ProjectSearchState`, `ProjectSearchCmd`, `ProjectSearchProps` | Searches one active tree. Keep Find, command panel and Zen search distinct. |
 
 The [navigation design note](navigation.md) still describes an initial proposal.
@@ -67,7 +85,7 @@ destination, a diff layout or a Zen focus choice.
 
 The strongest counterexample to a global rename is [PR snapshot conversion](../src/ui/pulls/snapshot.rs).
 `Target.branch` receives `Pull.base`, while `Pull.branch` names the head branch.
-The loader then resolves the actual original tree. A single commit uses its first
+The loader then resolves the actual Before tree. A single commit uses its first
 parent or the empty tree. A PR pair requires a merge base. [Local Git comparisons](../src/git/mod.rs)
 also support direct endpoint comparisons.
 
@@ -75,16 +93,16 @@ also support direct endpoint comparisons.
 | --- | --- | --- |
 | [PR metadata](../src/ui/pulls/mod.rs) `Pull.base / branch / head` | `base_branch / head_branch / head_oid` | Keep `base_oid`. A branch name and an object ID have distinct lifetimes. |
 | [fetch](../src/git/review.rs) `Target.branch / base / head` | `PrFetchTarget.base_branch / base_oid / head_oid` | These are the requested inputs. |
-| [PR revisions](../src/ui/pulls/mod.rs) `Revisions.base / head`, [history](../src/shell/history.rs) `DiffEndpoints.before / review` | `original_oid / reviewed_oid` on both | These identify the resolved comparison. Keep separate storage and history types. |
+| [PR revisions](../src/ui/pulls/mod.rs) `Revisions.base / head`, [history](../src/shell/history.rs) `DiffEndpoints.before / review` | `before_oid / after_oid` on both | These identify the resolved comparison. Keep separate storage and history types. |
 | [snapshot](../src/ui/pulls/snapshot.rs) `Checkout`, [PR module](../src/ui/pulls/mod.rs) `Checkout` | `PrComparisonLoader`, `WorkingTreeSummary` | The loader fetches objects without changing the working tree. The other struct describes the local branch and file tree. |
-| [PR source](../src/ui/pulls/context.rs) `Context`, [local source](../src/ui/app/revision.rs) `Sources` | `PrSourceIndexState`, `IndexRevisions` | These select and index source trees. Neither owns the Context panel. |
-| [diff](../src/diff.rs) `DiffSide::{Left, Right}`, [review](../src/shell/review.rs) `LineOrigin::{Base, Review}`, [highlighting](../src/ui/text_view/mod.rs) `HighlightSide::{Old, New}` | Use `SourceSide::{Original, Reviewed}` where the value identifies source ownership | Check conversions at each boundary, especially unified deletions and renamed files. |
+| [PR source](../src/ui/pulls/context.rs) `Context`, [local source](../src/ui/app/revision.rs) `Sources` | `PrSourceIndexState`, `IndexRevisions` | These select and index source trees. Neither owns the Inspection panel. |
+| [diff](../src/diff.rs) `DiffSide::{Left, Right}`, [review](../src/shell/review.rs) `LineOrigin::{Base, Review}`, [highlighting](../src/ui/text_view/mod.rs) `HighlightSide::{Old, New}` | Use `SourceSide::{Before, After}` where the value identifies source ownership | Check conversions at each boundary, especially unified deletions and renamed files. |
 | [selection](../src/ui/mod.rs) `CodeSelection.side`, `LocHit.side` | `display_pane` with `CodePane::{Single, Left, Right}` | Today 0 can mean file, unified or split left. Derive the pane using layout as well as the number. |
 | [parser](../src/diff.rs) `LineKind::Hunk`, `HunkMark.line` | `HunkHeader`, `anchor_line` | A header is metadata. The navigation anchor is a source line. Keep `unified_row` and `split_row` for scrolling. |
 | [AI proposal](../src/ui/context/annotations.rs) `Proposal.column` | `start_scalar_offset` | This offset counts Unicode scalars. [Symbol segments](../reviewable-model/src/address.rs) record bytes. |
 
 **Audit before changing numeric sides.** Compare [pointer input](../src/ui/text_view/input.rs)
-with [the PR composer](../src/ui/text_view/patch/composer.rs). A reviewed PR draft can
+with [the PR composer](../src/ui/text_view/patch/composer.rs). A PR draft on the After side can
 carry 1 even in Unified and map to 0 at paint time. Separate source ownership from
 display placement at the producer. Test a deleted line in Unified, a pure deletion in
 Split, a renamed path and a switch of layout with an active draft.
@@ -145,15 +163,7 @@ a numeric ID was reused. Keep provider-wide CLI permissions separate from per-mo
    Check [comment ranges](../src/ui/pulls/ranges.rs) against GitHub patch hunks, including a selection across two navigation hunks.
    Verify Back and Forward across a PR range, both diff layouts, and a working-tree file.
    Exercise pending and immediate delivery against fixtures.
-4. Rename provider internals, then address public Rust APIs with compatibility
-   aliases or wrappers. Run the offline [history tests](../src/ui/context/history.rs)
-   for disconnected drafts and reordered registrations before splitting model records.
-
-**Compatibility boundary.** Keep existing `reviewable://` routes, symbol addresses,
-GitHub event strings, CLI protocol fields, keyring identities and stable widget IDs.
-Preserve serialized names or add explicit migrations for `context-v3.json`,
-`ai-models.json` and `ai-selection.json`. Cover saved tab variants and indices,
-the positional CLI preferences array, the numeric API selection versus
-`{provider, model}` CLI selection, and the legacy `Messages` protocol alias.
-Test reading pre-rename fixtures before writing new data. A Rust identifier change
-alone gives no reason to change a stored value.
+4. Rename the provider APIs and their callers together. Drop obsolete names and
+   compatibility wrappers. Change the storage readers, writers and fixtures in the
+   same release. Follow the [storage audit](stored-terminology.md) for the reset
+   policy, exact fields, external formats and verification plan.

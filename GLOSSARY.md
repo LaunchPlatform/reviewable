@@ -2,7 +2,7 @@
 
 Proposed vocabulary for issues, agent prompts, design discussions and code review.
 Use the terms in bold to describe the part of the app you want to change.
-See the [rename report](docs/terminology-review.md) for proposed code changes and compatibility risks.
+See the [rename report](docs/terminology-review.md) for code changes and the [storage audit](docs/stored-terminology.md) for settings, exports and external formats.
 
 [Window and tools](#window-and-tools) · [Sources and diffs](#sources-and-diffs) · [Navigation and search](#navigation-and-search) · [AI and models](#ai-panel-and-model-settings) · [Annotations and reviews](#annotations-and-github-reviews)
 
@@ -10,8 +10,8 @@ See the [rename report](docs/terminology-review.md) for proposed code changes an
 
 | If you mean… | Say… |
 | --- | --- |
-| “The right column is too wide” | “Narrow the **tool dock**” or “narrow the **reviewed diff pane**.” |
-| “Move AI above Context” | “Stack the **AI panel** above the **Context panel** in the **tool dock**.” |
+| “The right column is too wide” | “Narrow the **tool dock**” or “narrow the **After diff pane**.” |
+| “Move AI above Context” | “Stack the **AI panel** above the **Inspection panel** in the **tool dock**.” |
 | “Add a button to the right toolbar” | “Add a button to the **tool rail**.” For a control on one panel, name its **panel title bar**. |
 | “Change the context” | Specify **symbol inspection**, **diff context lines** or **model input**. |
 | “Add an AI subscription” | “Add a **CLI provider**” for a new integration, or “enable a **model** from the existing CLI provider.” |
@@ -27,8 +27,8 @@ The order of the two tools can change.
 Navigation sidebar     Document area                       Tool dock
                        Document tabs                       Panels          Tool rail
 Git                    Document toolbar                    ┌─────────────┐
-  Commits              ┌──────────────┬──────────────┐     │ Context     │  Context
-  Changed files        │ Original     │ Reviewed     │     │ Call paths  │  AI
+  Commits              ┌──────────────┬──────────────┐     │ Inspection  │  Inspect
+  Changed files        │ Before       │ After        │     │ Call paths  │  AI
                        │ diff pane    │ diff pane    │     ├─────────────┤
                        │              │              │     │ AI          │
                        └──────────────┴──────────────┘     │ Active chat │
@@ -40,24 +40,27 @@ Git                    Document toolbar                    ┌──────
 | **Navigation sidebar** | Left region. Its **sidebar tabs** are PRs, Git, Files and Search. The **changed-files divider** separates the PR list or commit list from the changed files below. PRs and Git share its position. |
 | **Document area** | Main destination for files, diffs and pages. A **document tab** in the top strip owns a navigation history. The **document toolbar** includes Back and Forward beside the path on source views. |
 | **Tool dock** | Right region including the rail and any docked panels. Drag the **dock boundary** to change its width. Collapsing the dock leaves the rail available. |
-| **Tool rail** | Vertical strip of Context and AI buttons. A button can focus a detached tool window. |
-| **Tool panel** | Either **Context** for local symbol inspection or **AI** for conversations. A **tool stack** shows both panels. Its **tool divider** changes their relative heights. |
+| **Tool rail** | Vertical strip of Inspect and AI buttons. A button can focus a detached tool window. |
+| **Tool panel** | Either **Inspection** for local symbol inspection or **AI** for conversations. A **tool stack** shows both panels. Its **tool divider** changes their relative heights. |
 | **Expand / restore** | Give one panel the main area or return to the previous layout. **Detach / dock** moves a panel into its own native window or back. Closing that window docks the tool again. |
 | **Code viewport** | Visible portion of the source. The **gutter** holds line numbers. The **minimap** shows an overview with a viewport indicator. The **symbol hover toolbar** offers actions for a name. The **hunk toolbar** acts on a change. |
 
-### Context panel
+### Inspection panel
 
+Choose **Inspect** on the tool rail to open **Inspection** (currently “Context”).
+Its tooltip should say “Inspect symbol references and call paths”.
 An **inspection** is the result of looking up a symbol on one source side.
 The **inspection tabs** are **Call paths** and **References**. They retain separate results
 and share the **Show tests** filter. Opening another inspection on one side preserves the other side.
 
-| When both results exist | Original inspection pane | Reviewed inspection pane |
+| When both results exist | Before inspection pane | After inspection pane |
 | --- | --- | --- |
-| Stacked inside Context | Lower | Upper |
-| Side by side in expanded Context | Left | Right |
+| Stacked inside Inspection | Lower | Upper |
+| Side by side in expanded Inspection | Left | Right |
 
-The **inspection divider** adjusts the stacked inspection heights inside Context.
-The **tool divider** above or below Context adjusts the space shared with AI.
+The **inspection divider** adjusts the heights of the Before and After panes.
+The **tool divider** above or below Inspection adjusts the space shared with AI.
+Use **Before** and **After** as pane labels. In the current app, Original means Before, and Review, Reviewed or Current can mean After in a comparison.
 A standalone file uses the current file's inspection without a second revision.
 
 - A **symbol** is a particular declaration or binding. A **definition** is its declaring location. A **reference** is a use resolved to it. Matching text alone can identify several candidates.
@@ -69,24 +72,24 @@ A standalone file uses the current file's inspection without a second revision.
 | Term | Meaning |
 | --- | --- |
 | **Repository / working tree** | A Git repository stores objects and refs. Its working tree contains files on disk. Selecting a **review branch** changes the comparison while the **checked-out branch** stays put. |
-| **Comparison** | Two resolved source trees. The **base branch** and **head branch** are inputs. In a three-dot comparison the **merge base** is the common ancestor used as the original endpoint. |
-| **Original side / reviewed side** | The source before and after the change. Original can mean a merge base, explicit starting revision, parent or empty tree. Reviewed means the selected endpoint, even when it differs from the PR head or local HEAD. |
+| **Comparison** | Two resolved source trees. The **base branch** and **head branch** are inputs. In a three-dot comparison the **merge base** is the common ancestor used as the Before endpoint. |
+| **Before side / After side** | The starting and ending versions in the chosen comparison. These labels describe direction, regardless of commit dates or review progress. Before can mean a merge base, explicit starting revision, parent or empty tree. After means the selected endpoint, even when it differs from the PR head or local HEAD. |
 | **PR snapshot** | Locally available Git data pinned to a PR revision. Files, Search and the command panel can use the PR head, selected commit or range head. Choose **Working tree** for local files. |
 | **File view / diff view** | One source file versus a comparison of versions. A **changed file** belongs to the comparison. A file reached via a definition jump can have an unchanged diff. |
-| **Unified / Split** | Diff layouts. Unified shows the reviewed file with deletion markers that open a deleted-lines popup. Split aligns the original diff pane on the left with the reviewed diff pane on the right. The **diff divider** changes their widths. |
-| **Source side / display pane** | A side tells you which version owns the text. A pane tells you where the app draws it. A deleted line in Unified belongs to the original side even without a left pane. |
+| **Unified / Split** | Diff layouts. Unified shows the file on the After side with deletion markers that open a deleted-lines popup. Split aligns the Before diff pane on the left with the After diff pane on the right. The **diff divider** changes their widths. |
+| **Source side / display pane** | A side tells you which version owns the text. A pane tells you where the app draws it. A deleted line in Unified belongs to the Before side even without a left pane. |
 | **Navigation hunk / patch hunk** | A navigation hunk groups adjacent edits. A patch hunk starts with an `@@` header and can contain multiple edit groups separated by unchanged **context lines**. |
 | **Source line / display row** | A source line is numbered from 1 on a particular side and path. A display row is indexed from 0 in a layout. An alignment gap can occupy a row without a source line. |
 | **Text column** | A position within a source line. Specify the unit in code. Zen tracks grapheme clusters, inline excerpts use half-open Unicode scalar offsets, and symbol addresses use byte offsets. |
 
-For a rename from `old.rs` to `new.rs`, say “open original line 12 in
+For a rename from `old.rs` to `new.rs`, say “open line 12 on the Before side in
 `old.rs`” even if the document tab displays `new.rs`. Include the comparison
 when the same file appears in several tabs.
 
 ## Navigation and search
 
 - A **visit** records a destination in a document tab's **tab history**. Back and Forward restore visits. **Commit history** lists Git commits. **Chat history** reopens conversations and their drafts.
-- An **internal page** has an app route such as `reviewable://settings/ai` for **AI models**. A **source address** identifies a commit or working-tree file and optionally a line, range or symbol. A **view snapshot** holds additional restoration state such as the diff layout.
+- An **internal page** has an app route such as the current `reviewable://settings/ai` for **AI models**. A **source address** identifies a commit or working-tree file and optionally a line, range or symbol. A **view snapshot** holds additional restoration state such as the diff layout.
 - The **PR workspace** is the destination for a pull request. Its **PR tabs** are Overview, Commits and Review. A **PR diff** is a separate file destination within that workspace.
 - **Find** searches loaded text in the focused pane. **Project search** scans the active file tree. The **command panel** opens files, diffs or commands. **Zen search** filters the active navigation list, such as branches, PRs or hunks.
 - **Zen mode** enables keyboard navigation and the **navigation map**. A **level** sets what you move through, such as hunks or lines. At hunk level, **Split left** and **Split right** select focus within Split. At line level, **Lines** and **Free-form** control cursor movement and selection. **Fullscreen** changes the window display independently of panel expansion.
@@ -103,6 +106,7 @@ when the same file appears in several tabs.
 | **CLI connection / model catalog** | A connection gives the window access to the signed-in provider. Its catalog lists available models. Selected models are saved preferences. A selected model must be available on the live connection to be usable. |
 | **Default / last selected model** | A pinned API default takes precedence for new chats. Otherwise the picker follows the last choice. An existing draft can carry its own choice. |
 | **AI tool / tool permission** | An extra lookup such as reading review files or fetching a public URL. Permissions apply per API configuration or CLI provider. Turning lookups off still allows the question and attachments to be sent. |
+| **AI request console** | The current “Agent console” shows request diagnostics. Its session export covers direct requests observed in this window. Chat history lives separately. |
 | **Shell command** | `revw` launches Reviewable. Its installation is separate from CLI provider setup. |
 
 ## Annotations and GitHub reviews
