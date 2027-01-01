@@ -263,14 +263,14 @@ impl StoryState for Thread {
                 thread::provider(ui, crate::ui::kit::AnnotationKind::Review, "Review by");
                 thread::author(ui, "maya", None, None);
             }
-            Part::Body(_) => {
+            Part::Body { .. } => {
                 ui.label("Can we reuse the cached tree here?");
             }
             Part::Replies => {
                 ui.horizontal(|ui| thread::author(ui, "alex", None, None));
                 ui.label("Yes, the key already includes the revision.");
             }
-            Part::Reply(_) | Part::Details(_) => {}
+            Part::Details(_) => {}
         });
         if response.toggle {
             self.0.resolved = !self.0.resolved;

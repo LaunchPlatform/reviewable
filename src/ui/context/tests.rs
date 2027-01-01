@@ -691,7 +691,7 @@ fn annotation_collapse_tracks_the_card_edge_across_reply_states() {
         assert!(
             reply.right() < close.left()
                 && close.right() < toggle.left()
-                && reply.y_range().contains(close.center().y)
+                && (collapsed || reply.top() > close.bottom())
                 && toggle.y_range().contains(close.center().y),
             "misaligned actions at {width}: {reply:?} {toggle:?} {close:?}"
         );
@@ -699,7 +699,13 @@ fn annotation_collapse_tracks_the_card_edge_across_reply_states() {
             let clock = crate::ui::kit::phosphor_icon("clock").unwrap().0;
             let time = bounds(&format!("{clock}just now"));
             let lines = bounds("Lines 103–114");
-            assert!(lines.right() < time.left() && lines.y_range().contains(time.center().y));
+            assert!(reply.left() < 40. && reply.right() < lines.left());
+            if width >= 420. {
+                assert!(reply.y_range().contains(lines.center().y));
+                assert!(lines.right() < time.left() && lines.y_range().contains(time.center().y));
+            } else {
+                assert!(!lines.intersects(time));
+            }
             assert!(time.right() <= width.min(800.));
         }
         let gap = width.min(800.) - toggle.right();
@@ -711,7 +717,7 @@ fn annotation_collapse_tracks_the_card_edge_across_reply_states() {
 }
 
 #[test]
-fn tab_focuses_reply_before_the_other_annotation_actions() {
+fn tab_focuses_the_annotation_reply_without_activating_it() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
     let frame = |key| {
@@ -730,13 +736,12 @@ fn tab_focuses_reply_before_the_other_annotation_actions() {
             |ui| {
                 let actions = crate::ui::kit::HoverActions::for_card(ui);
                 ui.horizontal_wrapped(|ui| {
-                    reply = super::widgets::agent_actions(
+                    reply = super::widgets::agent_reply(
                         ui,
                         actions,
-                        &mut false,
-                        &mut false,
                         crate::ui::review::thread::ReplyButton::Reply,
-                    );
+                    )
+                    .1;
                 });
             },
         )

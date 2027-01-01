@@ -743,16 +743,16 @@ impl Example {
         let mut reply = None;
         let block = AnnotationKind::Ai.show(ui, |ui| {
             let actions = HoverActions::for_card(ui);
-            reply = conversation.header(ui, actions, |ui| {
+            conversation.header(ui, actions, |ui| {
                 ui.label(thread::model_label(ui, EXPLANATION_MODEL)).on_hover_text("Explanation model");
             });
             Collapsed(conversation.collapsed).show_body(ui, |ui| {
-                let tail = match target.side {
+                match target.side {
                     Side::Deleted => thread::body_text(ui, "The old lookup removed the tree, so this return moves it straight to the caller. There’s no tree left in the cache."),
                     Side::Added => explanation(ui, &self.format, &mut self.diagrams),
                 };
-                let tail = conversation.show_turns(ui, tail);
-                thread::ai_footer(ui, tail, actions, Some(conversation.created), |ui| self.view.line_label(ui, target, start));
+                conversation.show_turns(ui);
+                reply = thread::ai_footer(ui, actions, Some(conversation.created), |ui| conversation.reply(ui, actions), |ui| self.view.line_label(ui, target, start));
                 conversation.show_editor(ui, target, previous);
             });
         });
@@ -785,48 +785,41 @@ impl Example {
 }
 
 impl Conversation {
-    fn header(
-        &mut self,
-        ui: &mut Ui,
-        actions: HoverActions,
-        model: impl FnOnce(&mut Ui),
-    ) -> Option<egui::Response> {
-        let mut reply = None;
-
+    fn header(&mut self, ui: &mut Ui, actions: HoverActions, model: impl FnOnce(&mut Ui)) {
         ui.horizontal_wrapped(|ui| {
             ui.set_row_height(24.);
             View::provider(ui, Source::Agent);
             model(ui);
             thread::header_tools(ui, |ui| {
-                let label = if self.mode == Mode::Editing {
-                    thread::ReplyButton::Close
-                } else if self.draft.is_empty() {
-                    thread::ReplyButton::Reply
-                } else {
-                    thread::ReplyButton::Resume
-                };
-                let (button, activated) = crate::ui::context::widgets::agent_buttons(
+                crate::ui::context::widgets::agent_actions(
                     ui,
                     actions,
                     &mut self.collapsed,
                     &mut self.dismissed,
-                    label,
                 );
-                if activated {
-                    self.collapsed = false;
-                    self.mode = if self.mode != Mode::Editing {
-                        Mode::Editing
-                    } else if button.clicked_by(egui::PointerButton::Primary) {
-                        Mode::Read
-                    } else {
-                        Mode::Focus
-                    };
-                } else if self.mode != Mode::Editing && !self.collapsed {
-                    reply = Some(button);
+                if self.collapsed {
+                    self.reply(ui, actions);
                 }
             });
         });
-        reply
+    }
+
+    fn reply(&mut self, ui: &mut Ui, actions: HoverActions) -> Option<egui::Response> {
+        let label = thread::ReplyButton::for_thread(self.mode == Mode::Editing, &self.draft);
+        let (button, activated) = crate::ui::context::widgets::agent_reply(ui, actions, label);
+        if activated {
+            self.collapsed = false;
+            self.mode = if self.mode != Mode::Editing {
+                Mode::Editing
+            } else if button.clicked_by(egui::PointerButton::Primary) {
+                Mode::Read
+            } else {
+                Mode::Focus
+            };
+        } else if self.mode != Mode::Editing && !self.collapsed {
+            return Some(button);
+        }
+        None
     }
 
     fn agent_input(&mut self, ui: &mut Ui, hint: &str) -> (egui::Response, bool) {
@@ -846,7 +839,7 @@ impl Conversation {
         })
     }
 
-    fn show_turns(&self, ui: &mut Ui, mut tail: egui::Rect) -> egui::Rect {
+    fn show_turns(&self, ui: &mut Ui) {
         let mut prior_model = EXPLANATION_MODEL;
         for turn in &self.turns {
             ui.separator();
@@ -855,9 +848,8 @@ impl Conversation {
                 ui.colored_label(green(ui), turn.model);
             }
             prior_model = turn.model;
-            tail = thread::body_text(ui, turn.answer);
+            thread::body_text(ui, turn.answer);
         }
-        tail
     }
 
     fn show_editor(&mut self, ui: &mut Ui, target: Target, previous: Mode) {
@@ -880,7 +872,7 @@ impl Conversation {
     }
 }
 
-fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) -> egui::Rect {
+fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
     match format {
         Format::Walkthrough => {
             ui.label(
@@ -902,9 +894,8 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) -> egu
         Format::Pending => {
             ui.colored_label(accent(ui), "You   Why clone the tree here?");
             crate::ui::context::widgets::pending_reply(ui);
-            egui::Rect::NOTHING
         }
-        Format::Upstream => egui::Rect::NOTHING,
+        Format::Upstream => {},
         Format::Brief | Format::Combined | Format::Diff(_) => {
             thread::body_text(ui, RichText::new("Cloning gives the caller its own tree while keeping the cached tree available for the next lookup.").strong())
         }

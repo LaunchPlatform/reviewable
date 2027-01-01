@@ -272,7 +272,7 @@ impl Document {
         self.show_review_body(ui);
     }
 
-    pub(in crate::ui) fn show_review_body(&self, ui: &mut Ui) -> egui::Rect {
+    pub(in crate::ui) fn show_review_body(&self, ui: &mut Ui) {
         self.render(ui, None, None, None, &mut Clicked::default())
     }
 
@@ -280,13 +280,13 @@ impl Document {
         &self,
         ui: &mut Ui,
         answer: Option<(&mut Rows, Reflow)>,
-    ) -> (Option<Arc<crate::exploration::LineLink>>, egui::Rect) {
+    ) -> Option<Arc<crate::exploration::LineLink>> {
         let mut clicked = Clicked {
             answer: true,
             line: None,
         };
-        let tail = self.render(ui, None, None, answer, &mut clicked);
-        (clicked.line, tail)
+        self.render(ui, None, None, answer, &mut clicked);
+        clicked.line
     }
 
     fn render(
@@ -296,9 +296,7 @@ impl Document {
         preview: Option<(&menu::Selection, &mut Layout, std::ops::Range<usize>)>,
         answer: Option<(&mut Rows, Reflow)>,
         clicked: &mut Clicked,
-    ) -> egui::Rect {
-        let inline = images.is_none() && preview.is_none() && answer.is_none();
-        let mut tail = egui::Rect::NOTHING;
+    ) {
         let (preview, blocks) = preview
             .map_or((None, 0..self.0.len()), |(selection, layout, blocks)| {
                 (Some((selection, layout)), blocks)
@@ -319,13 +317,6 @@ impl Document {
                     Some(Block::Line(prev)) => Some(prev),
                     _ => None,
                 };
-                if inline && index + 1 == self.0.len() && !cell.code_block && !cell.spans.is_empty()
-                {
-                    tail = line_frame(ui, cell, previous, |ui| {
-                        wrapped_content(ui, &cell.spans, images, egui::Align::Min, clicked)
-                    });
-                    return;
-                }
                 let (size, key) = layout.as_mut().map(|cache| cache.line(index, ui)).unzip();
                 layout::show(ui, size, std::slice::from_ref(cell), |ui| {
                     if let Some(key) = key.flatten() {
@@ -351,7 +342,6 @@ impl Document {
                 draw(ui, index, &self.0[index]);
             }
         }
-        tail
     }
 }
 
@@ -395,12 +385,7 @@ fn line(
     });
 }
 
-fn line_frame<R>(
-    ui: &mut Ui,
-    cell: &Cell,
-    previous: Option<&Cell>,
-    draw: impl FnOnce(&mut Ui) -> R,
-) -> R {
+fn line_frame(ui: &mut Ui, cell: &Cell, previous: Option<&Cell>, draw: impl FnOnce(&mut Ui)) {
     // Bridge only adjacent lines from the same quote in this rendered range.
     let mut top = ui.next_widget_position().y;
     if let Some(quote) = cell.quote
@@ -439,7 +424,6 @@ fn line_frame<R>(
         ui.painter()
             .vline(frame.left() + 2., top..=frame.bottom(), (3., color));
     }
-    result.inner
 }
 
 fn preview_line(ui: &mut Ui, cell: &Cell, images: Option<(&Images, &[Source])>) {
@@ -504,9 +488,8 @@ fn wrapped_content(
     images: Option<(&Images, &[Source])>,
     align: egui::Align,
     clicked: &mut Clicked,
-) -> egui::Rect {
+) {
     ui.horizontal_wrapped(|ui| {
-        let gap = ui.spacing().item_spacing.x;
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         for chunk in spans.chunk_by(|a, b| {
             a.link == b.link
@@ -556,11 +539,7 @@ fn wrapped_content(
                 run(ui, chunk, align, clicked);
             }
         }
-        let mut tail = ui.cursor();
-        tail.min.x += gap;
-        tail
-    })
-    .inner
+    });
 }
 
 fn copy_link(ui: &mut Ui, link: &str) {
