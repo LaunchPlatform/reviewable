@@ -68,8 +68,23 @@ impl StoryState for TitleBars {
     }
 }
 
+struct TestFilter;
+
+impl StoryState for TestFilter {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        crate::ui::context::widgets::test_filter(ui);
+    }
+}
+
 fn pane_layouts() -> Vec<Story> {
     vec![
+        Story {
+            folder: "Components/Code",
+            tags: &["inspection", "tests"],
+            group: GROUP,
+            name: "Test filter",
+            make: || Box::new(TestFilter),
+        },
         Story {
             folder: "Components/Code",
             tags: &["inspection", "chat"],

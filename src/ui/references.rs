@@ -65,14 +65,17 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &ReferenceProps<'_>) -> Refe
         }
     });
     let mode = access_mode(ui, list);
+    let visibility = super::context::widgets::test_visibility(ui);
+    let sites = list.visible_sites(visibility);
     if list.tracks_access() {
-        let (reads, writes) = access_counts(&list.sites);
+        let (reads, writes) = access_counts(sites.clone().map(|(_, site)| site));
         ui.label(usage_summary(reads, writes));
     }
-    if list.omitted > 0 {
-        ui.label(format!("{} more uses are not listed.", list.omitted));
+    let omitted = list.omitted_for(visibility);
+    if omitted > 0 {
+        ui.label(format!("{omitted} more uses are not listed."));
     }
-    let shown = show_file_tree(ui, list, mode, &mut report);
+    let shown = show_file_tree(ui, list, sites, mode, &mut report);
     if list.sites.is_empty() {
         ui.label("No references found.");
     } else if shown == 0 {
@@ -81,16 +84,17 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &ReferenceProps<'_>) -> Refe
     report
 }
 
-fn show_file_tree(
+fn show_file_tree<'a>(
     ui: &mut egui::Ui,
     list: &ReferenceList,
+    sites: impl Iterator<Item = (usize, &'a ReferenceSite)>,
     mode: AccessMode,
     report: &mut ReferenceReport,
 ) -> usize {
     let mut shown = 0usize;
     let mut path = "";
     let mut batch: Vec<(usize, &ReferenceSite)> = Vec::new();
-    for (index, site) in list.sites.iter().enumerate() {
+    for (index, site) in sites {
         if !include_site(site.access, mode) {
             continue;
         }
@@ -380,15 +384,16 @@ fn include_site(access: ReferenceAccess, mode: AccessMode) -> bool {
     }
 }
 
-fn access_counts(sites: &[ReferenceSite]) -> (usize, usize) {
-    let reads = sites
-        .iter()
-        .filter(|site| site.access == ReferenceAccess::Read)
-        .count();
-    let writes = sites
-        .iter()
-        .filter(|site| site.access == ReferenceAccess::Write)
-        .count();
+fn access_counts<'a>(sites: impl Iterator<Item = &'a ReferenceSite>) -> (usize, usize) {
+    let mut reads = 0;
+    let mut writes = 0;
+    for site in sites {
+        match site.access {
+            ReferenceAccess::Read => reads += 1,
+            ReferenceAccess::Write => writes += 1,
+            _ => {}
+        }
+    }
     (reads, writes)
 }
 
@@ -646,6 +651,7 @@ mod tests {
             address: "reviewable://worktree/src/thread.rs#sym/binding:previous@42".into(),
             sites: Vec::new(),
             omitted: 0,
+            production_omitted: 0,
         };
         let output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
             let _ = super::show(ui, &super::ReferenceProps { list: &list });

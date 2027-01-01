@@ -10,6 +10,7 @@ use super::Center;
 use super::EdgeCursor;
 use crate::symbols::CallPath;
 use crate::symbols::SymbolIndex;
+use crate::symbols::TestVisibility;
 use std::sync::Arc;
 
 /// Precompute both file maps once when storing a caller walk.
@@ -57,16 +58,6 @@ impl CallPathView {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TestVisibility {
-    ProductionOnly,
-    IncludeTests,
-}
-
-pub(super) fn remembered_show_tests(stored: Option<bool>) -> bool {
-    stored.unwrap_or(false)
-}
-
 pub(in crate::ui) struct CallPathProps<'a> {
     pub view: &'a CallPathView,
     /// Symbol address under the pointer in the code view. Its box is outlined.
@@ -97,16 +88,10 @@ pub(in crate::ui) struct CallPathReport {
     pub node_hover: Option<String>,
 }
 
-fn toolbar(
-    ui: &mut egui::Ui,
-    processing: super::kit::Toggle,
-    view: &CallPathView,
-) -> (TestVisibility, bool) {
+fn toolbar(ui: &mut egui::Ui, processing: super::kit::Toggle, view: &CallPathView) -> bool {
     use super::kit;
     let updated = view.pending.is_some();
     let mut refresh = false;
-    let tests_id = ui.make_persistent_id("call-path-show-tests");
-    let mut show_tests = remembered_show_tests(ui.data(|data| data.get_temp(tests_id)));
     let limits = format!(
         "Up to {} layers and {} links. Analysis can miss callers.",
         scene::MAX_DEPTH,
@@ -118,9 +103,6 @@ fn toolbar(
     ui.horizontal(|ui| {
         ui.set_min_height(30.);
         ui.spacing_mut().item_spacing.x = 6.;
-        if ui.checkbox(&mut show_tests, "Show tests").changed() {
-            ui.data_mut(|data| data.insert_temp(tests_id, show_tests));
-        }
         ui.label(kit::icon_control("info", "ⓘ", 15.))
             .on_hover_text(details);
         let alpha = kit::selection(ui, ui.scope_id().with("refresh"), updated.into());
@@ -158,12 +140,7 @@ fn toolbar(
             });
         });
     });
-    let visibility = if show_tests {
-        TestVisibility::IncludeTests
-    } else {
-        TestVisibility::ProductionOnly
-    };
-    (visibility, refresh)
+    refresh
 }
 
 impl CallPathView {
@@ -233,7 +210,8 @@ pub(in crate::ui) fn show(
     processing: crate::ui::kit::Toggle,
 ) -> CallPathReport {
     let path = &props.view.path;
-    let (visibility, refresh) = toolbar(ui, processing, props.view);
+    let visibility = super::context::widgets::test_visibility(ui);
+    let refresh = toolbar(ui, processing, props.view);
     let scene = props.view.scene(visibility);
     let truncated = match visibility {
         TestVisibility::IncludeTests => path.truncated,
@@ -881,12 +859,7 @@ fn checks_via_production() { production(); }
         let production = direct("production").expect("production caller");
         assert!(!production.test);
         let view = super::CallPathView::new(path, &index);
-        let default_visibility = if super::remembered_show_tests(None) {
-            super::TestVisibility::IncludeTests
-        } else {
-            super::TestVisibility::ProductionOnly
-        };
-
+        let default_visibility = super::TestVisibility::default();
         let nodes = |visibility| view.scene(visibility).panels.iter().flat_map(|p| &p.nodes);
         assert!(nodes(default_visibility).all(|n| !n.test));
         for name in ["production", "helper"] {

@@ -24,10 +24,10 @@ src/ui/command_panel.rs    command panel: files, git diffs, and window commands
 src/ui/nav/                keyboard navigation: NavState reducer, floating navigation map
 src/ui/hover_toolbar.rs    the floating bar over a hovered name
 src/ui/sticky_scope.rs     pinned scope names over the code viewport
-src/ui/context/            inspection tabs, conversations and local history
+src/ui/context/            inspection tabs, shared test visibility, conversations and local history
 src/ui/context/dock.rs     Context and AI icon rail, drag targets and stack divider
 src/ui/context/panel.rs    Context inspections, ContextUiState, the change classifiers
-src/ui/call_path.rs        call path file map, test visibility and CallPathView
+src/ui/call_path.rs        call path file map, CallPathView
 src/ui/call_path/          layered and radial file maps, target focus, animated branch expansion, layout transitions and ordered call routes
 src/ui/review.rs           line annotations and threaded replies
 src/ui/review/thread.rs    shared PR and Storybook thread, line links, avatars and reply controls
@@ -92,6 +92,7 @@ The new fades use the theme animation duration capped at 140 ms. Setting it to z
 | Hover toolbar (`hover_toolbar::show`) | `HoverToolbarProps { token, previous, offer }` and an optional Rust signature | `HoverToolbarReport { rect, event: CallPath, References, Definition, or Explain }` | Rust type on hover, Signature updates, Above the name, Below the name at the top edge, References only, References and Explain |
 | Sticky scopes (`sticky_scope::show`) | `StickyScopeProps { viewport, lines, text_inset, row_height, avoid, edge, column_left }` | `StickyScopeReport { rect, event: Activate { index } }` | Three innermost scopes, Split focus with review comment, Method under a pinned impl |
 | Context inspections (`context::panel::show`) | `ContextUiState`, `ContextProps`, `ContextRepo` | `ContextReport` (`ContextEvent`s, node hover) | Empty; Single; Stacked; Expanded; With graph; Many definitions |
+| Test filter (`context::widgets::test_filter`) | Shared Context visibility | Toggle test callers and references | Symbol inspection → Test filter, Context → Caller navigation, Reference filters |
 | Call path (`call_path::show`) | `CallPathProps { view: &CallPathView, editor_symbol }` | `CallPathReport` (`CallPathEvent::{Open, Retarget, CycleEdge}`, node hover) | File map, Hop sequence, One caller; Several paths; Shared edge; Recursive visit; No callers; Scan stopped early |
 | References (`references::show`) | `ReferenceProps { list: &ReferenceList }` | `ReferenceReport` (`ReferenceEvent::{OpenDefinition, OpenSite}`) | Reads and writes; Calls and values |
 | Annotation card (`kit::AnnotationKind::show`) | Review or agent variant, content | Code-aligned content with a gutter accent and shared reading width, with optional full width | Annotation identity, Agent and review, Both sides annotated |

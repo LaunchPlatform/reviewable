@@ -43,6 +43,7 @@ fn site(
         .chars()
         .count();
     ReferenceSite {
+        test: false,
         path: path.to_owned(),
         line,
         start,
@@ -79,16 +80,20 @@ pub(super) fn field_list() -> ReferenceList {
                 "nav.deferred_nav = 1;",
                 "deferred_nav",
             ),
-            site(
-                "src/other.rs",
-                3,
-                ReferenceAccess::Read,
-                "peek",
-                "nav.deferred_nav",
-                "deferred_nav",
-            ),
+            ReferenceSite {
+                test: true,
+                ..site(
+                    "src/other.rs",
+                    3,
+                    ReferenceAccess::Read,
+                    "peek",
+                    "let _ = nav.deferred_nav;",
+                    "deferred_nav",
+                )
+            },
         ],
         omitted: 0,
+        production_omitted: 0,
     }
 }
 
@@ -116,14 +121,17 @@ pub(super) fn function_list() -> ReferenceList {
                 "map(render)",
                 "render",
             ),
-            site(
-                "src/ui.rs",
-                1902,
-                ReferenceAccess::Call,
-                "disconnect_clears_the_review_and_draft_when_the_session_changes",
-                "if let Some(view) = context.current_session().active_tab().selected_view() { render(view); }",
-                "render",
-            ),
+            ReferenceSite {
+                test: true,
+                ..site(
+                    "src/ui.rs",
+                    1902,
+                    ReferenceAccess::Call,
+                    "disconnect_clears_the_review_and_draft_when_the_session_changes",
+                    "if let Some(view) = context.current_session().active_tab().selected_view() { render(view); }",
+                    "render",
+                )
+            },
             site(
                 "src/ui.rs",
                 2037,
@@ -134,6 +142,7 @@ pub(super) fn function_list() -> ReferenceList {
             ),
         ],
         omitted: 2,
+        production_omitted: 2,
     }
 }
 
@@ -153,7 +162,10 @@ impl Fixture {
 
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.label(format!("Last: {}", self.last));
+        ui.horizontal(|ui| {
+            ui.label(format!("Last: {}", self.last));
+            crate::ui::context::widgets::test_filter(ui);
+        });
         let report = crate::ui::references::show(ui, &ReferenceProps { list: &self.list });
         if let Some(event) = report.events.last() {
             self.last = format!("{event:?}");

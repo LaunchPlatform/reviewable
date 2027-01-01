@@ -3,6 +3,7 @@ use super::{
     dock::{Tool, Windows},
     panel::ContextUiState,
 };
+use crate::symbols::TestVisibility;
 use crate::ui::{
     DiffMode,
     context::panel::ContextEvent,
@@ -11,6 +12,39 @@ use crate::ui::{
 };
 use egui::{Align, Frame, Layout, RichText, ScrollArea, Stroke, Ui, vec2};
 pub(in crate::ui) use queue::{QueueAction, Row, queued};
+
+// The tab bar and both inspection panes have different UI scopes.
+fn visibility_id() -> egui::Id {
+    egui::Id::unique("context-test-visibility")
+}
+
+pub(in crate::ui) fn test_visibility(ui: &Ui) -> TestVisibility {
+    ui.data(|data| data.get_temp(visibility_id()))
+        .unwrap_or_default()
+}
+
+pub(in crate::ui) fn test_filter(ui: &mut Ui) {
+    let shown = test_visibility(ui) == TestVisibility::IncludeTests;
+    let (color, status, next) = if shown {
+        (accent(ui), "shown", TestVisibility::ProductionOnly)
+    } else {
+        (
+            ui.visuals().strong_text_color(),
+            "hidden",
+            TestVisibility::IncludeTests,
+        )
+    };
+    if kit::choice::toggle(ui, shown.into(), action_label(ui, "flask", "", color))
+        .accessible_name("Show tests")
+        .on_hover_text(format!(
+            "Show tests in Call paths and References\nTests are currently {status}."
+        ))
+        .clicked()
+    {
+        ui.data_mut(|data| data.insert_temp(visibility_id(), next));
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug, serde::Deserialize, serde::Serialize, Default)]
 pub(in crate::ui) enum Tab {
     #[default]
@@ -650,7 +684,7 @@ impl<I: Default, M> Sessions<I, M> {
     }
     fn tabs(&mut self, ui: &mut Ui, tool: Tool, queued: impl Fn(usize) -> bool) {
         let narrow = ui.available_width() < 245.;
-        let icons_only = ui.available_width() < 145.;
+        let icons_only = ui.available_width() < 165.;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = if narrow { 6. } else { 14. };
             if tool == Tool::Context {
@@ -673,6 +707,7 @@ impl<I: Default, M> Sessions<I, M> {
                         self.select(tab);
                     }
                 }
+                ui.with_layout(Layout::right_to_left(Align::Center), test_filter);
                 return;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
