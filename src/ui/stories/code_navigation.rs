@@ -1,6 +1,6 @@
 //! Exercise the same initial line as a jump to an unchanged PR file.
 use super::{Story, StoryState};
-use crate::ui::{Center, DiffOrigin, text_view::PatchState};
+use crate::ui::{DiffOrigin, SourceDocument, text_view::PatchState};
 
 pub(super) fn stories() -> Vec<Story> {
     vec![Story {
@@ -14,7 +14,7 @@ pub(super) fn stories() -> Vec<Story> {
 
 struct Definition {
     viewer: PatchState,
-    center: Center,
+    center: SourceDocument,
     line: u32,
 }
 
@@ -33,7 +33,7 @@ impl Definition {
         Self {
             viewer,
             line: u32::try_from(definition + 1).expect("fixture line fits u32"),
-            center: Center::diff(
+            center: SourceDocument::diff(
                 "src/settings.rs".into(),
                 crate::diff::parse_unified(&diff),
                 DiffOrigin::GitHub,

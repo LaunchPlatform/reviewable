@@ -877,7 +877,7 @@ fn expanded() -> State {
         new: blob("src/a #.rs", "first\nafter\nsame\nlast\n"),
     });
     changes.patches[0] =
-        crate::ui::Center::diff("src/a #.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+        crate::ui::SourceDocument::diff("src/a #.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
     state
 }
 

@@ -22,7 +22,6 @@ pub mod find;
 mod fixtures;
 mod folder_picker;
 mod github;
-mod global_search;
 mod hover_toolbar;
 mod inline_annotations;
 pub mod kit;
@@ -32,6 +31,7 @@ mod nav;
 mod page_icon;
 mod progress;
 mod project_menu;
+mod project_search;
 mod pulls;
 mod references;
 mod settings;
@@ -55,7 +55,7 @@ use crate::symbols::NameRole;
 use crate::symbols::Symbol;
 use crate::symbols::SymbolIndex;
 use crate::worktree::TreeNode;
-use sidebar::SideTab;
+use sidebar::SidebarTab;
 use std::path::PathBuf;
 use std::sync::mpsc;
 
@@ -66,10 +66,10 @@ const JUMP_SECS: f32 = 0.25;
 pub struct ReviewApp {
     preview: Option<String>,
     path_input: String,
-    session: Option<Session>,
+    session: Option<RepositorySession>,
     error: Option<String>,
     pulls: pulls::State,
-    side_tab: SideTab,
+    sidebar_tab: SidebarTab,
     diff_mode: DiffMode,
     context_ui: context::panel::ContextUiState,
     jump: Option<JumpMotion>,
@@ -105,9 +105,9 @@ pub struct ReviewApp {
     sidebar_hidden: bool,
     console_open: bool,
     sidebar_width: f32,
-    git_split_ratio: f32,
-    context_width: f32,
-    split_ratio: f32,
+    sidebar_upper_height_share: f32,
+    tool_dock_width: f32,
+    before_pane_width_share: f32,
     /// Instant scroll kept until the painted rows match `diff_mode`.
     deferred_layout_scroll: Option<ScrollRequest>,
     split_path: String,
@@ -145,7 +145,7 @@ pub struct ReviewApp {
     search: app::find_bar::DocumentFind,
     command_panel: command_panel::CommandPanelState,
     ranking: app::command_panel::Ranking,
-    global_search: GlobalSearchState,
+    project_search: ProjectSearchState,
     analysis_wait: Option<AnalysisWait>,
     analysis_note: String,
     /// Symbols kept marked after the pointer leaves. Cleared when another repository opens.
@@ -271,7 +271,7 @@ struct PreparedRepo {
     trust: crate::analysis::TrustChoice,
     swift_package: trust::SwiftPackage,
     swift_build_description: trust::SwiftBuildDescription,
-    initial_diff: Option<Result<Center, String>>,
+    initial_diff: Option<Result<SourceDocument, String>>,
 }
 
 enum OpenUpdate {
@@ -303,7 +303,7 @@ struct TabsRollback {
 }
 
 struct LoadedDiffView {
-    center: Center,
+    center: SourceDocument,
     scroll_to: Option<u32>,
     highlight_only: Option<u32>,
     name: String,
@@ -311,7 +311,7 @@ struct LoadedDiffView {
 }
 
 struct LoadedFileView {
-    center: Center,
+    center: SourceDocument,
     scroll_to: Option<u32>,
     highlight_only: Option<u32>,
     name: String,
@@ -353,7 +353,7 @@ struct RestoreLayout {
     diff_mode: DiffMode,
     line: u32,
     highlight_side: Option<u8>,
-    split_ratio: f32,
+    before_pane_width_share: f32,
     split_path: String,
     hunk_at: u32,
     hunk_index: Option<usize>,
@@ -366,7 +366,7 @@ struct PendingFileLanding {
     kept_side: Option<u8>,
 }
 
-enum RestoredCenter {
+enum RestoredDocument {
     None,
     Diff(LoadedDiffView),
     File(LoadedFileView),
@@ -375,7 +375,7 @@ enum RestoredCenter {
 struct PreparedRestore {
     root: PathBuf,
     compare: Option<PreparedCompareData>,
-    center: RestoredCenter,
+    center: RestoredDocument,
     layout: RestoreLayout,
 }
 
@@ -434,7 +434,7 @@ struct ActiveSearchHit {
 }
 
 #[derive(Default)]
-struct GlobalSearchState {
+struct ProjectSearchState {
     scope: Option<(Option<u64>, String, bool)>,
     debounce: Option<std::time::Instant>,
     wait: Option<SearchWait>,
@@ -442,18 +442,18 @@ struct GlobalSearchState {
     query: String,
     case: crate::search::MatchCase,
     word: crate::search::MatchWord,
-    filters: global_search::FilterVisibility,
+    filters: project_search::FilterVisibility,
     include: String,
     exclude: String,
     results: crate::search::ProjectSearchResults,
     searched_query: String,
     collapsed: std::collections::HashSet<String>,
     active_hit: Option<ActiveSearchHit>,
-    focus: global_search::FocusRequest,
+    focus: project_search::FocusRequest,
     input_focused: bool,
 }
 
-impl GlobalSearchState {
+impl ProjectSearchState {
     fn search_query(&self) -> crate::search::SearchQuery {
         crate::search::SearchQuery {
             text: self.query.clone(),
@@ -946,7 +946,7 @@ impl CommitHistory {
     }
 }
 
-struct Session {
+struct RepositorySession {
     catalog: std::sync::Arc<[String]>,
     root: PathBuf,
     branches: Vec<String>,
@@ -978,7 +978,7 @@ struct Session {
     trust: crate::analysis::TrustChoice,
     swift_package: trust::SwiftPackage,
     swift_build_description: trust::SwiftBuildDescription,
-    center: Center,
+    center: SourceDocument,
     context: context::panel::ContextPanes,
     highlights: Option<FileHighlights>,
     scope_cache: Option<ScopeCache>,
@@ -1158,7 +1158,7 @@ enum FileExtent {
     Truncated,
 }
 #[derive(Clone)]
-enum Center {
+enum SourceDocument {
     None,
     Diff {
         id: u64,
@@ -1179,7 +1179,7 @@ enum Center {
     },
 }
 
-impl Center {
+impl SourceDocument {
     fn next_id() -> u64 {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -1643,7 +1643,7 @@ struct TabSyncKey {
     line: u32,
     compare: crate::git::CompareKind,
     mode: DiffMode,
-    split_ratio_bits: u32,
+    before_pane_width_share_bits: u32,
     hunk_at: u32,
     index_generation: u64,
     index_ready: bool,
@@ -1675,7 +1675,7 @@ enum DiffMode {
     Split,
 }
 
-enum GlobalSearchCmd {
+enum ProjectSearchCmd {
     QueryChanged(String),
     ToggleCase,
     ToggleWord,
@@ -1858,7 +1858,7 @@ enum Cmd {
     CloseTab(usize),
     PullRequest(pulls::Event),
     StepHunk(nav::NavKey),
-    SideTab(SideTab),
+    SidebarTab(SidebarTab),
     ClickCommit {
         oid: String,
         click: commits::CommitClick,
@@ -1866,8 +1866,8 @@ enum Cmd {
     SwapCommitSelection,
     ClearCommitSelection,
     LoadMoreCommits,
-    GitSplitRatio(f32),
-    SetSplitRatio(f32),
+    SidebarUpperHeightShare(f32),
+    SetBeforePaneWidthShare(f32),
     /// Scroll to a hunk's viewport row span. `line` selects the hunk button.
     /// `row..=end_row` is the 1-based row span in the open diff view.
     /// `nav` highlights that row on `side`.
@@ -1901,7 +1901,7 @@ enum Cmd {
 
     TrustProject,
     SyntaxOnly,
-    GlobalSearch(GlobalSearchCmd),
+    ProjectSearch(ProjectSearchCmd),
     ToggleZen,
     ToggleFullscreen,
     ChooseZen(command_panel::ZenTarget),

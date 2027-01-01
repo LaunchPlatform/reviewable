@@ -692,7 +692,7 @@ fn read_story_input(ctx: &egui::Context) -> Option<StoryNavInput> {
 struct LongLines {
     viewer: crate::ui::text_view::PatchState,
     keys: crate::ui::text_view::PanKeys,
-    center: Option<crate::ui::Center>,
+    center: Option<crate::ui::SourceDocument>,
 }
 
 impl StoryState for LongLines {
@@ -710,7 +710,7 @@ impl StoryState for LongLines {
         self.viewer.pan_code(std::mem::take(&mut self.keys.delta));
         let center = self.center.get_or_insert_with(|| {
             let columns = (1..=36).map(|i| format!("field_{i}")).collect::<Vec<_>>().join(", ");
-            crate::ui::Center::diff(
+            crate::ui::SourceDocument::diff(
                 "src/report.rs".into(),
                 crate::diff::parse_unified(&format!("@@ -1,3 +1,3 @@\n fn report() {{\n-    write({columns});\n+    write_csv({columns});\n }}\n")),
                 crate::ui::DiffOrigin::GitHub,

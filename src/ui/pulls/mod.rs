@@ -23,7 +23,7 @@ mod visit;
 use super::commits::{CommitClick, CommitSelection};
 use super::nav::NavKey;
 use super::worker::Worker;
-use super::{Center, DiffOrigin};
+use super::{DiffOrigin, SourceDocument};
 use crate::git::ChangedFile;
 use crate::github::{MergeMethod, MergeRules};
 use github::{Details, Failure, Request, Response};
@@ -139,7 +139,7 @@ struct Changes {
     prefetched: Vec<usize>,
 
     files: Vec<ChangedFile>,
-    patches: Vec<Center>,
+    patches: Vec<SourceDocument>,
     // Shared across document installs and metadata refreshes for exactly
     // this cached PR comparison. A changed base or head creates a new slot.
     review_ranges: Arc<std::sync::OnceLock<ranges::Map>>,
@@ -158,8 +158,8 @@ impl Changes {
         if let Some(map) = slot.get_mut() {
             map.insert(file.path.clone(), ranges::Ranges::from_patch(&parsed.lines));
         }
-        let center = Center::diff(file.path.clone(), parsed, DiffOrigin::GitHub);
-        if let Center::Diff { cache, .. } = &center {
+        let center = SourceDocument::diff(file.path.clone(), parsed, DiffOrigin::GitHub);
+        if let SourceDocument::Diff { cache, .. } = &center {
             file.hunk_count = cache.hunk_marks.len();
             let index = self.patches.len();
             self.hunks.extend((0..file.hunk_count).map(|h| (index, h)));
@@ -169,7 +169,7 @@ impl Changes {
 }
 
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
-pub(super) enum Tab {
+pub(super) enum PrTab {
     #[default]
     Overview,
     Commits,
@@ -215,7 +215,7 @@ pub(super) enum Event {
         from: Option<usize>,
         to: usize,
     },
-    Tab(Tab),
+    SelectPrTab(PrTab),
     ConfirmClose,
     ChangeStatus(lifecycle::Action),
     ChooseMethod(MergeMethod),
@@ -306,7 +306,7 @@ pub(super) struct State {
     hunk: Option<usize>,
     hud: navigation::Hud,
     viewer: std::cell::RefCell<super::text_view::PatchState>,
-    tab: Tab,
+    tab: PrTab,
     worker: Option<Worker<Result<Response, Failure>>>,
     pictures: Pictures,
     images: images::Images,
@@ -542,7 +542,7 @@ impl State {
         {
             let last = key == NavKey::K
                 && self.file != Some(file)
-                && matches!(changes.patches.get(file), Some(Center::None));
+                && matches!(changes.patches.get(file), Some(SourceDocument::None));
             if self.file != Some(file) {
                 self.select_file(file);
                 self.visit.requested_hunk = last.then_some(usize::MAX);
@@ -567,7 +567,7 @@ impl State {
         Some(file.old_path.as_deref().unwrap_or(&file.path))
     }
 
-    pub(super) fn review_document(&self) -> Option<&Center> {
+    pub(super) fn review_document(&self) -> Option<&SourceDocument> {
         if self.visit.pending.is_some() {
             return None;
         }
@@ -577,7 +577,7 @@ impl State {
         self.changes()?
             .patches
             .get(self.file?)
-            .filter(|c| matches!(c, Center::Diff { .. }))
+            .filter(|c| matches!(c, SourceDocument::Diff { .. }))
     }
 
     pub(super) fn has_review_context(&self) -> bool {
@@ -1297,7 +1297,7 @@ impl State {
                 .or_else(|| self.commit.as_ref().map(|(selection, _)| selection.clone()))
                 .or_else(|| {
                     // After returning from a diff the highlighted row is still the endpoint.
-                    (self.tab == Tab::Commits)
+                    (self.tab == PrTab::Commits)
                         .then(|| commits.get(self.cursor))
                         .flatten()
                         .map(|(oid, _)| CommitSelection::One { oid: oid.clone() })
@@ -1318,9 +1318,9 @@ impl State {
 
     fn select_commit_row(&mut self, index: usize, clicked: usize, selection: &CommitSelection) {
         self.tab = if selection.is_active() {
-            Tab::Commits
+            PrTab::Commits
         } else {
-            Tab::Overview
+            PrTab::Overview
         };
         self.cursor = match selection {
             CommitSelection::One { oid } => self.list[index]
@@ -1337,7 +1337,7 @@ impl State {
         self.select_pull(index);
         let n = self.list[index].number;
         self.expanded.insert(n);
-        self.tab = Tab::Commits;
+        self.tab = PrTab::Commits;
         self.anchor = None;
         // Commit and range endpoints are immutable. Cache only comparisons from trusted authors.
         if self.list[index].trusted
@@ -1372,7 +1372,7 @@ impl State {
         }
     }
 
-    fn switch_view(&mut self, tab: Tab, ctx: &egui::Context) {
+    fn switch_view(&mut self, tab: PrTab, ctx: &egui::Context) {
         if self.selected.is_none() {
             let first = self.filtered_pulls().next().map(|(i, _)| i);
             if let Some(i) = first {
@@ -1387,7 +1387,7 @@ impl State {
         self.tab = tab;
         self.anchor = None;
         if let Some(n) = self.number() {
-            if tab == Tab::Commits {
+            if tab == PrTab::Commits {
                 self.expanded.insert(n);
             }
             if from_commit && let Some(i) = self.selected {
@@ -1427,7 +1427,7 @@ impl State {
             | Event::AllowImages
             | Event::AllowRepoImages
             | Event::Filter(_)
-            | Event::Tab(_)
+            | Event::SelectPrTab(_)
             | Event::Cancel
             | Event::ChooseMethod(_)
             | Event::AutoDelete(_)
@@ -1629,7 +1629,7 @@ impl State {
         self.list_revision = self.list_revision.wrapping_add(1);
     }
 
-    fn open_pull(&mut self, i: usize, tab: Tab, ctx: &egui::Context) {
+    fn open_pull(&mut self, i: usize, tab: PrTab, ctx: &egui::Context) {
         if i >= self.list.len() {
             return;
         }
@@ -1683,15 +1683,15 @@ impl State {
                 self.visit.pending = Some(*view);
                 self.restore_file();
             }
-            Event::Open(i) | Event::OpenTab(i) => self.open_pull(i, Tab::Overview, ctx),
+            Event::Open(i) | Event::OpenTab(i) => self.open_pull(i, PrTab::Overview, ctx),
             Event::OpenReview(i, false)
                 if self.selected == Some(i)
                     && self.details.is_some()
                     && self.request_awaiting_trust.is_none() =>
             {
-                self.switch_view(Tab::Review, ctx);
+                self.switch_view(PrTab::Review, ctx);
             }
-            Event::OpenReview(i, _) => self.open_pull(i, Tab::Review, ctx),
+            Event::OpenReview(i, _) => self.open_pull(i, PrTab::Review, ctx),
             Event::Commit(index, i, click) => {
                 if let Some(selection) = self.pick(index, i, click) {
                     self.load_commit(index, selection.clone(), ctx);
@@ -1719,7 +1719,7 @@ impl State {
                     self.hunk = Some(to);
                 }
             }
-            Event::Tab(tab) => self.switch_view(tab, ctx),
+            Event::SelectPrTab(tab) => self.switch_view(tab, ctx),
             Event::Confirm => self.confirm = Some(MergeRules::Enforce),
             Event::SetMergeRules(rules) => self.set_merge_rules(rules),
             Event::ConfirmClose => self.confirm_close = self.number(),
@@ -1810,7 +1810,7 @@ impl State {
         self.park_commit();
         self.park_details();
         self.selected = None;
-        self.tab = Tab::Overview;
+        self.tab = PrTab::Overview;
         self.anchor = None;
         self.reset_page();
         self.details = None;
@@ -1844,12 +1844,12 @@ impl State {
                 self.selected = Some(i);
                 self.reset_page();
                 self.tab = if matches!(event, Event::OpenReview(..)) {
-                    Tab::Review
+                    PrTab::Review
                 } else {
-                    Tab::Overview
+                    PrTab::Overview
                 };
             }
-            Event::Tab(tab) => {
+            Event::SelectPrTab(tab) => {
                 self.reset_page();
                 self.tab = tab;
                 self.anchor = None;
@@ -2095,7 +2095,7 @@ impl State {
     #[cfg(feature = "storybook")]
     pub(super) fn approval_sample() -> Self {
         let mut state = Self::sample();
-        state.tab = Tab::Review;
+        state.tab = PrTab::Review;
         if let Some(d) = &mut state.details {
             d.review.verdict = reviews::Verdict::Approve;
             d.review.summary = "Looks good. Thanks for covering Shift+Tab in the tests.".into();
@@ -2106,7 +2106,7 @@ impl State {
     #[cfg(feature = "storybook")]
     pub(super) fn own_review_sample() -> Self {
         let mut state = Self::sample();
-        state.tab = Tab::Review;
+        state.tab = PrTab::Review;
         if let Some(d) = &mut state.details {
             d.review.own_pr = true;
             d.review.summary = "I added a test for Shift+Tab and updated the shortcut list.".into();
@@ -2115,7 +2115,7 @@ impl State {
     }
 
     #[cfg(feature = "storybook")]
-    pub(super) fn review_status_sample(tab: Tab, reviewers: &[(&str, &str)]) -> Self {
+    pub(super) fn review_status_sample(tab: PrTab, reviewers: &[(&str, &str)]) -> Self {
         let mut state = Self::own_review_sample();
         state.tab = tab;
         state.list[0].author = "maya".into();
@@ -2137,7 +2137,7 @@ impl State {
 
     pub(super) fn review_sample() -> Self {
         let mut state = Self::sample();
-        state.tab = Tab::Review;
+        state.tab = PrTab::Review;
         state.list[0].pending_count = 2;
         if let Some(d) = &mut state.details {
             d.review.pending_review_id = Some("pending".into());
@@ -2416,7 +2416,7 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::{Event, NavKey, State, Tab};
+    use super::{Event, NavKey, PrTab, State};
     use std::path::Path;
     #[test]
     fn cached_reviewers_do_not_evict_other_pr_authors() {
@@ -2485,7 +2485,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut act = |event| s.handle(event, &ctx, Path::new("."));
         act(Event::Commit(0, 1, CommitClick::Single));
-        act(Event::Tab(Tab::Commits));
+        act(Event::SelectPrTab(PrTab::Commits));
         act(Event::Commit(0, 2, CommitClick::RangeCompare));
         assert!(
             matches!(&s.commit, Some((CommitSelection::Pair {base_oid, ..}, _)) if base_oid == "2a042aa")
@@ -2499,9 +2499,9 @@ mod tests {
     }
 
     fn wheel_app() -> crate::ui::ReviewApp {
-        use crate::ui::{ReviewApp, SideTab, fixtures};
+        use crate::ui::{ReviewApp, SidebarTab, fixtures};
         let mut app = ReviewApp::new(None);
-        app.side_tab = SideTab::Pulls;
+        app.sidebar_tab = SidebarTab::Pulls;
         app.pulls = State::sample();
         let _ = app.repaint_ctx.set(egui::Context::default());
         app.session = Some(fixtures::file_session(
@@ -2540,7 +2540,7 @@ mod tests {
             nav::{TransitionKind, ViewStep},
         };
         let mut app = wheel_app();
-        app.pulls.tab = Tab::Commits;
+        app.pulls.tab = PrTab::Commits;
         app.frame_time = 1.;
         app.apply(Cmd::NavKey(NavKey::H));
         let map = app.pulls.map(egui::Rect::ZERO, 1., 1.05).unwrap();
@@ -2554,7 +2554,7 @@ mod tests {
     fn zen_pull_commit_animation_waits_for_the_first_hunk() {
         use crate::ui::{Cmd, nav::TransitionKind};
         let mut app = wheel_app();
-        app.pulls.tab = Tab::Commits;
+        app.pulls.tab = PrTab::Commits;
         app.frame_time = 1.;
         app.apply(Cmd::NavKey(NavKey::L));
         assert!(app.pulls.file.is_none());
@@ -2645,7 +2645,7 @@ mod tests {
     fn zen_pull_wheel_rolls_on_taps_and_tracks_repeats() {
         use crate::ui::Cmd;
         let mut app = wheel_app();
-        app.pulls.tab = Tab::Commits;
+        app.pulls.tab = PrTab::Commits;
         let mut press = |key, now| {
             app.frame_time = now;
             app.apply(Cmd::NavKey(key));
@@ -2715,7 +2715,7 @@ mod tests {
     #[test]
     fn zen_map_places_previous_commit_immediately_above_current() {
         let mut s = State::sample();
-        s.tab = super::Tab::Commits;
+        s.tab = super::PrTab::Commits;
         s.cursor = 2;
         let map = s.map(egui::Rect::ZERO, 1., 0.).unwrap();
         assert_eq!(map.list_progress, Some(1.0));
@@ -2841,7 +2841,7 @@ mod tests {
         assert_eq!((app.pulls.file, app.pulls.hunk), (Some(0), Some(1)));
         press(&mut app, egui::Key::H);
         press(&mut app, egui::Key::Tab);
-        assert_eq!(app.pulls.tab, Tab::Commits);
+        assert_eq!(app.pulls.tab, PrTab::Commits);
         assert!(app.pulls.expanded.contains(&248));
         assert_eq!(
             app.pulls
@@ -2853,9 +2853,9 @@ mod tests {
             "Commits"
         );
         press(&mut app, egui::Key::Tab);
-        assert_eq!(app.pulls.tab, Tab::Review);
+        assert_eq!(app.pulls.tab, PrTab::Review);
         press(&mut app, egui::Key::Tab);
-        assert_eq!(app.pulls.tab, Tab::Overview);
+        assert_eq!(app.pulls.tab, PrTab::Overview);
         press(&mut app, egui::Key::Tab);
         press(&mut app, egui::Key::V);
         press(&mut app, egui::Key::J);
@@ -2930,15 +2930,18 @@ mod tests {
     #[test]
     fn pr_default_sidebar() {
         assert_eq!(
-            crate::ui::ReviewApp::new(None).side_tab,
-            crate::ui::SideTab::Pulls
+            crate::ui::ReviewApp::new(None).sidebar_tab,
+            crate::ui::SidebarTab::Pulls
         );
     }
 
     #[test]
     fn pr_zen_tab_cycles_modes() {
         let state = State::sample();
-        assert_eq!(state.zen(NavKey::Tab), Some(Event::Tab(Tab::Commits)));
+        assert_eq!(
+            state.zen(NavKey::Tab),
+            Some(Event::SelectPrTab(PrTab::Commits))
+        );
     }
 
     #[test]
@@ -3141,7 +3144,10 @@ mod tests {
             assert_eq!(state.file, Some(expected));
         }
         assert_eq!(state.hunk, Some(0));
-        assert_eq!(state.zen(NavKey::H), Some(Event::Tab(Tab::Overview)));
+        assert_eq!(
+            state.zen(NavKey::H),
+            Some(Event::SelectPrTab(PrTab::Overview))
+        );
     }
 
     #[test]
@@ -3256,7 +3262,7 @@ mod tests {
         state.handle(Event::Merge, &ctx, root);
         assert!(state.current_operation().is_none());
         state.handle(Event::Confirm, &ctx, root);
-        state.handle(Event::Tab(Tab::Commits), &ctx, root);
+        state.handle(Event::SelectPrTab(PrTab::Commits), &ctx, root);
         assert!(state.confirm.is_none());
         assert_eq!(state.selected, Some(0));
         assert_eq!(State::signed_out().zen(NavKey::Enter), Some(Event::Connect));
@@ -3281,9 +3287,9 @@ mod tests {
         use crate::ui::command_panel::{ZenList, ZenTarget};
         let mut state = State::sample();
         assert_eq!(state.zen_list(), Some(ZenList::Pulls));
-        state.tab = Tab::Review;
+        state.tab = PrTab::Review;
         assert_eq!(state.zen_list(), Some(ZenList::Pulls));
-        state.tab = Tab::Overview;
+        state.tab = PrTab::Overview;
         let ZenTarget::Pull(number) = state.zen_rows()[0].target else {
             panic!()
         };
@@ -3459,7 +3465,7 @@ mod tests {
     fn free_form_pr_motion_skips_missing_lines_in_both_directions() {
         let mut state = State::sample();
         let changes = std::sync::Arc::make_mut(&mut state.details.as_mut().unwrap().changes);
-        changes.patches[0] = crate::ui::Center::diff(
+        changes.patches[0] = crate::ui::SourceDocument::diff(
             "src/nav.rs".into(),
             crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+first\n@@ -35 +35 @@\n-last\n+next"),
             crate::ui::DiffOrigin::GitHub,

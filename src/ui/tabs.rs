@@ -1,9 +1,9 @@
 //! Tabs and the jump history stored on each tab.
 
-use super::Center;
 use super::CodeSelection;
 use super::DiffMode;
 use super::JumpLoad;
+use super::SourceDocument;
 use super::context::panel::ContextPane;
 
 /// A jump keeps the whole file, same as selecting the file from the change list.
@@ -50,7 +50,7 @@ pub(super) fn jump_load(source: JumpSource, path: &str, line: u32, name: &str) -
     }
 }
 
-fn diff_endpoints(session: &super::Session) -> crate::shell::DiffEndpoints {
+fn diff_endpoints(session: &super::RepositorySession) -> crate::shell::DiffEndpoints {
     crate::shell::DiffEndpoints {
         before_oid: session.before_oid().unwrap_or_default().to_owned(),
         after_oid: session.head_oid.clone(),
@@ -58,7 +58,7 @@ fn diff_endpoints(session: &super::Session) -> crate::shell::DiffEndpoints {
 }
 
 fn restore_compare_for(
-    session: &super::Session,
+    session: &super::RepositorySession,
     view: &crate::shell::ViewSnapshot,
 ) -> Option<super::app::RestoreCompareRequest> {
     let current_kind = if session.history.selection.is_active() {
@@ -182,9 +182,9 @@ impl super::ReviewApp {
             return self.tabs.active().view.clone();
         };
         let (path, kind) = match &session.center {
-            Center::None => (String::new(), crate::shell::ViewKind::None),
-            Center::Diff { path, .. } => (path.clone(), crate::shell::ViewKind::Diff),
-            Center::File { path, .. } => (path.clone(), crate::shell::ViewKind::File),
+            SourceDocument::None => (String::new(), crate::shell::ViewKind::None),
+            SourceDocument::Diff { path, .. } => (path.clone(), crate::shell::ViewKind::Diff),
+            SourceDocument::File { path, .. } => (path.clone(), crate::shell::ViewKind::File),
         };
         let endpoints = (kind == crate::shell::ViewKind::Diff).then(|| diff_endpoints(session));
         let active = &self.tabs.active().view;
@@ -230,7 +230,7 @@ impl super::ReviewApp {
                 crate::git::CompareKind::Branches
             },
             split: self.diff_mode == DiffMode::Split,
-            split_ratio: self.split_ratio,
+            before_pane_width_share: self.before_pane_width_share,
             highlight_source: session.highlight_side.map(super::CodePane::split_source),
             hunk_at: self.hunk_at,
             hunk_index: self.hunk_index,
@@ -251,7 +251,7 @@ impl super::ReviewApp {
             if self
                 .session
                 .as_ref()
-                .is_some_and(|s| !matches!(s.center, Center::None))
+                .is_some_and(|s| !matches!(s.center, SourceDocument::None))
             {
                 self.tabs.record_jump(self.capture());
             } else {
@@ -276,7 +276,7 @@ impl super::ReviewApp {
                 crate::git::CompareKind::Branches
             },
             mode: self.diff_mode,
-            split_ratio_bits: self.split_ratio.to_bits(),
+            before_pane_width_share_bits: self.before_pane_width_share.to_bits(),
             hunk_at: self.hunk_at,
             index_generation: self.index_generation,
             index_ready: session.index_ready,
@@ -285,8 +285,8 @@ impl super::ReviewApp {
         };
         let active_view = &self.tabs.active().view;
         let center_path = match &session.center {
-            Center::None => "",
-            Center::Diff { path, .. } | Center::File { path, .. } => path.as_str(),
+            SourceDocument::None => "",
+            SourceDocument::Diff { path, .. } | SourceDocument::File { path, .. } => path.as_str(),
         };
         let unchanged = self.tab_sync.as_ref().is_some_and(|cached| {
             cached.key == key
@@ -324,7 +324,7 @@ impl super::ReviewApp {
     ) -> crate::shell::ViewSnapshot {
         let mut view = self.capture();
         if view.path != path {
-            view.split_ratio = 0.5;
+            view.before_pane_width_share = 0.5;
         }
         path.clone_into(&mut view.path);
         view.kind = match source {
@@ -373,9 +373,9 @@ impl super::ReviewApp {
             (module, module.start_line, target)
         };
         let source = match session.center {
-            Center::Diff { .. } => JumpSource::Diff,
-            Center::File { .. } => JumpSource::File,
-            Center::None => return None,
+            SourceDocument::Diff { .. } => JumpSource::Diff,
+            SourceDocument::File { .. } => JumpSource::File,
+            SourceDocument::None => return None,
         };
         let mut view = self.jumped_view_on(&symbol.path, line, &symbol.name, source, pane);
         address.clone_into(&mut view.address);
@@ -441,7 +441,7 @@ impl super::ReviewApp {
             return symbol.address.clone();
         }
         let commit = session.and_then(|session| {
-            if !matches!(session.center, Center::Diff { .. }) {
+            if !matches!(session.center, SourceDocument::Diff { .. }) {
                 return None;
             }
             match pane {
@@ -557,7 +557,7 @@ impl super::ReviewApp {
             },
             line: view.line,
             highlight_side: view.highlight_source.map(super::CodePane::split_index),
-            split_ratio: view.split_ratio,
+            before_pane_width_share: view.before_pane_width_share,
             split_path: view.path.clone(),
             hunk_at: view.hunk_at,
             hunk_index: view.hunk_index,
@@ -565,7 +565,7 @@ impl super::ReviewApp {
         };
         if let Some(page) = view.kind.workspace() {
             self.pulls.detach();
-            if page == crate::shell::InternalPage::Cli {
+            if page == crate::shell::InternalPage::ShellCommand {
                 self.restore_cli_page();
             }
             // Internal routes never compare branches or load a path from Git.
@@ -621,7 +621,7 @@ impl super::ReviewApp {
         }
         self.nav_line_pulse = None;
         self.line_border_fade = None;
-        self.split_ratio = layout.split_ratio;
+        self.before_pane_width_share = layout.before_pane_width_share;
         self.split_path.clone_from(&layout.split_path);
         self.hunk_at = layout.hunk_at;
         self.hunk_index = layout.hunk_index;
@@ -657,7 +657,7 @@ impl super::ReviewApp {
         self.jump = None;
         if let Some(session) = &mut self.session {
             session.suspended_revision = suspend.then(|| session.head_oid.clone());
-            session.center = Center::None;
+            session.center = SourceDocument::None;
             session.highlight_line = None;
             session.highlight_side = None;
             session.scroll_line = None;
@@ -1011,7 +1011,7 @@ mod tests {
 
         assert!(matches!(
             app.session.as_ref().expect("session").center,
-            super::Center::None
+            super::SourceDocument::None
         ));
         assert!(highlight.load(Ordering::Relaxed));
         assert!(scope.load(Ordering::Relaxed));
@@ -1111,7 +1111,7 @@ mod tests {
         };
         app.selections.push(Some(selection));
         app.ensure_tabs_rollback();
-        app.tabs.open_new(InternalPage::Cli.snapshot());
+        app.tabs.open_new(InternalPage::ShellCommand.snapshot());
         app.selections.push(None);
         let third = app.tabs.active().id;
         app.apply(crate::ui::Cmd::MoveTab(first, third));
@@ -1188,7 +1188,7 @@ mod tests {
         assert!(app.tabs.active().view.split);
 
         // Replacing center on the same path invalidates once.
-        app.session.as_mut().expect("session").center = crate::ui::Center::file(
+        app.session.as_mut().expect("session").center = crate::ui::SourceDocument::file(
             "src/lib.rs".to_owned(),
             vec!["fn alpha() {}".to_owned(), "fn beta() {}".to_owned()],
             crate::ui::FileExtent::Full,
@@ -1382,7 +1382,7 @@ mod tests {
         use super::TabTarget;
         use crate::shell::InternalPage;
         use crate::ui::Cmd;
-        let (page, address) = (InternalPage::Ai, "reviewable://settings/ai");
+        let (page, address) = (InternalPage::AiModels, "reviewable://settings/ai-models");
         for checkout in [false, true] {
             let mut app = crate::ui::ReviewApp::new(None);
             if checkout {
@@ -1603,7 +1603,7 @@ mod tests {
         let mut app = crate::ui::ReviewApp::new(None);
         open_tabs(&mut app, &["src/kept.rs", "src/active.rs"]);
         app.apply(crate::ui::Cmd::OpenPage(
-            crate::shell::InternalPage::Cli,
+            crate::shell::InternalPage::ShellCommand,
             super::TabTarget::Current,
         ));
         assert!(app.cli_wait.is_some());

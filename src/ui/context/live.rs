@@ -10,7 +10,7 @@ use super::{
     Context, Location, Range, RequestStatus, State, Worker,
     models::{ModelProvider, ProviderKind},
 };
-use crate::{diff::SourceSide, ui::Center};
+use crate::{diff::SourceSide, ui::SourceDocument};
 pub(super) use parts::Parts;
 pub(super) use parts::{Cursor, PARTS};
 use reviewable_ai::provider::tools;
@@ -35,19 +35,19 @@ pub(super) enum Source {
     Diff(Arc<crate::diff::ParsedDiff>),
 }
 impl Source {
-    pub(super) fn capture(center: &Center, path: &str) -> Option<Self> {
+    pub(super) fn capture(center: &SourceDocument, path: &str) -> Option<Self> {
         match center {
-            Center::File {
+            SourceDocument::File {
                 blob: Some(crate::worktree::LoadedBlob::NonText(_)),
                 ..
             } => None,
-            Center::File {
+            SourceDocument::File {
                 lines,
                 path: p,
                 truncated: false,
                 ..
             } if p == path => Some(Self::File(Arc::clone(lines))),
-            Center::Diff {
+            SourceDocument::Diff {
                 parsed, path: p, ..
             } if p == path && !parsed.binary => Some(Self::Diff(Arc::clone(parsed))),
             _ => None,

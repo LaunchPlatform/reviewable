@@ -1,7 +1,7 @@
 //! Per-frame input on the code view: selection, jumps, and copy.
 
 use super::deletions::deletion_target;
-use super::dragged_split_ratio;
+use super::dragged_before_pane_width_share;
 use super::hover::pointer_over_toolbar;
 use super::pointer::ClickKind;
 use super::pointer::CodeActivity;
@@ -30,8 +30,8 @@ use super::selection::span_selection;
 use super::view_key;
 use crate::diff::DeletionClick;
 use crate::diff::deletion_click;
-use crate::ui::Center;
 use crate::ui::GutterDrag;
+use crate::ui::SourceDocument;
 
 #[derive(Clone, Copy)]
 enum DeletionClickOrigin {
@@ -46,7 +46,7 @@ fn sticky_covers(rects: &[Option<egui::Rect>; 2], pos: egui::Pos2) -> bool {
 impl crate::ui::CodeState {
     pub(super) fn sync_input_view(
         &mut self,
-        center: &crate::ui::Center,
+        center: &crate::ui::SourceDocument,
         mode: crate::ui::DiffMode,
         deletion: &mut Option<usize>,
         popup: &mut Option<egui::Rect>,
@@ -78,7 +78,7 @@ impl crate::ui::CodeState {
         if self.divider_drag
             && let (Some(pos), Some(track)) = (input.pos, self.split_track)
         {
-            *ratio = dragged_split_ratio(track.left(), track.width(), pos.x);
+            *ratio = dragged_before_pane_width_share(track.left(), track.width(), pos.x);
         }
         self.divider_drag &= input.button.down;
     }
@@ -100,10 +100,9 @@ impl crate::ui::ReviewApp {
             return;
         };
         let split = self.painted_diff_mode() == crate::ui::DiffMode::Split
-            && self
-                .session
-                .as_ref()
-                .is_some_and(|session| matches!(session.center, crate::ui::Center::Diff { .. }));
+            && self.session.as_ref().is_some_and(|session| {
+                matches!(session.center, crate::ui::SourceDocument::Diff { .. })
+            });
         let origin = if split && drag.side == 0 {
             crate::diff::SourceSide::Before
         } else {
@@ -147,7 +146,7 @@ impl crate::ui::ReviewApp {
         let center = self
             .session
             .as_ref()
-            .map_or(&crate::ui::Center::None, |s| &s.center);
+            .map_or(&crate::ui::SourceDocument::None, |s| &s.center);
         let mode = self.painted_diff_mode();
         self.code.sync_input_view(
             center,
@@ -168,7 +167,8 @@ impl crate::ui::ReviewApp {
             .is_some_and(|pos| sticky_covers(&self.code.sticky_rects, pos));
         self.code.frame.suppress_press =
             over_toolbar || over_find || over_pins || self.code.over_hunk_bar(input.pos);
-        self.code.handle_divider(input, &mut self.split_ratio);
+        self.code
+            .handle_divider(input, &mut self.before_pane_width_share);
         if let Some(pos) = input.pos {
             let near_left =
                 self.left_handle_x.is_finite() && (pos.x - self.left_handle_x).abs() <= 4.0;
@@ -255,7 +255,7 @@ impl crate::ui::ReviewApp {
             return;
         }
         let placed = match &session.center {
-            Center::File { lines, .. } => {
+            SourceDocument::File { lines, .. } => {
                 let row = crate::idx(jump.line.saturating_sub(1));
                 lines.get(row).map(|text| match jump.span {
                     Some((start, end)) => {
@@ -264,7 +264,7 @@ impl crate::ui::ReviewApp {
                     None => caret_on(text, &jump.name, row, crate::ui::CodePane::Single),
                 })
             }
-            Center::Diff { parsed, cache, .. } => {
+            SourceDocument::Diff { parsed, cache, .. } => {
                 let row = crate::idx(jump.line.saturating_sub(1));
                 Some(jump_caret(
                     parsed,
@@ -276,7 +276,7 @@ impl crate::ui::ReviewApp {
                     jump.side,
                 ))
             }
-            Center::None => None,
+            SourceDocument::None => None,
         };
         let Some(selection) = placed else {
             return;
@@ -306,7 +306,7 @@ impl crate::ui::ReviewApp {
         if !from_menu
             && (!copy_keys
                 || ctx.text_edit_focused()
-                || self.global_search.input_focused
+                || self.project_search.input_focused
                 || self.find_has_focus(ctx))
         {
             return;

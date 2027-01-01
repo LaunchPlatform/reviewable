@@ -130,7 +130,7 @@ impl crate::ui::ReviewApp {
 
     fn panel_input(
         &self,
-        session: &crate::ui::Session,
+        session: &crate::ui::RepositorySession,
         query: String,
         effective: PanelMode,
     ) -> Input {
@@ -733,7 +733,7 @@ mod tests {
             0.4,
         );
         assert_eq!(app.tabs.tabs().len(), 2);
-        assert_eq!(app.tabs.active().view.address, "reviewable://cli");
+        assert_eq!(app.tabs.active().view.address, "reviewable://shell-command");
         assert_eq!(
             crate::shell::tab_label(&app.tabs.active().view),
             "Shell command (revw)"

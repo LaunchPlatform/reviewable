@@ -5,13 +5,13 @@ use crate::diff::LineStepDir;
 use crate::diff::ScanScope;
 use crate::diff::SourceSide;
 use crate::git::FileStat;
-use crate::ui::Center;
 use crate::ui::Cmd;
 use crate::ui::DiffMode;
 use crate::ui::Fullscreen;
 use crate::ui::LinePulsePhase;
 use crate::ui::NavMode;
 use crate::ui::OsFullscreenSync;
+use crate::ui::SourceDocument;
 use crate::ui::commits::CommitClick;
 use crate::ui::commits::CommitSelection;
 use crate::ui::nav::BranchItem;
@@ -112,7 +112,7 @@ impl OwnedNavSnapshot {
                 .filter(|_| !app.search.find.is_open());
         let active_line = active_line_for_view(session, file_view, line_count, &hunks, active_hunk);
         let line_window = match &session.center {
-            Center::Diff { parsed, .. } if line_count > 0 => {
+            SourceDocument::Diff { parsed, .. } if line_count > 0 => {
                 let cursor = app.nav.line_cursor();
                 let focus = if cursor > 0 { cursor } else { active_line };
                 crate::diff::diff_side_line_window(
@@ -168,7 +168,7 @@ impl OwnedNavSnapshot {
             crate::ui::text_view::visible_line_count(app.code.viewport, placed_rows(app))
                 .unwrap_or(DEFAULT_PAGE_LINES);
         let (split_left_oid, split_right_oid) = split_pane_oids(&SplitPaneSource {
-            showing_diff: matches!(session.center, Center::Diff { .. }),
+            showing_diff: matches!(session.center, SourceDocument::Diff { .. }),
             commit_range: session.history.selection.is_active(),
             three_dot: session.three_dot,
             base_oid: &session.base_oid,
@@ -267,7 +267,7 @@ const fn highlight_side_matches_view(highlight_side: Option<u8>, file_view: ZenD
 }
 
 fn active_line_for_view(
-    session: &crate::ui::Session,
+    session: &crate::ui::RepositorySession,
     file_view: ZenDiffView,
     line_count: u32,
     hunks: &[(u32, String)],
@@ -277,7 +277,7 @@ fn active_line_for_view(
         return 0;
     }
     match &session.center {
-        Center::Diff { .. } => {
+        SourceDocument::Diff { .. } => {
             if highlight_side_matches_view(session.highlight_side, file_view)
                 && let Some(line) = session.highlight_line
                 && line > 0
@@ -291,7 +291,7 @@ fn active_line_for_view(
                 .unwrap_or(1)
                 .clamp(1, line_count)
         }
-        Center::File { .. } | Center::None => {
+        SourceDocument::File { .. } | SourceDocument::None => {
             session.highlight_line.unwrap_or(1).clamp(1, line_count)
         }
     }
@@ -325,18 +325,18 @@ fn split_pane_oids(source: &SplitPaneSource<'_>) -> (String, String) {
 }
 
 pub(in crate::ui) fn composer_target(
-    center: &Center,
+    center: &SourceDocument,
     index: Option<usize>,
     nav: &crate::ui::nav::NavState,
     draft: Option<&crate::shell::InlineDraft>,
 ) -> Option<(ZenDiffView, u32, u32)> {
     let view = nav.file_view();
     let path = match center {
-        Center::Diff { path, .. } | Center::File { path, .. } => path,
-        Center::None => return None,
+        SourceDocument::Diff { path, .. } | SourceDocument::File { path, .. } => path,
+        SourceDocument::None => return None,
     };
     let (target, start, end) = if nav.level() == NavLevel::Hunk {
-        let Center::Diff { cache, .. } = center else {
+        let SourceDocument::Diff { cache, .. } = center else {
             return None;
         };
         let mark = cache.hunk_marks.get(index?)?;
@@ -369,13 +369,13 @@ pub(in crate::ui) fn composer_target(
 }
 
 pub(in crate::ui) fn center_metrics(
-    center: &Center,
+    center: &SourceDocument,
     hunk_at: u32,
     hunk_index: Option<usize>,
     file_view: ZenDiffView,
 ) -> (Vec<(u32, String)>, Option<usize>, u32) {
     match center {
-        Center::Diff { parsed, cache, .. } => {
+        SourceDocument::Diff { parsed, cache, .. } => {
             let marks = &cache.hunk_marks;
             let active_hunk = cache.active_hunk_index(hunk_index, hunk_at);
             let unified = (file_view == ZenDiffView::Unified).then_some(&cache.unified);
@@ -391,11 +391,11 @@ pub(in crate::ui) fn center_metrics(
                 .unwrap_or(0);
             (hunks, active_hunk, max_line)
         }
-        Center::File { lines, .. } => {
+        SourceDocument::File { lines, .. } => {
             let count = u32::try_from(lines.len()).unwrap_or(u32::MAX).max(1);
             (Vec::new(), None, count)
         }
-        Center::None => (Vec::new(), None, 1),
+        SourceDocument::None => (Vec::new(), None, 1),
     }
 }
 
@@ -554,7 +554,7 @@ struct ZenShortcutContext {
     has_visual: bool,
     find_open: bool,
     is_split: bool,
-    split_ratio: f32,
+    before_pane_width_share: f32,
 }
 
 // The pointer belongs to the window, including across keyboard-driven file changes.
@@ -688,14 +688,14 @@ fn map_zen_shortcut(
         egui::Key::U if ctrl_only => Some(Cmd::NavKey(NavKey::HalfPageUp)),
         egui::Key::PageDown if plain => Some(Cmd::NavKey(NavKey::PageDown)),
         egui::Key::PageUp if plain => Some(Cmd::NavKey(NavKey::PageUp)),
-        egui::Key::OpenBracket if plain && ctx.is_split && !ctx.find_open => {
-            Some(Cmd::SetSplitRatio(ctx.split_ratio - SPLIT_KEY_STEP))
-        }
-        egui::Key::CloseBracket if plain && ctx.is_split && !ctx.find_open => {
-            Some(Cmd::SetSplitRatio(ctx.split_ratio + SPLIT_KEY_STEP))
-        }
+        egui::Key::OpenBracket if plain && ctx.is_split && !ctx.find_open => Some(
+            Cmd::SetBeforePaneWidthShare(ctx.before_pane_width_share - SPLIT_KEY_STEP),
+        ),
+        egui::Key::CloseBracket if plain && ctx.is_split && !ctx.find_open => Some(
+            Cmd::SetBeforePaneWidthShare(ctx.before_pane_width_share + SPLIT_KEY_STEP),
+        ),
         egui::Key::Equals if plain && ctx.is_split && !ctx.find_open => {
-            Some(Cmd::SetSplitRatio(0.5))
+            Some(Cmd::SetBeforePaneWidthShare(0.5))
         }
         egui::Key::Enter
             if plain && (ctx.level == NavLevel::Selection || ctx.has_visual || ctx.hud_active) =>
@@ -837,7 +837,7 @@ impl crate::ui::ReviewApp {
                 if self.nav.level() == NavLevel::File
                     && matches!(
                         self.session.as_ref().map(|s| &s.center),
-                        Some(Center::Diff { .. })
+                        Some(SourceDocument::Diff { .. })
                     )
                 {
                     self.nav_sync_hunk(self.session.as_ref().and_then(|s| s.highlight_side));
@@ -885,7 +885,7 @@ impl crate::ui::ReviewApp {
         ui: &egui::Ui,
     ) -> Option<crate::ui::text_view::ScrollInput> {
         let local_diff = self.nav_mode == NavMode::Off
-            && matches!(self.session.as_ref()?.center, Center::Diff { .. });
+            && matches!(self.session.as_ref()?.center, SourceDocument::Diff { .. });
         if !local_diff && !self.follows_zen_line() {
             return None;
         }
@@ -902,7 +902,7 @@ impl crate::ui::ReviewApp {
         let Some(session) = &mut self.session else {
             return;
         };
-        if let Center::Diff { cache, .. } = &session.center
+        if let SourceDocument::Diff { cache, .. } = &session.center
             && let Some(index) = self.code.visible_hunk(&cache.hunk_marks, mode, clicked)
         {
             self.hunk_index = Some(index);
@@ -916,8 +916,8 @@ impl crate::ui::ReviewApp {
         };
         let view = self.nav.file_view();
         let (mapped, side) = match &session.center {
-            Center::File { cache, .. } => (&cache.mapped, None),
-            Center::Diff { cache, .. }
+            SourceDocument::File { cache, .. } => (&cache.mapped, None),
+            SourceDocument::Diff { cache, .. }
                 if view.is_split() == (cached.key.kind == crate::ui::LayoutKind::Split) =>
             {
                 let mapped = if view.is_split() {
@@ -977,8 +977,10 @@ impl crate::ui::ReviewApp {
         // still visible. Align the level once the requested document arrives.
         if let Some(session) = &self.session {
             match (self.nav.level(), &session.center) {
-                (NavLevel::File, Center::Diff { .. }) => self.nav_sync_hunk(session.highlight_side),
-                (NavLevel::Hunk, Center::File { .. }) => {
+                (NavLevel::File, SourceDocument::Diff { .. }) => {
+                    self.nav_sync_hunk(session.highlight_side);
+                }
+                (NavLevel::Hunk, SourceDocument::File { .. }) => {
                     self.nav.sync_to_file(session.highlight_line);
                 }
                 _ => {}
@@ -991,7 +993,7 @@ impl crate::ui::ReviewApp {
     pub(super) fn nav_sync_file(&mut self, line: Option<u32>) {
         if matches!(
             self.session.as_ref().map(|s| &s.center),
-            Some(Center::Diff { .. })
+            Some(SourceDocument::Diff { .. })
         ) {
             self.nav_sync_hunk(self.session.as_ref().and_then(|s| s.highlight_side));
         } else {
@@ -1122,7 +1124,7 @@ impl crate::ui::ReviewApp {
             return;
         };
         let focus_hunk = self.session.as_ref().and_then(|session| {
-            let Center::Diff { parsed, cache, .. } = &session.center else {
+            let SourceDocument::Diff { parsed, cache, .. } = &session.center else {
                 return None;
             };
             self.hunk_index
@@ -1201,7 +1203,7 @@ impl crate::ui::ReviewApp {
             ),
             find_open: patch.map_or_else(|| self.search.find.is_open(), |p| p.find_open),
             is_split: patch.map_or(self.diff_mode == DiffMode::Split, |p| p.split),
-            split_ratio: patch.map_or(self.split_ratio, |p| p.ratio),
+            before_pane_width_share: patch.map_or(self.before_pane_width_share, |p| p.ratio),
         };
 
         let (captured, search) =
@@ -1243,7 +1245,7 @@ impl crate::ui::ReviewApp {
             self.internal_page(),
             Some(crate::shell::InternalPage::PullRequest(_))
         ) || (self.internal_page().is_none()
-            && self.side_tab == crate::ui::SideTab::Pulls
+            && self.sidebar_tab == crate::ui::SidebarTab::Pulls
             && self.pulls.has_pulls())
     }
 
@@ -1320,7 +1322,7 @@ impl crate::ui::ReviewApp {
             && self.hunk_at == 0
             && self.view_wait.is_none()
             && self.deferred_nav.is_none()
-            && matches!(self.session.as_ref().map(|s|&s.center),Some(Center::Diff{cache,..}) if !cache.hunk_marks.is_empty())
+            && matches!(self.session.as_ref().map(|s|&s.center),Some(SourceDocument::Diff{cache,..}) if !cache.hunk_marks.is_empty())
         {
             self.reveal_hunk_index(0);
         } else {
@@ -1604,7 +1606,7 @@ impl crate::ui::ReviewApp {
             && self
                 .session
                 .as_ref()
-                .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
+                .is_some_and(|session| matches!(session.center, SourceDocument::Diff { .. }));
         if is_split_diff {
             self.nav.file_view().active_side()
         } else {
@@ -1706,7 +1708,7 @@ impl crate::ui::ReviewApp {
             && let Some(idx) = focus_hunk
             && matches!(
                 self.session.as_ref().map(|s| &s.center),
-                Some(Center::Diff { .. })
+                Some(SourceDocument::Diff { .. })
             )
         {
             self.reveal_hunk_index(idx);
@@ -1723,7 +1725,7 @@ impl crate::ui::ReviewApp {
         let (target_line, hunk_info) = self.session.as_ref().map_or(
             (Some(anchor_line.max(1)), None),
             |session| match &session.center {
-                Center::Diff { parsed, cache, .. } => {
+                SourceDocument::Diff { parsed, cache, .. } => {
                     let hunk_info = focus_hunk.and_then(|idx| {
                         cache
                             .hunk_marks
@@ -1733,11 +1735,11 @@ impl crate::ui::ReviewApp {
                     let mapped = map_line_between_views(parsed, from_view, to_view, anchor_line);
                     (mapped, hunk_info)
                 }
-                Center::File { lines, .. } => {
+                SourceDocument::File { lines, .. } => {
                     let max_line = u32::try_from(lines.len()).unwrap_or(u32::MAX).max(1);
                     (Some(anchor_line.clamp(1, max_line)), None)
                 }
-                Center::None => (Some(anchor_line.max(1)), None),
+                SourceDocument::None => (Some(anchor_line.max(1)), None),
             },
         );
         if let Some((idx, line)) = hunk_info {
@@ -1834,7 +1836,7 @@ impl crate::ui::ReviewApp {
             return None;
         }
         let session = self.session.as_ref()?;
-        let Center::Diff { parsed, cache, .. } = &session.center else {
+        let SourceDocument::Diff { parsed, cache, .. } = &session.center else {
             return Some(anchor_line);
         };
         let mode = if to_view.is_split() {
@@ -1886,7 +1888,7 @@ impl crate::ui::ReviewApp {
         focus_hunk: Option<usize>,
     ) -> Option<u32> {
         let session = self.session.as_ref()?;
-        let Center::Diff { parsed, cache, .. } = &session.center else {
+        let SourceDocument::Diff { parsed, cache, .. } = &session.center else {
             return (anchor_line > 0).then_some(anchor_line);
         };
         if self.nav.level() == NavLevel::Hunk
@@ -1953,7 +1955,7 @@ impl crate::ui::ReviewApp {
             .session
             .as_ref()
             .and_then(|session| match &session.center {
-                Center::Diff { parsed, .. } => {
+                SourceDocument::Diff { parsed, .. } => {
                     let prev = highlight_side_matches_view(session.highlight_side, file_view)
                         .then_some(session.highlight_line)
                         .flatten();
@@ -1964,7 +1966,7 @@ impl crate::ui::ReviewApp {
                     };
                     crate::diff::diff_side_snap_line(parsed, line, side, dir)
                 }
-                Center::File { .. } | Center::None => Some(line.max(1)),
+                SourceDocument::File { .. } | SourceDocument::None => Some(line.max(1)),
             });
         let Some(actual) = resolved else {
             self.nav.clear_file_cursor();
@@ -1985,8 +1987,8 @@ impl crate::ui::ReviewApp {
         if let Some(session) = &mut self.session {
             session.highlight_line = Some(actual);
             session.highlight_side = match &session.center {
-                Center::Diff { .. } => pulse_side,
-                Center::File { .. } | Center::None => None,
+                SourceDocument::Diff { .. } => pulse_side,
+                SourceDocument::File { .. } | SourceDocument::None => None,
             };
             session.scroll_line = Some(actual);
             session.scroll_row = None;
@@ -2001,7 +2003,7 @@ impl crate::ui::ReviewApp {
         self.nav
             .sync_diff_layout_for_side(self.diff_mode, pending.kept_side);
         if let Some(session) = &mut self.session
-            && matches!(session.center, Center::Diff { .. })
+            && matches!(session.center, SourceDocument::Diff { .. })
         {
             session.highlight_side = pending.kept_side;
         }
@@ -2023,7 +2025,7 @@ impl crate::ui::ReviewApp {
                     .session
                     .as_ref()
                     .map_or(0, |session| match &session.center {
-                        Center::Diff { cache, .. } => cache.hunk_marks.len(),
+                        SourceDocument::Diff { cache, .. } => cache.hunk_marks.len(),
                         _ => 0,
                     });
                 if count > 0 {
@@ -2036,7 +2038,7 @@ impl crate::ui::ReviewApp {
     fn reveal_hunk_index(&mut self, index: usize) {
         let file_view = self.nav.file_view();
         let reveal = self.session.as_ref().and_then(|session| {
-            let Center::Diff { parsed, cache, .. } = &session.center else {
+            let SourceDocument::Diff { parsed, cache, .. } = &session.center else {
                 return None;
             };
             let mark = cache.hunk_marks.get(index)?;
@@ -2304,11 +2306,11 @@ mod tests {
     use super::SplitPaneSource;
     use super::ZenDiffView;
     use super::split_pane_oids;
-    use crate::ui::Center;
     use crate::ui::Cmd;
     use crate::ui::DiffMode;
     use crate::ui::NavMode;
     use crate::ui::ReviewApp;
+    use crate::ui::SourceDocument;
     use crate::ui::commits::CommitClick;
     use crate::ui::fixtures::file_session;
     use crate::ui::fixtures::regions_diff;
@@ -2367,7 +2369,7 @@ mod tests {
             "src/lib.rs",
             "fn a() {}\nfn b() {}\nfn c() {}\n",
         );
-        session.center = Center::diff(
+        session.center = SourceDocument::diff(
             "src/lib.rs".to_owned(),
             regions_diff(3),
             crate::ui::DiffOrigin::Gitoxide,
@@ -2700,7 +2702,7 @@ mod tests {
         };
         frame(&mut app, &[egui::Key::Slash]);
         assert!(app.command_panel.is_open());
-        app.session.as_mut().unwrap().center = Center::diff(
+        app.session.as_mut().unwrap().center = SourceDocument::diff(
             "other.rs".into(),
             regions_diff(2),
             crate::ui::DiffOrigin::Gitoxide,
@@ -2727,7 +2729,7 @@ mod tests {
             assert_eq!(app.hunk_index, Some(1));
         }
         assert_eq!(source.search("same", &cancel).1, 0);
-        app.session.as_mut().unwrap().center = Center::diff(
+        app.session.as_mut().unwrap().center = SourceDocument::diff(
             "other.rs".into(),
             regions_diff(3),
             crate::ui::DiffOrigin::Gitoxide,
@@ -2873,7 +2875,7 @@ mod tests {
         draft.mode = crate::shell::ComposerMode::ReviewComment;
         draft.body = "Still editing".into();
         let switch = |app: &mut ReviewApp, path: &str| {
-            app.session.as_mut().unwrap().center = Center::diff(
+            app.session.as_mut().unwrap().center = SourceDocument::diff(
                 path.into(),
                 regions_diff(3),
                 crate::ui::DiffOrigin::Gitoxide,
@@ -3386,7 +3388,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut app = test_app();
-        app.session.as_mut().expect("session").center = Center::diff(
+        app.session.as_mut().expect("session").center = SourceDocument::diff(
             "src/lib.rs".to_owned(),
             parsed,
             crate::ui::DiffOrigin::Gitoxide,
@@ -3660,7 +3662,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = test_app();
         app.nav_mode = NavMode::Off;
-        app.session.as_mut().expect("session").center = Center::diff(
+        app.session.as_mut().expect("session").center = SourceDocument::diff(
             "src/lib.rs".to_owned(),
             crate::diff::parse_unified(&diff),
             crate::ui::DiffOrigin::Gitoxide,
@@ -3936,7 +3938,7 @@ mod tests {
             .deferred_layout_scroll
             .expect("the land follows the stepped line");
         let session = app.session.as_ref().expect("session");
-        let Center::Diff { parsed, cache, .. } = &session.center else {
+        let SourceDocument::Diff { parsed, cache, .. } = &session.center else {
             panic!("expected a diff");
         };
         let unified_row = crate::ui::text_view::diff_row_for_side_line(
@@ -4240,7 +4242,7 @@ mod tests {
         let mut app = test_app();
         app.context_ui.open = true;
         app.sidebar_width = 290.0;
-        app.context_width = 370.0;
+        app.tool_dock_width = 370.0;
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
 
@@ -4300,7 +4302,7 @@ mod tests {
         assert_exit_pill_sits_in_the_code_corner(chip, context_label, context_x, screen);
         assert!(app.context_ui.open, "Context open state preserved");
         assert!((app.sidebar_width - 290.0).abs() < f32::EPSILON);
-        assert!((app.context_width - 370.0).abs() < f32::EPSILON);
+        assert!((app.tool_dock_width - 370.0).abs() < f32::EPSILON);
 
         // Clicking the pill exits. The next frame restores the three columns.
         let mut output = ctx.run_ui(pointer_click(screen, 2.0, chip.center()), |ui| {
@@ -4851,7 +4853,7 @@ mod tests {
         let mut app = test_app();
         let lines: Vec<String> = (1..=120).map(|n| format!("let line_{n} = {n};")).collect();
         app.session.as_mut().expect("session").center =
-            Center::file("src/lib.rs".to_owned(), lines, crate::ui::FileExtent::Full);
+            SourceDocument::file("src/lib.rs".to_owned(), lines, crate::ui::FileExtent::Full);
         app.apply_nav_key(NavKey::L, 1.0);
         assert_eq!(app.nav.level(), NavLevel::Line);
         app
@@ -4862,7 +4864,7 @@ mod tests {
         use egui::{Key, Modifiers};
         let ctx = egui::Context::default();
         let mut app = line_nav_app();
-        app.session.as_mut().expect("session").center = Center::file(
+        app.session.as_mut().expect("session").center = SourceDocument::file(
             "src/lib.rs".into(),
             vec!["abcdefghij".repeat(60)],
             crate::ui::FileExtent::Full,
@@ -4914,7 +4916,7 @@ mod tests {
     fn zen_arrow_pans_only_the_active_split_text() {
         let mut app = split_test_app();
         let long = "abcdefghij".repeat(60);
-        app.session.as_mut().expect("session").center = Center::diff(
+        app.session.as_mut().expect("session").center = SourceDocument::diff(
             "src/lib.rs".into(),
             crate::diff::parse_unified(&format!("@@ -1 +1 @@\n-old{long}\n+new{long}\n")),
             crate::ui::DiffOrigin::Gitoxide,
@@ -4972,7 +4974,7 @@ mod tests {
         let long = "abcdefghij".repeat(60);
         let context = " context\n".repeat(60);
         let patch = format!("@@ -1,62 +1,62 @@\n-old{long}\n+new{long}\n{context}-old\n+new\n");
-        app.session.as_mut().expect("session").center = Center::diff(
+        app.session.as_mut().expect("session").center = SourceDocument::diff(
             "src/lib.rs".into(),
             crate::diff::parse_unified(&patch),
             crate::ui::DiffOrigin::Gitoxide,
@@ -5440,7 +5442,7 @@ mod tests {
             app.diff_mode = mode;
             let ctx = egui::Context::default();
             let out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                app.paint_center_column(ui, ui.max_rect(), None, 1.0, None, &mut Vec::new());
+                app.paint_document_area(ui, ui.max_rect(), None, 1.0, None, &mut Vec::new());
             });
             let texts = painted_text(&out);
             out.drop_without_applying_deltas();
@@ -5537,7 +5539,7 @@ mod tests {
 ";
         let ctx = egui::Context::default();
         let mut app = test_app();
-        app.session.as_mut().expect("session").center = Center::diff(
+        app.session.as_mut().expect("session").center = SourceDocument::diff(
             "src/lib.rs".to_owned(),
             crate::diff::parse_unified(diff),
             crate::ui::DiffOrigin::Gitoxide,
@@ -5574,8 +5576,10 @@ mod tests {
 
         let right_hunk_rects = paint_and_find_highlights(&mut app, 2.5);
         let viewport = app.code.viewport.expect("code viewport measured");
-        let left_pane = crate::ui::text_view::split_pane_rect(viewport, app.split_ratio, 0);
-        let right_pane = crate::ui::text_view::split_pane_rect(viewport, app.split_ratio, 1);
+        let left_pane =
+            crate::ui::text_view::split_pane_rect(viewport, app.before_pane_width_share, 0);
+        let right_pane =
+            crate::ui::text_view::split_pane_rect(viewport, app.before_pane_width_share, 1);
         let changed_row = app
             .code
             .geoms
@@ -5646,7 +5650,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut app = test_app();
-        app.session.as_mut().expect("session").center = Center::diff(
+        app.session.as_mut().expect("session").center = SourceDocument::diff(
             "src/lib.rs".to_owned(),
             crate::diff::parse_unified(&diff),
             crate::ui::DiffOrigin::Gitoxide,
@@ -5718,7 +5722,7 @@ mod tests {
         assert_ne!(marks[2].anchor_line, marks[0].anchor_line);
 
         let mut app = test_app();
-        app.session.as_mut().expect("session").center = Center::diff(
+        app.session.as_mut().expect("session").center = SourceDocument::diff(
             "src/lib.rs".to_owned(),
             parsed,
             crate::ui::DiffOrigin::Gitoxide,
@@ -5779,7 +5783,7 @@ mod tests {
         let mut app = test_app();
         app.diff_mode = DiffMode::Split;
         app.nav.sync_diff_layout(DiffMode::Split);
-        app.session.as_mut().expect("session").center = Center::diff(
+        app.session.as_mut().expect("session").center = SourceDocument::diff(
             "src/lib.rs".to_owned(),
             parsed,
             crate::ui::DiffOrigin::Gitoxide,
@@ -5835,7 +5839,7 @@ mod tests {
  ctx_2
 ";
         let mut app = test_app();
-        app.session.as_mut().expect("session").center = Center::diff(
+        app.session.as_mut().expect("session").center = SourceDocument::diff(
             "src/lib.rs".to_owned(),
             crate::diff::parse_unified(diff),
             crate::ui::DiffOrigin::Gitoxide,
@@ -6028,9 +6032,9 @@ mod tests {
             "dragging the split divider keeps the resize cursor"
         );
         assert!(
-            (app.split_ratio - 0.72).abs() < 0.03,
-            "dragging moved split_ratio near 0.72, got {}",
-            app.split_ratio
+            (app.before_pane_width_share - 0.72).abs() < 0.03,
+            "dragging moved before_pane_width_share near 0.72, got {}",
+            app.before_pane_width_share
         );
         assert!(
             app.code.selection.is_none(),
@@ -6069,16 +6073,16 @@ mod tests {
             }],
         );
         assert!(
-            (app.split_ratio - 0.55).abs() < 0.001,
+            (app.before_pane_width_share - 0.55).abs() < 0.001,
             "`]` moves split divider right by 5%, got {}",
-            app.split_ratio
+            app.before_pane_width_share
         );
 
         app.note_split_file("src/other.rs");
         assert!(
-            (app.split_ratio - 0.55).abs() < 0.001,
+            (app.before_pane_width_share - 0.55).abs() < 0.001,
             "switching files preserves the user's split ratio, got {}",
-            app.split_ratio
+            app.before_pane_width_share
         );
 
         let _ = paint_split_frame(
@@ -6094,12 +6098,12 @@ mod tests {
             }],
         );
         assert!(
-            (app.split_ratio - 0.5).abs() < 0.001,
+            (app.before_pane_width_share - 0.5).abs() < 0.001,
             "`[` moves split divider left by 5%, got {}",
-            app.split_ratio
+            app.before_pane_width_share
         );
 
-        app.split_ratio = 0.7;
+        app.before_pane_width_share = 0.7;
         let _ = paint_split_frame(
             &ctx,
             &mut app,
@@ -6113,9 +6117,9 @@ mod tests {
             }],
         );
         assert!(
-            (app.split_ratio - 0.5).abs() < 0.001,
+            (app.before_pane_width_share - 0.5).abs() < 0.001,
             "`=` resets split divider to 50/50, got {}",
-            app.split_ratio
+            app.before_pane_width_share
         );
     }
 
@@ -6142,7 +6146,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut app = test_app();
-        app.session.as_mut().expect("session").center = Center::diff(
+        app.session.as_mut().expect("session").center = SourceDocument::diff(
             "src/lib.rs".to_owned(),
             crate::diff::parse_unified(&diff),
             crate::ui::DiffOrigin::Gitoxide,
@@ -6221,7 +6225,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut app = test_app();
-        app.session.as_mut().expect("session").center = Center::diff(
+        app.session.as_mut().expect("session").center = SourceDocument::diff(
             "src/lib.rs".to_owned(),
             crate::diff::parse_unified(&diff),
             crate::ui::DiffOrigin::Gitoxide,
@@ -6268,7 +6272,7 @@ mod tests {
         let mut app = test_app();
         let parsed = crate::diff::parse_unified(diff);
         if let Some(session) = &mut app.session {
-            session.center = Center::diff(
+            session.center = SourceDocument::diff(
                 "src/lib.rs".to_owned(),
                 parsed,
                 crate::ui::DiffOrigin::Gitoxide,
@@ -6328,7 +6332,7 @@ mod tests {
             new: blob(after),
         });
         app.session.as_mut().unwrap().center =
-            Center::diff("guide.md".into(), parsed, crate::ui::DiffOrigin::Gitoxide);
+            SourceDocument::diff("guide.md".into(), parsed, crate::ui::DiffOrigin::Gitoxide);
         app.fullscreen = crate::ui::Fullscreen::Active;
         let ctx = egui::Context::default();
         ctx.run_ui(
@@ -6413,7 +6417,7 @@ mod tests {
                 }
                 assert_eq!(app.nav.level(), level);
                 let out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                    app.paint_center_column(ui, ui.max_rect(), None, 1.0, None, &mut Vec::new());
+                    app.paint_document_area(ui, ui.max_rect(), None, 1.0, None, &mut Vec::new());
                 });
                 let mut frames = Vec::new();
                 let mut washes = 0;

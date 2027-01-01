@@ -1,6 +1,6 @@
 //! Warm full files while the overview is visible. A separate slot lets a cached PR
 //! refresh its metadata without cancelling the file the user is reading.
-use super::{Center, Changes, Failure, State, Worker};
+use super::{Changes, Failure, SourceDocument, State, Worker};
 use crate::ui::worker::Priority;
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ pub(super) struct Load {
     file: Option<usize>,
     visible: bool,
     started: Option<std::time::Instant>,
-    worker: Option<Worker<Result<(Center, String), Failure>>>,
+    worker: Option<Worker<Result<(SourceDocument, String), Failure>>>,
 
     pub(super) error: Option<String>,
 }
@@ -111,7 +111,7 @@ impl Changes {
         self.targets(selected, predicted)
             .into_iter()
             .flatten()
-            .find(|&i| matches!(self.patches.get(i), Some(Center::None)))
+            .find(|&i| matches!(self.patches.get(i), Some(SourceDocument::None)))
     }
 
     #[cfg(test)]
@@ -130,13 +130,13 @@ impl Changes {
         let count = parsed.map_or(1, |p| crate::diff::hunk_marks(&p.lines).len().max(1));
         self.files[i].hunk_count = count;
         self.hunks.extend((0..count).map(|h| (i, h)));
-        self.patches.push(Center::None);
+        self.patches.push(SourceDocument::None);
     }
 
     fn install(
         &mut self,
         i: usize,
-        center: Center,
+        center: SourceDocument,
         base: String,
         selected: Option<usize>,
         predicted: Option<usize>,
@@ -144,7 +144,7 @@ impl Changes {
         self.revisions.before_oid = base;
 
         let count = match &center {
-            Center::Diff { cache, .. } => cache.hunk_marks.len(),
+            SourceDocument::Diff { cache, .. } => cache.hunk_marks.len(),
             _ => 0,
         };
         let start = self.hunks.partition_point(|&(file, _)| file < i);
@@ -165,7 +165,7 @@ impl Changes {
             && let Some(evicted) = self.recent.remove(slot)
         {
             self.prefetched.retain(|&j| j != evicted);
-            self.patches[evicted] = Center::None;
+            self.patches[evicted] = SourceDocument::None;
         }
         start..start + count
     }
@@ -218,7 +218,7 @@ impl State {
                 // A missing blob can still arrive with the Git refresh. Leave the
                 // slot unfilled until promotion resets the load and retries it.
                 if self.preview.changes.is_some()
-                    && matches!(&center, Center::Diff { parsed, .. } if parsed.sources.is_none())
+                    && matches!(&center, SourceDocument::Diff { parsed, .. } if parsed.sources.is_none())
                 {
                     self.document.error = Some("Waiting for refreshed Git objects…".into());
                     return;
@@ -273,7 +273,7 @@ impl State {
         );
     }
 
-    fn install_document(&mut self, i: usize, center: Center, base: String) {
+    fn install_document(&mut self, i: usize, center: SourceDocument, base: String) {
         let changes = if let Some((_, changes)) = &mut self.commit {
             changes
         } else if let Some(details) = &mut self.details {
@@ -318,7 +318,7 @@ pub(super) fn document(
     revisions: super::Revisions,
     file: &crate::git::ChangedFile,
     cancel: &std::sync::atomic::AtomicBool,
-) -> Result<(Center, String), Failure> {
+) -> Result<(SourceDocument, String), Failure> {
     let store = revisions.store.ok_or(Failure::NoRemote)?;
     let parsed = crate::git::document::load(
         &store.root,
@@ -336,14 +336,14 @@ pub(super) fn document(
         diff
     });
     Ok((
-        Center::prepare_diff(file.path.clone(), parsed, super::DiffOrigin::GitHub, cancel),
+        SourceDocument::prepare_diff(file.path.clone(), parsed, super::DiffOrigin::GitHub, cancel),
         revisions.before_oid,
     ))
 }
 
 #[test]
 fn commit_review_reopens_with_code_on_the_first_frame() {
-    use super::{CommitSelection, Event, Tab};
+    use super::{CommitSelection, Event, PrTab};
     let mut state = State::sample();
     let ctx = egui::Context::default();
     let root = std::path::Path::new(".");
@@ -353,9 +353,9 @@ fn commit_review_reopens_with_code_on_the_first_frame() {
     state.commit = Some((selection.clone(), state.changes().unwrap().clone()));
     state.select_file(0);
     let id = state.review_document().unwrap().id();
-    state.handle(Event::Tab(Tab::Commits), &ctx, root);
+    state.handle(Event::SelectPrTab(PrTab::Commits), &ctx, root);
     state.load_commit(0, selection, &ctx);
-    assert_eq!(state.review_document().map(Center::id), Some(id));
+    assert_eq!(state.review_document().map(SourceDocument::id), Some(id));
 }
 
 #[test]
@@ -450,13 +450,13 @@ fn a_missing_preview_blob_is_retried_after_fetch() {
     let mut state = State::sample();
     let mut details = state.details.take().unwrap();
     let changes = Arc::make_mut(&mut details.changes);
-    changes.patches[0] = Center::None;
+    changes.patches[0] = SourceDocument::None;
     state.preview.changes = Some(changes.clone());
     state.select_file(0);
     let (tx, rx) = std::sync::mpsc::channel();
     state.document.file = Some(0);
     state.document.worker = Some(Worker::fixture(Arc::default(), rx));
-    let unavailable = Center::diff(
+    let unavailable = SourceDocument::diff(
         "src/nav.rs".into(),
         crate::diff::parse_unified(""),
         super::DiffOrigin::GitHub,
@@ -464,7 +464,10 @@ fn a_missing_preview_blob_is_retried_after_fetch() {
     assert!(tx.send(Ok((unavailable, String::new()))).is_ok());
     state.poll_document(&ctx);
     state.install_details(&ctx, State::sample().list.remove(0), details);
-    assert!(matches!(state.changes().unwrap().patches[0], Center::None));
+    assert!(matches!(
+        state.changes().unwrap().patches[0],
+        SourceDocument::None
+    ));
     assert!(state.document.file.is_none());
 }
 
@@ -474,7 +477,7 @@ fn prediction_respects_visible_work_and_four_document_limit() {
     let changes = Arc::make_mut(&mut state.details.as_mut().unwrap().changes);
     let ready = changes.patches[0].clone();
     changes.files.resize(10, changes.files[0].clone());
-    changes.patches = (0..10).map(|_| Center::None).collect();
+    changes.patches = (0..10).map(|_| SourceDocument::None).collect();
     changes.hunks.clear();
     for file in &mut changes.files {
         file.hunk_count = 0;
@@ -489,7 +492,7 @@ fn prediction_respects_visible_work_and_four_document_limit() {
     assert_eq!(changes.next_file(selected, predicted), predicted);
     changes.install(9, ready, String::new(), selected, predicted);
     assert_eq!(changes.recent.len(), FILE_LIMIT);
-    assert!(matches!(changes.patches[2], Center::None));
+    assert!(matches!(changes.patches[2], SourceDocument::None));
     assert_eq!(changes.next_file(selected, predicted), None);
     assert_eq!(
         changes.targets(selected, Some(5)),
@@ -586,7 +589,7 @@ impl State {
         };
         if self
             .file
-            .is_some_and(|i| matches!(changes.patches.get(i), None | Some(Center::None)))
+            .is_some_and(|i| matches!(changes.patches.get(i), None | Some(SourceDocument::None)))
         {
             self.warming.stop();
             return;
@@ -597,7 +600,7 @@ impl State {
             .flatten()
             .filter(|&i| Some(i) != self.file)
             .find_map(|i| {
-                let Center::Diff { id, parsed, .. } = changes.patches.get(i)? else {
+                let SourceDocument::Diff { id, parsed, .. } = changes.patches.get(i)? else {
                     return None;
                 };
                 if self.warming.active.is_some_and(|(active, _)| active == *id) {

@@ -9,10 +9,10 @@ use super::commits::HistoryTail;
 use super::file_icons::EntryKind;
 use super::file_icons::file_icon;
 use super::file_icons::icon_label;
-use super::global_search::GlobalSearchProps;
-use super::global_search::GlobalSearchReport;
 use super::kit::AnnotationKind;
 use super::kit::row::RowState;
+use super::project_search::ProjectSearchProps;
+use super::project_search::ProjectSearchReport;
 use crate::git::ChangedFile;
 use crate::git::CommitSummary;
 use crate::git::FileListMark;
@@ -24,14 +24,14 @@ const FILES_TAB_ICON: &str = "files";
 const SEARCH_TAB_ICON: &str = "magnifying-glass";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::ui) enum SideTab {
+pub(in crate::ui) enum SidebarTab {
     Pulls,
     Git,
     Files,
     Search,
 }
 
-impl SideTab {
+impl SidebarTab {
     const fn icon_name(self) -> &'static str {
         match self {
             Self::Pulls => "git-pull-request",
@@ -54,13 +54,13 @@ impl SideTab {
 pub(in crate::ui) struct SidebarProps<'a> {
     pub review: bool,
     pub pulls: &'a super::pulls::State,
-    pub tab: SideTab,
+    pub tab: SidebarTab,
     /// Upper-pane share for the Git commits/changed-files split (`0.5` by default).
-    pub git_split_ratio: f32,
+    pub sidebar_upper_height_share: f32,
     /// Absent until a repository is open.
     pub repo: Option<SidebarRepo<'a>>,
     /// Global project search panel props.
-    pub search: GlobalSearchProps<'a>,
+    pub search: ProjectSearchProps<'a>,
 }
 
 pub(in crate::ui) struct SidebarRepo<'a> {
@@ -87,7 +87,7 @@ pub(in crate::ui) struct SidebarRepo<'a> {
 pub(in crate::ui) enum SidebarEvent {
     StepHunk(super::nav::NavKey),
     PullRequest(super::pulls::Event),
-    Tab(SideTab),
+    Tab(SidebarTab),
     Change { path: String, command: bool },
     File { path: String, command: bool },
     SelectBranch(String),
@@ -98,14 +98,14 @@ pub(in crate::ui) enum SidebarEvent {
     SwapCommitSelection,
     ClearCommitSelection,
     LoadMoreCommits,
-    GitSplitRatio(f32),
+    SidebarUpperHeightShare(f32),
 }
 
 /// Output from one frame of [`show`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::ui) struct SidebarReport {
     pub event: Option<SidebarEvent>,
-    pub search: GlobalSearchReport,
+    pub search: ProjectSearchReport,
 }
 
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> SidebarReport {
@@ -121,26 +121,26 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
             ui.horizontal(|ui| show_tabs(ui, &mut tab));
         });
     let mut event = (tab != props.tab).then_some(SidebarEvent::Tab(tab));
-    let mut search = GlobalSearchReport::default();
+    let mut search = ProjectSearchReport::default();
     let pulls = props.pulls;
-    if props.review && !pulls.visible() && tab != SideTab::Pulls {
+    if props.review && !pulls.visible() && tab != SidebarTab::Pulls {
         ui.weak("Review unavailable. Check the PRs list.");
         if ui.add(crate::ui::kit::button("Working tree")).clicked() {
             event = Some(SidebarEvent::PullRequest(super::pulls::Event::LeaveReview));
         }
         return SidebarReport { event, search };
     }
-    if props.review && tab != SideTab::Pulls {
+    if props.review && tab != SidebarTab::Pulls {
         event = super::pulls::context_header(ui, pulls).or(event);
-        if tab != SideTab::Git {
+        if tab != SidebarTab::Git {
             event = super::pulls::review_files(ui, pulls).or(event);
         }
     }
     match tab {
-        SideTab::Git if props.review => {
-            event = super::pulls::review_git(ui, pulls, props.git_split_ratio).or(event);
+        SidebarTab::Git if props.review => {
+            event = super::pulls::review_git(ui, pulls, props.sidebar_upper_height_share).or(event);
         }
-        SideTab::Files if props.review => {
+        SidebarTab::Files if props.review => {
             if let Some(tree) = pulls.snapshot_tree() {
                 egui::ScrollArea::both()
                     .id_salt("review-files")
@@ -149,41 +149,46 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
                     });
             }
         }
-        SideTab::Pulls => {
+        SidebarTab::Pulls => {
             if props.repo.is_none() {
                 ui.label("Open a repository to view pull requests.");
             } else if let Some(action) =
-                super::pulls::column(ui, props.pulls, props.git_split_ratio)
+                super::pulls::column(ui, props.pulls, props.sidebar_upper_height_share)
             {
                 event = Some(action);
             }
         }
-        SideTab::Git => {
-            show_git(ui, props.repo.as_ref(), props.git_split_ratio, &mut event);
+        SidebarTab::Git => {
+            show_git(
+                ui,
+                props.repo.as_ref(),
+                props.sidebar_upper_height_share,
+                &mut event,
+            );
         }
-        SideTab::Files => {
+        SidebarTab::Files => {
             egui::ScrollArea::both()
                 .id_salt("sidebar-files")
                 .auto_shrink([false, false])
                 .show(ui, |ui| show_files(ui, props.repo.as_ref(), &mut event));
         }
-        SideTab::Search => {
-            search = super::global_search::show(ui, &props.search);
+        SidebarTab::Search => {
+            search = super::project_search::show(ui, &props.search);
         }
     }
     SidebarReport { event, search }
 }
 
-fn show_tabs(ui: &mut egui::Ui, tab: &mut SideTab) {
+fn show_tabs(ui: &mut egui::Ui, tab: &mut SidebarTab) {
     let tabs = [
-        SideTab::Pulls,
-        SideTab::Git,
-        SideTab::Files,
-        SideTab::Search,
+        SidebarTab::Pulls,
+        SidebarTab::Git,
+        SidebarTab::Files,
+        SidebarTab::Search,
     ];
     ui.spacing_mut().item_spacing.x = 4.;
     ui.spacing_mut().button_padding = egui::vec2(5., 2.);
-    let labels = tabs.map(|candidate| side_tab_label(ui, candidate));
+    let labels = tabs.map(|candidate| sidebar_tab_label(ui, candidate));
     let available = ui.available_width()
         - 3. * ui.spacing().item_spacing.x
         - 8. * ui.spacing().button_padding.x;
@@ -209,7 +214,7 @@ fn show_tabs(ui: &mut egui::Ui, tab: &mut SideTab) {
     for (candidate, label) in tabs.into_iter().zip(labels) {
         let text: egui::WidgetText = if !compact {
             label.into()
-        } else if minimal && candidate != SideTab::Pulls {
+        } else if minimal && candidate != SidebarTab::Pulls {
             super::kit::icon_control(candidate.icon_name(), candidate.title(), font.size).into()
         } else {
             egui::RichText::new(candidate.title())
@@ -223,7 +228,7 @@ fn show_tabs(ui: &mut egui::Ui, tab: &mut SideTab) {
     }
 }
 
-fn side_tab_label(ui: &egui::Ui, tab: SideTab) -> egui::text::LayoutJob {
+fn sidebar_tab_label(ui: &egui::Ui, tab: SidebarTab) -> egui::text::LayoutJob {
     let text_font = egui::TextStyle::Button.resolve(ui.style());
     let color = egui::Color32::PLACEHOLDER;
     if let Some((glyph, mut icon_font)) = super::kit::phosphor_icon(tab.icon_name()) {
@@ -237,7 +242,7 @@ fn side_tab_label(ui: &egui::Ui, tab: SideTab) -> egui::text::LayoutJob {
 fn show_git(
     ui: &mut egui::Ui,
     repo: Option<&SidebarRepo<'_>>,
-    split_ratio: f32,
+    sidebar_upper_height_share: f32,
     event: &mut Option<SidebarEvent>,
 ) {
     let Some(repo) = repo else {
@@ -258,7 +263,7 @@ fn show_git(
         changes: repo.changes,
         selected_path: repo.selected,
         hunks: repo.hunks,
-        split_ratio,
+        sidebar_upper_height_share,
     };
     if let Some(commits_event) = super::commits::show(ui, &commits_props) {
         *event = Some(match commits_event {
@@ -272,7 +277,9 @@ fn show_git(
             CommitsEvent::ClearSelection => SidebarEvent::ClearCommitSelection,
             CommitsEvent::LoadMore => SidebarEvent::LoadMoreCommits,
             CommitsEvent::Change { path, command } => SidebarEvent::Change { path, command },
-            CommitsEvent::SplitRatio(ratio) => SidebarEvent::GitSplitRatio(ratio),
+            CommitsEvent::SidebarUpperHeightShare(ratio) => {
+                SidebarEvent::SidebarUpperHeightShare(ratio)
+            }
         });
     }
 }
@@ -1520,8 +1527,8 @@ mod tests {
         let props = super::SidebarProps {
             review: false,
             pulls: &crate::ui::pulls::State::default(),
-            tab: super::SideTab::Git,
-            git_split_ratio: 0.5,
+            tab: super::SidebarTab::Git,
+            sidebar_upper_height_share: 0.5,
             repo: Some(super::SidebarRepo {
                 branches: &branches,
                 remote_tips: &[],
@@ -1538,7 +1545,7 @@ mod tests {
                 hunks: None,
                 selected: None,
             }),
-            search: super::GlobalSearchProps { repo: None },
+            search: super::ProjectSearchProps { repo: None },
         };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0, 560.0));
         let mut target_pos = None;
@@ -1608,18 +1615,18 @@ mod tests {
         ctx.set_visuals(egui::Visuals::dark());
         crate::ui::kit::install_fonts(&ctx);
 
-        let expected: Vec<(super::SideTab, char, &str)> = [
-            super::SideTab::Pulls,
-            super::SideTab::Git,
-            super::SideTab::Files,
-            super::SideTab::Search,
+        let expected: Vec<(super::SidebarTab, char, &str)> = [
+            super::SidebarTab::Pulls,
+            super::SidebarTab::Git,
+            super::SidebarTab::Files,
+            super::SidebarTab::Search,
         ]
         .into_iter()
         .map(|tab| {
             let (glyph, _) = crate::ui::kit::phosphor_icon(tab.icon_name())
                 .unwrap_or_else(|| panic!("missing phosphor icon {}", tab.icon_name()));
             // The GitHub setup guide directs users to the PRs tab.
-            let title = if tab == super::SideTab::Pulls {
+            let title = if tab == super::SidebarTab::Pulls {
                 "PRs"
             } else {
                 tab.title()
@@ -1631,10 +1638,10 @@ mod tests {
         let props = super::SidebarProps {
             review: false,
             pulls: &crate::ui::pulls::State::default(),
-            tab: super::SideTab::Git,
-            git_split_ratio: 0.5,
+            tab: super::SidebarTab::Git,
+            sidebar_upper_height_share: 0.5,
             repo: None,
-            search: super::GlobalSearchProps { repo: None },
+            search: super::ProjectSearchProps { repo: None },
         };
 
         let mut search_pos = None;
@@ -1643,7 +1650,7 @@ mod tests {
             if (width - 280.0).abs() < 0.1 {
                 search_pos = found
                     .iter()
-                    .find(|(tab, _)| *tab == super::SideTab::Search)
+                    .find(|(tab, _)| *tab == super::SidebarTab::Search)
                     .map(|(_, rect)| rect.center());
             }
         }
@@ -1676,7 +1683,7 @@ mod tests {
         }
         assert_eq!(
             clicked,
-            Some(super::SidebarEvent::Tab(super::SideTab::Search))
+            Some(super::SidebarEvent::Tab(super::SidebarTab::Search))
         );
 
         ctx.global_style_mut(|style| {
@@ -1690,9 +1697,9 @@ mod tests {
     fn paint_sidebar_tabs_at_width(
         ctx: &egui::Context,
         props: &super::SidebarProps<'_>,
-        expected: &[(super::SideTab, char, &str)],
+        expected: &[(super::SidebarTab, char, &str)],
         width: f32,
-    ) -> Vec<(super::SideTab, egui::Rect)> {
+    ) -> Vec<(super::SidebarTab, egui::Rect)> {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 320.0));
         let output = ctx.run_ui(
             egui::RawInput {
@@ -1713,7 +1720,7 @@ mod tests {
                 for &(tab, glyph, title) in expected {
                     if (width < 200.
                         && (rendered == title
-                            || (tab != super::SideTab::Pulls && rendered == glyph.to_string())))
+                            || (tab != super::SidebarTab::Pulls && rendered == glyph.to_string())))
                         || (rendered.ends_with(title) && rendered.starts_with(glyph))
                     {
                         let rect = text.galley.rect.translate(text.pos.to_vec2());

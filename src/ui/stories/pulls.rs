@@ -1,6 +1,6 @@
 //! Offline GitHub states. Story interactions never send requests.
 use super::{Story, StoryState};
-use crate::ui::pulls::{self, Event, State, Tab};
+use crate::ui::pulls::{self, Event, PrTab, State};
 use crate::ui::sidebar::SidebarEvent;
 
 const COMPONENT: &str = "Components/GitHub";
@@ -453,28 +453,28 @@ fn review_status_stories() -> [Story; 6] {
             tags: &["review", "status", "page"],
             group: "PR review status",
             name: "Review status · Overview",
-            make: || review_status(Tab::Overview, MIXED),
+            make: || review_status(PrTab::Overview, MIXED),
         },
         Story {
             folder: INTEGRATION,
             tags: &["review", "status", "page"],
             group: "PR review status",
             name: "Review status · Approval",
-            make: || review_status(Tab::Review, &[("leopark", "APPROVED")]),
+            make: || review_status(PrTab::Review, &[("leopark", "APPROVED")]),
         },
         Story {
             folder: INTEGRATION,
             tags: &["review", "status", "page"],
             group: "PR review status",
             name: "Review status · Disagreement",
-            make: || review_status(Tab::Review, MIXED),
+            make: || review_status(PrTab::Review, MIXED),
         },
         Story {
             folder: INTEGRATION,
             tags: &["review", "status", "page"],
             group: "PR review status",
             name: "Review status · Unreviewed",
-            make: || review_status(Tab::Review, &[]),
+            make: || review_status(PrTab::Review, &[]),
         },
         Story {
             folder: INTEGRATION,
@@ -483,7 +483,7 @@ fn review_status_stories() -> [Story; 6] {
             name: "Review status · Overflow",
             make: || {
                 review_status(
-                    Tab::Review,
+                    PrTab::Review,
                     &[
                         ("leopark", "APPROVED"),
                         ("sam", "COMMENTED"),
@@ -502,7 +502,7 @@ fn review_status_stories() -> [Story; 6] {
             name: "Badge and reviewer decisions",
             make: || {
                 Box::new(ReviewStatus(State::review_status_sample(
-                    Tab::Review,
+                    PrTab::Review,
                     MIXED,
                 )))
             },
@@ -533,7 +533,7 @@ impl StoryState for ReviewStatus {
 
 const MIXED: &[(&str, &str)] = &[("leopark", "APPROVED"), ("sasha", "CHANGES_REQUESTED")];
 
-fn review_status(tab: Tab, reviewers: &[(&str, &str)]) -> Box<dyn StoryState> {
+fn review_status(tab: PrTab, reviewers: &[(&str, &str)]) -> Box<dyn StoryState> {
     Box::new(Fixture(
         State::review_status_sample(tab, reviewers),
         Layout::Page,
@@ -643,7 +643,7 @@ impl StoryState for Fixture {
                         let id = ui.scope_id().with("pull-ratio");
                         let ratio = ui.data(|d| d.get_temp(id)).unwrap_or(0.5);
                         event = pulls::column(ui, &self.0, ratio);
-                        if let Some(SidebarEvent::GitSplitRatio(ratio)) = event {
+                        if let Some(SidebarEvent::SidebarUpperHeightShare(ratio)) = event {
                             ui.data_mut(|d| d.insert_temp(id, ratio));
                         }
                     },

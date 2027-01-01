@@ -132,7 +132,7 @@ struct Fixture {
     selection: CommitSelection,
     changes: Vec<ChangedFile>,
     selected_path: Option<String>,
-    split_ratio: f32,
+    sidebar_upper_height_share: f32,
     width: Option<f32>,
     last: String,
 }
@@ -171,7 +171,7 @@ impl Fixture {
             selection,
             changes,
             selected_path,
-            split_ratio: 0.5,
+            sidebar_upper_height_share: 0.5,
             width,
             last: "none".to_owned(),
         }
@@ -198,7 +198,7 @@ impl Fixture {
             selection: CommitSelection::None,
             changes: Vec::new(),
             selected_path: None,
-            split_ratio: 0.5,
+            sidebar_upper_height_share: 0.5,
             width: None,
             last: "none".to_owned(),
         }
@@ -224,7 +224,7 @@ impl StoryState for Fixture {
             changes: &self.changes,
             selected_path: self.selected_path.as_deref(),
             hunks: None,
-            split_ratio: self.split_ratio,
+            sidebar_upper_height_share: self.sidebar_upper_height_share,
         };
         let event = ui
             .allocate_ui(egui::vec2(width, ui.available_height()), |ui| {
@@ -273,7 +273,7 @@ impl StoryState for Fixture {
             CommitsEvent::Change { path, .. } => {
                 self.selected_path = Some(path);
             }
-            CommitsEvent::SplitRatio(ratio) => self.split_ratio = ratio,
+            CommitsEvent::SidebarUpperHeightShare(ratio) => self.sidebar_upper_height_share = ratio,
         }
     }
 }

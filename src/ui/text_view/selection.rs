@@ -3,13 +3,13 @@
 use super::idents::name_span;
 use super::idents::word_span;
 use crate::diff::ParsedDiff;
-use crate::ui::Center;
 use crate::ui::CodePane;
 use crate::ui::CodeSelection;
 use crate::ui::DiffMode;
 use crate::ui::LocHit;
+use crate::ui::RepositorySession;
 use crate::ui::RowGeom;
-use crate::ui::Session;
+use crate::ui::SourceDocument;
 use crate::ui::TextLoc;
 
 pub(super) struct SelCols {
@@ -46,7 +46,7 @@ fn slice_chars(text: &str, start: usize, end: usize) -> String {
 
 /// Seed a search with the selected part of the first line in document order.
 pub(in crate::ui) fn selection_query(
-    center: Option<&Center>,
+    center: Option<&SourceDocument>,
     painted_mode: DiffMode,
     selection: Option<CodeSelection>,
 ) -> Option<String> {
@@ -98,11 +98,11 @@ pub(in crate::ui) fn range_text(lines: &[&str], anchor: TextLoc, head: TextLoc) 
     out
 }
 
-pub(super) fn center_lines(center: &Center, mode: DiffMode, side: u8) -> Vec<String> {
+pub(super) fn center_lines(center: &SourceDocument, mode: DiffMode, side: u8) -> Vec<String> {
     match center {
-        Center::None => Vec::new(),
-        Center::File { lines, .. } => lines.to_vec(),
-        Center::Diff { parsed, cache, .. } => {
+        SourceDocument::None => Vec::new(),
+        SourceDocument::File { lines, .. } => lines.to_vec(),
+        SourceDocument::Diff { parsed, cache, .. } => {
             if mode == DiffMode::Split {
                 parsed
                     .rows
@@ -131,7 +131,7 @@ impl crate::ui::CodeState {
     pub(in crate::ui) fn quote_selection(
         &mut self,
         ctx: &egui::Context,
-        center: &Center,
+        center: &SourceDocument,
         mode: DiffMode,
     ) {
         let Some((selection, action)) = self.quote_menu.take() else {
@@ -149,16 +149,16 @@ impl crate::ui::CodeState {
                 ..end
             },
         );
-        let base =
-            matches!(center, Center::Diff { .. }) && selection.display_pane == CodePane::Left;
+        let base = matches!(center, SourceDocument::Diff { .. })
+            && selection.display_pane == CodePane::Left;
         let line = |row: usize| match center {
-            Center::File { .. } => u32::try_from(row + 1).ok(),
-            Center::Diff { parsed, .. } if mode == DiffMode::Split => {
+            SourceDocument::File { .. } => u32::try_from(row + 1).ok(),
+            SourceDocument::Diff { parsed, .. } if mode == DiffMode::Split => {
                 let row = parsed.rows.get(row)?;
                 if base { row.left_no } else { row.right_no }
             }
-            Center::Diff { cache, .. } => cache.unified.rows.get(row)?.new_no,
-            Center::None => None,
+            SourceDocument::Diff { cache, .. } => cache.unified.rows.get(row)?.new_no,
+            SourceDocument::None => None,
         };
         let mut numbers = (start.row..=end.row).filter_map(line);
         let range = numbers
@@ -169,7 +169,7 @@ impl crate::ui::CodeState {
 }
 
 pub(in crate::ui) fn selected_text(
-    session: &Session,
+    session: &RepositorySession,
     mode: DiffMode,
     selection: CodeSelection,
 ) -> String {
@@ -448,17 +448,23 @@ pub(in crate::ui) fn selection_nonempty(selection: Option<CodeSelection>) -> boo
     selection.is_some_and(|selection| selection.anchor != selection.head)
 }
 impl crate::ui::CodeState {
-    pub(in crate::ui) fn select_all(&mut self, center: &Center, mode: DiffMode, focused: u8) {
-        let display_pane = if mode == DiffMode::Split && matches!(center, Center::Diff { .. }) {
-            CodePane::split(focused)
-        } else {
-            CodePane::Single
-        };
+    pub(in crate::ui) fn select_all(
+        &mut self,
+        center: &SourceDocument,
+        mode: DiffMode,
+        focused: u8,
+    ) {
+        let display_pane =
+            if mode == DiffMode::Split && matches!(center, SourceDocument::Diff { .. }) {
+                CodePane::split(focused)
+            } else {
+                CodePane::Single
+            };
         let len = match center {
-            Center::None => return,
-            Center::File { lines, .. } => lines.len(),
-            Center::Diff { parsed, .. } if mode == DiffMode::Split => parsed.rows.len(),
-            Center::Diff { cache, .. } => cache.unified.source_rows().len(),
+            SourceDocument::None => return,
+            SourceDocument::File { lines, .. } => lines.len(),
+            SourceDocument::Diff { parsed, .. } if mode == DiffMode::Split => parsed.rows.len(),
+            SourceDocument::Diff { cache, .. } => cache.unified.source_rows().len(),
         };
         self.selection = len.checked_sub(1).map(|row| CodeSelection {
             anchor: TextLoc { row: 0, col: 0 },
@@ -477,11 +483,11 @@ impl crate::ui::CodeState {
 
 #[cfg(test)]
 mod tests {
-    use super::{Center, DiffMode, TextLoc, selection_query, span_selection};
+    use super::{DiffMode, SourceDocument, TextLoc, selection_query, span_selection};
 
     #[test]
     fn selection_query_uses_character_columns_in_document_order() {
-        let center = Center::file(
+        let center = SourceDocument::file(
             "a.rs".into(),
             vec!["λ東é!".into(), "next".into()],
             crate::ui::FileExtent::Full,
@@ -500,7 +506,7 @@ mod tests {
 
     #[test]
     fn selection_query_uses_the_selected_pane() {
-        let center = Center::diff(
+        let center = SourceDocument::diff(
             "a.rs".into(),
             crate::diff::parse_unified("@@ -1 +1 @@\n-left\n+東é!\n"),
             crate::ui::DiffOrigin::Gitoxide,

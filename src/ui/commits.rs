@@ -230,7 +230,7 @@ pub(in crate::ui) struct CommitsProps<'a> {
     /// Current (one-based) hunk and total for the loaded diff.
     pub hunks: Option<(usize, usize)>,
     /// Share of the Git sidebar height given to the upper commits pane (`0.5` by default).
-    pub split_ratio: f32,
+    pub sidebar_upper_height_share: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -245,7 +245,7 @@ pub(in crate::ui) enum CommitsEvent {
     ClearSelection,
     LoadMore,
     Change { path: String, command: bool },
-    SplitRatio(f32),
+    SidebarUpperHeightShare(f32),
 }
 
 /// Upper pane height for `ratio` of `total`, keeping [`GIT_PANE_MIN`] for each pane.
@@ -280,7 +280,7 @@ pub(in crate::ui) fn split_rects(area: egui::Rect, ratio: f32) -> [egui::Rect; 3
 }
 
 /// Updated upper-pane share after dragging the divider to `pointer_y`.
-fn dragged_split_ratio(area: egui::Rect, pointer_y: f32, current: f32) -> f32 {
+fn dragged_sidebar_upper_height_share(area: egui::Rect, pointer_y: f32, current: f32) -> f32 {
     let total = area.height() - GIT_SPLIT_GAP;
     if total < 2.0 * GIT_PANE_MIN {
         return current;
@@ -292,7 +292,7 @@ fn dragged_split_ratio(area: egui::Rect, pointer_y: f32, current: f32) -> f32 {
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CommitsProps<'_>) -> Option<CommitsEvent> {
     let mut event = None;
     let area = ui.available_rect_before_wrap();
-    let [upper, divider, lower] = split_rects(area, props.split_ratio);
+    let [upper, divider, lower] = split_rects(area, props.sidebar_upper_height_share);
 
     super::kit::column_ui(ui, upper, "git-upper", |ui| {
         show_branch_header(ui, props, &mut event);
@@ -303,8 +303,8 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CommitsProps<'_>) -> Option
         show_commit_list(ui, props, &mut event);
     });
 
-    if let Some(ratio) = split_handle(ui, area, divider, props.split_ratio) {
-        event = Some(CommitsEvent::SplitRatio(ratio));
+    if let Some(ratio) = split_handle(ui, area, divider, props.sidebar_upper_height_share) {
+        event = Some(CommitsEvent::SidebarUpperHeightShare(ratio));
     }
     super::kit::column_ui(ui, lower, "git-lower", |ui| {
         show_changes_pane(ui, props, &mut event);
@@ -330,7 +330,7 @@ pub(super) fn split_handle(
         divider,
         egui::CursorIcon::ResizeVertical,
     ) {
-        return Some(dragged_split_ratio(area, pos.y, ratio));
+        return Some(dragged_sidebar_upper_height_share(area, pos.y, ratio));
     }
     None
 }
@@ -1958,7 +1958,7 @@ mod tests {
             changes: &[],
             hunks: None,
             selected_path: None,
-            split_ratio: 0.5,
+            sidebar_upper_height_share: 0.5,
         };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(280.0, 600.0));
         let output = ctx.run_ui(
@@ -2049,7 +2049,7 @@ mod tests {
                 changes: &changes,
                 hunks: None,
                 selected_path: None,
-                split_ratio: ratio,
+                sidebar_upper_height_share: ratio,
             };
             let output = ctx.run_ui(
                 egui::RawInput {
@@ -2058,7 +2058,9 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    if let Some(CommitsEvent::SplitRatio(next)) = super::show(ui, &props) {
+                    if let Some(CommitsEvent::SidebarUpperHeightShare(next)) =
+                        super::show(ui, &props)
+                    {
                         ratio = next;
                     }
                 },
@@ -2097,7 +2099,7 @@ mod tests {
             changes: &changes,
             hunks: None,
             selected_path: Some("src/ui/sidebar.rs"),
-            split_ratio: 0.5,
+            sidebar_upper_height_share: 0.5,
         };
 
         for dark in [true, false] {
@@ -2184,7 +2186,7 @@ mod tests {
             changes: &changes,
             hunks: None,
             selected_path: None,
-            split_ratio: 0.5,
+            sidebar_upper_height_share: 0.5,
         };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(280.0, 600.0));
         let mut target_pos = None;
@@ -2287,7 +2289,7 @@ mod tests {
             changes: &changes,
             hunks: None,
             selected_path: None,
-            split_ratio: 0.5,
+            sidebar_upper_height_share: 0.5,
         };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 600.0));
         let output = ctx.run_ui(
@@ -2385,7 +2387,7 @@ mod tests {
             changes: &changes,
             hunks: None,
             selected_path: None,
-            split_ratio: 0.45,
+            sidebar_upper_height_share: 0.45,
         };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 720.0));
         let output = ctx.run_ui(
@@ -2581,7 +2583,7 @@ mod tests {
             changes: &[],
             hunks: None,
             selected_path: None,
-            split_ratio: 0.62,
+            sidebar_upper_height_share: 0.62,
         };
         let output = ctx.run_ui(
             egui::RawInput {

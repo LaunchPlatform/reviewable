@@ -1131,7 +1131,7 @@ fn missing_source_still_sends_the_question() {
 }
 
 fn ask_worktree(bytes: &[u8]) -> String {
-    use crate::ui::{Center, FileExtent};
+    use crate::ui::{FileExtent, SourceDocument};
     use crate::worktree::{ReadFileOutcome, read_worktree_file_cancellable};
     let root = crate::test_support::TempDir::new("ask-worktree");
     std::fs::write(root.join("cache.rs"), bytes).unwrap();
@@ -1140,8 +1140,8 @@ fn ask_worktree(bytes: &[u8]) -> String {
     else {
         panic!("fixture read cancelled")
     };
-    let mut center = Center::file("cache.rs".into(), file.lines, FileExtent::Full);
-    if let Center::File { blob, .. } = &mut center {
+    let mut center = SourceDocument::file("cache.rs".into(), file.lines, FileExtent::Full);
+    if let SourceDocument::File { blob, .. } = &mut center {
         *blob = Some(file.blob);
     }
     ask_whole(super::live::Source::capture(&center, "cache.rs"))
@@ -1298,7 +1298,7 @@ fn answer_links_respect_the_shared_before_lines_and_active_revision() {
 
 #[test]
 fn expanded_context_keeps_the_original_path_without_painting_the_editor() {
-    use crate::ui::{Center, DiffOrigin, ReviewApp};
+    use crate::ui::{DiffOrigin, ReviewApp, SourceDocument};
     let ctx = egui::Context::default();
     let path = "src/ui/tab_bar.rs";
     let mut app = ReviewApp::new(None);
@@ -1309,7 +1309,7 @@ fn expanded_context_keeps_the_original_path_without_painting_the_editor() {
         "",
     );
     session.changes = fixtures::changes().into();
-    session.center = Center::diff(
+    session.center = SourceDocument::diff(
         path.into(),
         crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n"),
         DiffOrigin::Gitoxide,
@@ -2297,7 +2297,7 @@ fn a_source_link_reveals_distant_columns_in_a_split_pane() {
         "cache.rs",
         &long,
     );
-    session.center = crate::ui::Center::diff(
+    session.center = crate::ui::SourceDocument::diff(
         "cache.rs".into(),
         crate::diff::parse_unified(&format!("@@ -1 +1 @@\n-{long}\n+new\n")),
         crate::ui::DiffOrigin::Gitoxide,
@@ -2383,14 +2383,14 @@ fn a_failed_navigation_cannot_highlight_a_later_visit() {
 }
 #[test]
 fn mouse_quote_preserves_draft_and_reversed_unicode_selection() {
-    use crate::ui::{Center, CodeSelection, DiffMode, DiffOrigin, TextLoc};
+    use crate::ui::{CodeSelection, DiffMode, DiffOrigin, SourceDocument, TextLoc};
     let ctx = egui::Context::default();
     super::with(&ctx, |s| {
         let i = s.chat_and_notes.tool_tabs.create();
         s.chat_and_notes.tool_tabs.chats[i].input = question(1);
         s.chat_and_notes.tool_tabs.select(ToolTab::CallPaths);
     });
-    let center = Center::diff(
+    let center = SourceDocument::diff(
         "test.rs".into(),
         crate::diff::parse_unified("@@ -1,2 +1,2 @@\n-old 東京\n-abc\n+new\n+xyz\n"),
         DiffOrigin::Gitoxide,

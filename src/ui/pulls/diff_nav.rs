@@ -1,5 +1,5 @@
 //! Adapt a reviewed comparison to the same keyboard state machine used by local diffs.
-use super::{Center, Event, NavKey, State};
+use super::{Event, NavKey, SourceDocument, State};
 use crate::ui::{
     app::nav::{center_metrics, composer_target, source_side_for_view},
     nav::{FileItem, HunkItem, NavContext, NavEffect, NavLevel, NavMapModel, NavState},
@@ -81,7 +81,8 @@ impl State {
         let (Some(changes), Some(file)) = (self.changes(), self.file) else {
             return false;
         };
-        let Some(center @ Center::Diff { path, cache, .. }) = changes.patches.get(file) else {
+        let Some(center @ SourceDocument::Diff { path, cache, .. }) = changes.patches.get(file)
+        else {
             return false;
         };
         let local = self
@@ -123,11 +124,13 @@ impl State {
         let active_line = active_hunk.and_then(|n| hunks.get(n)).map_or(1, |h| h.line);
         let cursor = viewer.nav.line_cursor();
         let line_window = match center {
-            Center::Diff { parsed, .. } if line_count > 0 => crate::diff::diff_side_line_window(
-                parsed,
-                if cursor == 0 { active_line } else { cursor }.clamp(1, line_count),
-                source_side_for_view(view),
-            ),
+            SourceDocument::Diff { parsed, .. } if line_count > 0 => {
+                crate::diff::diff_side_line_window(
+                    parsed,
+                    if cursor == 0 { active_line } else { cursor }.clamp(1, line_count),
+                    source_side_for_view(view),
+                )
+            }
             _ => None,
         };
         // Only adjacent paths are needed to cross a boundary.
@@ -182,9 +185,9 @@ impl State {
         let center = changes.patches.get(i)?;
         viewer.sync_navigation();
         if viewer.nav.level() == NavLevel::Hunk && matches!(key, Some(NavKey::H | NavKey::Escape)) {
-            return Some(Event::Tab(self.tab));
+            return Some(Event::SelectPrTab(self.tab));
         }
-        if matches!(center, Center::None) {
+        if matches!(center, SourceDocument::None) {
             match key {
                 Some(k @ (NavKey::J | NavKey::K)) => return Some(Event::Step(k)),
                 Some(NavKey::L | NavKey::Enter) => return None,
@@ -223,7 +226,7 @@ impl State {
             }
             NavEffect::FocusLine(line) => {
                 viewer.preview().source(center);
-                let target = if let Center::Diff { parsed, .. } = center {
+                let target = if let SourceDocument::Diff { parsed, .. } = center {
                     use crate::diff::LineStepDir;
                     let dir = match line.cmp(&previous) {
                         std::cmp::Ordering::Greater => LineStepDir::Forward,

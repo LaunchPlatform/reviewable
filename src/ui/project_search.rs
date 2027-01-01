@@ -1,7 +1,7 @@
 //! VSCode-style project-wide search panel for the left sidebar.
 //!
-//! Paints from borrowed [`GlobalSearchProps`] and returns [`GlobalSearchReport`].
-//! Does not read `ReviewApp`, `Session`, or `Cmd`.
+//! Paints from borrowed [`ProjectSearchProps`] and returns [`ProjectSearchReport`].
+//! Does not read `ReviewApp`, `RepositorySession`, or `Cmd`.
 
 use std::collections::HashSet;
 
@@ -78,8 +78,8 @@ pub(in crate::ui) struct SearchProgressView<'a> {
     pub(in crate::ui) fraction: Option<f32>,
 }
 
-/// Borrowed state for an open repository's global search panel.
-pub(in crate::ui) struct GlobalSearchRepo<'a> {
+/// Borrowed state for an open repository's project search panel.
+pub(in crate::ui) struct ProjectSearchRepo<'a> {
     pub(in crate::ui) query: &'a str,
     pub(in crate::ui) case: MatchCase,
     pub(in crate::ui) word: MatchWord,
@@ -96,14 +96,14 @@ pub(in crate::ui) struct GlobalSearchRepo<'a> {
 }
 
 /// Borrowed inputs for [`show`].
-pub(in crate::ui) struct GlobalSearchProps<'a> {
+pub(in crate::ui) struct ProjectSearchProps<'a> {
     /// Absent until a repository is open.
-    pub(in crate::ui) repo: Option<GlobalSearchRepo<'a>>,
+    pub(in crate::ui) repo: Option<ProjectSearchRepo<'a>>,
 }
 
-/// User actions emitted by the global search sidebar panel.
+/// User actions emitted by the project search sidebar panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::ui) enum GlobalSearchEvent {
+pub(in crate::ui) enum ProjectSearchEvent {
     QueryChanged(String),
     ToggleCase,
     ToggleWord,
@@ -127,15 +127,18 @@ pub(in crate::ui) enum GlobalSearchEvent {
 
 /// Everything [`show`] reports for one frame.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(in crate::ui) struct GlobalSearchReport {
-    pub(in crate::ui) events: Vec<GlobalSearchEvent>,
+pub(in crate::ui) struct ProjectSearchReport {
+    pub(in crate::ui) events: Vec<ProjectSearchEvent>,
     pub(in crate::ui) took_focus: bool,
     pub(in crate::ui) focused_input: bool,
 }
 
-/// Paints the global search panel in the left sidebar.
-pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &GlobalSearchProps<'_>) -> GlobalSearchReport {
-    let mut report = GlobalSearchReport::default();
+/// Paints the project search panel in the left sidebar.
+pub(in crate::ui) fn show(
+    ui: &mut egui::Ui,
+    props: &ProjectSearchProps<'_>,
+) -> ProjectSearchReport {
+    let mut report = ProjectSearchReport::default();
     let available_width = ui.available_width().max(0.0);
     egui::Frame::NONE
         .inner_margin(egui::Margin {
@@ -173,10 +176,10 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &GlobalSearchProps<'_>) -> G
 
 fn paint_query_row(
     ui: &mut egui::Ui,
-    repo: &GlobalSearchRepo<'_>,
-    report: &mut GlobalSearchReport,
+    repo: &ProjectSearchRepo<'_>,
+    report: &mut ProjectSearchReport,
 ) {
-    let query_id = ui.make_persistent_id("global-search-query");
+    let query_id = ui.make_persistent_id("project-search-query");
     let mut text = repo.query.to_owned();
     let has_clear = !repo.query.is_empty();
     let clear_reserve = if has_clear {
@@ -211,30 +214,30 @@ fn paint_query_row(
             report.focused_input = true;
         }
         if response.changed() {
-            report.events.push(GlobalSearchEvent::QueryChanged(text));
+            report.events.push(ProjectSearchEvent::QueryChanged(text));
         }
         if (response.lost_focus() || response.has_focus())
             && ui.input(|input| input.key_pressed(egui::Key::Enter))
             && !repo.query.is_empty()
         {
-            report.events.push(GlobalSearchEvent::Submit);
+            report.events.push(ProjectSearchEvent::Submit);
         }
         if repo.searching.is_some()
             && (response.has_focus() || response.lost_focus())
             && ui.input(|input| input.key_pressed(egui::Key::Escape))
         {
-            report.events.push(GlobalSearchEvent::Cancel);
+            report.events.push(ProjectSearchEvent::Cancel);
         }
         if has_clear && compact_icon_button(ui, CLEAR_ICON, "×", "Clear search").clicked() {
-            report.events.push(GlobalSearchEvent::Clear);
+            report.events.push(ProjectSearchEvent::Clear);
         }
     });
 }
 
 fn paint_options_row(
     ui: &mut egui::Ui,
-    repo: &GlobalSearchRepo<'_>,
-    report: &mut GlobalSearchReport,
+    repo: &ProjectSearchRepo<'_>,
+    report: &mut ProjectSearchReport,
 ) {
     let has_files = !repo.results.files.is_empty();
     let all_collapsed = has_files
@@ -254,7 +257,7 @@ fn paint_options_row(
             ui.spacing_mut().item_spacing.x = ROW_GAP;
             ui.spacing_mut().button_padding = egui::vec2(5.0, 2.0);
             if choice::match_case(ui, (repo.case == MatchCase::Sensitive).into()).clicked() {
-                events.push(GlobalSearchEvent::ToggleCase);
+                events.push(ProjectSearchEvent::ToggleCase);
             }
             if describe(
                 choice::toggle(ui, (repo.word == MatchWord::WholeWord).into(), "Word"),
@@ -262,7 +265,7 @@ fn paint_options_row(
             )
             .clicked()
             {
-                events.push(GlobalSearchEvent::ToggleWord);
+                events.push(ProjectSearchEvent::ToggleWord);
             }
             ui.spacing_mut().button_padding.x = 2.;
             let label = icon_control(DETAILS_ICON, "…", 14.);
@@ -272,7 +275,7 @@ fn paint_options_row(
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
             {
-                events.push(GlobalSearchEvent::ToggleFilters);
+                events.push(ProjectSearchEvent::ToggleFilters);
             }
             events
         },
@@ -285,14 +288,14 @@ fn paint_options_row(
                         EXPAND_ALL_ICON,
                         "+",
                         "Expand all files",
-                        GlobalSearchEvent::ExpandAll,
+                        ProjectSearchEvent::ExpandAll,
                     )
                 } else {
                     (
                         COLLAPSE_ALL_ICON,
                         "−",
                         "Collapse all files",
-                        GlobalSearchEvent::CollapseAll,
+                        ProjectSearchEvent::CollapseAll,
                     )
                 };
                 if compact_icon_button(ui, icon, fallback, tip).clicked() {
@@ -302,7 +305,7 @@ fn paint_options_row(
             if !repo.query.is_empty()
                 && compact_icon_button(ui, REFRESH_ICON, "↻", "Refresh search").clicked()
             {
-                events.push(GlobalSearchEvent::Submit);
+                events.push(ProjectSearchEvent::Submit);
             }
             events
         },
@@ -313,12 +316,12 @@ fn paint_options_row(
 
 fn paint_filter_inputs(
     ui: &mut egui::Ui,
-    repo: &GlobalSearchRepo<'_>,
-    report: &mut GlobalSearchReport,
+    repo: &ProjectSearchRepo<'_>,
+    report: &mut ProjectSearchReport,
 ) {
     let width = ui.available_width().max(24.0);
-    let include_id = ui.make_persistent_id("global-search-include");
-    let exclude_id = ui.make_persistent_id("global-search-exclude");
+    let include_id = ui.make_persistent_id("project-search-include");
+    let exclude_id = ui.make_persistent_id("project-search-exclude");
 
     ui.label(egui::RichText::new("Files to include").small().weak());
     ui.add_space(2.0);
@@ -335,13 +338,13 @@ fn paint_filter_inputs(
     if inc_resp.changed() {
         report
             .events
-            .push(GlobalSearchEvent::IncludeChanged(include));
+            .push(ProjectSearchEvent::IncludeChanged(include));
     }
     if inc_resp.lost_focus()
         && ui.input(|input| input.key_pressed(egui::Key::Enter))
         && !repo.query.is_empty()
     {
-        report.events.push(GlobalSearchEvent::Submit);
+        report.events.push(ProjectSearchEvent::Submit);
     }
 
     ui.add_space(6.0);
@@ -360,20 +363,20 @@ fn paint_filter_inputs(
     if exc_resp.changed() {
         report
             .events
-            .push(GlobalSearchEvent::ExcludeChanged(exclude));
+            .push(ProjectSearchEvent::ExcludeChanged(exclude));
     }
     if exc_resp.lost_focus()
         && ui.input(|input| input.key_pressed(egui::Key::Enter))
         && !repo.query.is_empty()
     {
-        report.events.push(GlobalSearchEvent::Submit);
+        report.events.push(ProjectSearchEvent::Submit);
     }
 }
 
 fn paint_summary_row(
     ui: &mut egui::Ui,
-    repo: &GlobalSearchRepo<'_>,
-    report: &mut GlobalSearchReport,
+    repo: &ProjectSearchRepo<'_>,
+    report: &mut ProjectSearchReport,
 ) {
     const SUMMARY_ROW_HEIGHT: f32 = 22.0;
     let width = ui.available_width().max(0.0);
@@ -403,7 +406,7 @@ fn paint_summary_row(
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
                         {
-                            report.events.push(GlobalSearchEvent::Cancel);
+                            report.events.push(ProjectSearchEvent::Cancel);
                         }
                     },
                 );
@@ -496,7 +499,11 @@ fn flatten_visible_rows(
     rows
 }
 
-fn paint_results(ui: &mut egui::Ui, repo: &GlobalSearchRepo<'_>, report: &mut GlobalSearchReport) {
+fn paint_results(
+    ui: &mut egui::Ui,
+    repo: &ProjectSearchRepo<'_>,
+    report: &mut ProjectSearchReport,
+) {
     if repo.results.files.is_empty() {
         return;
     }
@@ -541,7 +548,7 @@ fn paint_results(ui: &mut egui::Ui, repo: &GlobalSearchRepo<'_>, report: &mut Gl
                         if response.clicked() {
                             report
                                 .events
-                                .push(GlobalSearchEvent::ToggleFileCollapsed(file.path.clone()));
+                                .push(ProjectSearchEvent::ToggleFileCollapsed(file.path.clone()));
                         }
                     }
                     ResultRow::Hit {
@@ -565,7 +572,7 @@ fn paint_results(ui: &mut egui::Ui, repo: &GlobalSearchRepo<'_>, report: &mut Gl
                             &metrics,
                         );
                         if response.clicked() {
-                            report.events.push(GlobalSearchEvent::OpenHit {
+                            report.events.push(ProjectSearchEvent::OpenHit {
                                 path: file.path.clone(),
                                 line: hit.line,
                                 start: hit.start,
@@ -874,7 +881,6 @@ mod tests {
     use crate::search::MatchCase;
     use crate::search::MatchWord;
     use crate::search::ProjectSearchResults;
-    use crate::search::SearchMatch;
 
     use super::CARE_DOWN_ICON;
     use super::CARET_RIGHT_ICON;
@@ -884,9 +890,9 @@ mod tests {
     use super::EXPAND_ALL_ICON;
     use super::FilterVisibility;
     use super::FocusRequest;
-    use super::GlobalSearchEvent;
-    use super::GlobalSearchProps;
-    use super::GlobalSearchRepo;
+    use super::ProjectSearchEvent;
+    use super::ProjectSearchProps;
+    use super::ProjectSearchRepo;
     use super::REFRESH_ICON;
     use super::SearchProgressView;
 
@@ -896,22 +902,18 @@ mod tests {
                 FileSearchResults {
                     path: "src/ui/sidebar.rs".to_owned(),
                     matches: vec![
-                        SearchMatch::from_line(20, "pub(in crate::ui) enum SideTab {", 23, 30),
-                        SearchMatch::from_line(
+                        crate::ui::fixtures::sidebar_hit(20, "pub(in crate::ui) enum SidebarTab {"),
+                        crate::ui::fixtures::sidebar_hit(
                             67,
-                            "    ui.selectable_value(&mut tab, SideTab::Files, \"Files\");",
-                            34,
-                            41,
+                            "    ui.selectable_value(&mut tab, SidebarTab::Files, \"Files\");",
                         ),
                     ],
                 },
                 FileSearchResults {
                     path: "src/ui/app/mod.rs".to_owned(),
-                    matches: vec![SearchMatch::from_line(
+                    matches: vec![crate::ui::fixtures::sidebar_hit(
                         43,
-                        "            side_tab: SideTab::Git,",
-                        22,
-                        29,
+                        "            sidebar_tab: SidebarTab::Git,",
                     )],
                 },
             ],
@@ -922,7 +924,18 @@ mod tests {
     }
 
     #[test]
-    fn all_global_search_phosphor_icons_exist() {
+    fn sidebar_previews_highlight_the_whole_query() {
+        for results in [sample_results(), crate::ui::fixtures::search_results()] {
+            for file in results.files {
+                for hit in file.matches {
+                    assert_eq!(hit.preview_parts().1, "SidebarTab");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn all_project_search_phosphor_icons_exist() {
         for icon in [
             CARE_DOWN_ICON,
             CARET_RIGHT_ICON,
@@ -947,16 +960,16 @@ mod tests {
 
         let results = sample_results();
         let collapsed = HashSet::new();
-        let props = GlobalSearchProps {
-            repo: Some(GlobalSearchRepo {
-                query: "SideTab",
+        let props = ProjectSearchProps {
+            repo: Some(ProjectSearchRepo {
+                query: "SidebarTab",
                 case: MatchCase::Insensitive,
                 word: MatchWord::Any,
                 filters: FilterVisibility::Hidden,
                 include: "",
                 exclude: "",
                 results: &results,
-                searched_query: "SideTab",
+                searched_query: "SidebarTab",
                 collapsed: &collapsed,
                 active_hit: None,
                 searching: None,
@@ -977,7 +990,7 @@ mod tests {
         );
         for clipped in &first.shapes {
             if let egui::Shape::Text(text) = &clipped.shape
-                && text.galley.text().contains("SideTab::Files")
+                && text.galley.text().contains("SidebarTab::Files")
             {
                 let rect = text.galley.rect.translate(text.pos.to_vec2());
                 hit_pos = Some(rect.center());
@@ -1010,11 +1023,11 @@ mod tests {
         }
         assert_eq!(
             events,
-            vec![GlobalSearchEvent::OpenHit {
+            vec![ProjectSearchEvent::OpenHit {
                 path: "src/ui/sidebar.rs".to_owned(),
                 line: 67,
                 start: 34,
-                end: 41,
+                end: 44,
                 command: false,
             }]
         );
@@ -1028,8 +1041,8 @@ mod tests {
 
         let results = ProjectSearchResults::default();
         let collapsed = HashSet::new();
-        let props = GlobalSearchProps {
-            repo: Some(GlobalSearchRepo {
+        let props = ProjectSearchProps {
+            repo: Some(ProjectSearchRepo {
                 query: "needle",
                 case: MatchCase::Insensitive,
                 word: MatchWord::Any,
@@ -1092,7 +1105,7 @@ mod tests {
             );
             output.drop_without_applying_deltas();
         }
-        assert_eq!(events, vec![GlobalSearchEvent::Cancel]);
+        assert_eq!(events, vec![ProjectSearchEvent::Cancel]);
     }
 
     #[test]
@@ -1142,12 +1155,12 @@ mod tests {
         results: &'a ProjectSearchResults,
         empty_results: &'a ProjectSearchResults,
         collapsed: &'a HashSet<String>,
-    ) -> [(&'static str, GlobalSearchProps<'a>); 3] {
+    ) -> [(&'static str, ProjectSearchProps<'a>); 3] {
         [
             (
                 "empty",
-                GlobalSearchProps {
-                    repo: Some(GlobalSearchRepo {
+                ProjectSearchProps {
+                    repo: Some(ProjectSearchRepo {
                         query: "",
                         case: MatchCase::Insensitive,
                         word: MatchWord::Any,
@@ -1165,16 +1178,16 @@ mod tests {
             ),
             (
                 "results-and-filters",
-                GlobalSearchProps {
-                    repo: Some(GlobalSearchRepo {
-                        query: "SideTab",
+                ProjectSearchProps {
+                    repo: Some(ProjectSearchRepo {
+                        query: "SidebarTab",
                         case: MatchCase::Sensitive,
                         word: MatchWord::WholeWord,
                         filters: FilterVisibility::Shown,
                         include: "src/**/*.rs",
                         exclude: "**/tests.rs",
                         results,
-                        searched_query: "SideTab",
+                        searched_query: "SidebarTab",
                         collapsed,
                         active_hit: None,
                         searching: None,
@@ -1184,8 +1197,8 @@ mod tests {
             ),
             (
                 "searching",
-                GlobalSearchProps {
-                    repo: Some(GlobalSearchRepo {
+                ProjectSearchProps {
+                    repo: Some(ProjectSearchRepo {
                         query: "needle",
                         case: MatchCase::Insensitive,
                         word: MatchWord::Any,

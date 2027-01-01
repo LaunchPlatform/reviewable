@@ -839,7 +839,7 @@ fn layout_row_spans(
         })
         .collect();
     let (widths, gap) = if split {
-        let columns = split_columns(available, env.split_ratio, env.split_reveal);
+        let columns = split_columns(available, env.before_pane_width_share, env.split_reveal);
         (vec![columns.left, columns.right], columns.gap)
     } else if wrap.is_wrap() {
         (vec![available], 0.0)

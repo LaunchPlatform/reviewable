@@ -345,8 +345,8 @@ pub(in crate::ui) fn file_session(
     index: SymbolIndex,
     path: &str,
     source: &str,
-) -> crate::ui::Session {
-    crate::ui::Session {
+) -> crate::ui::RepositorySession {
+    crate::ui::RepositorySession {
         root,
         branches: Vec::new(),
         remote_tips: Vec::new(),
@@ -376,7 +376,7 @@ pub(in crate::ui) fn file_session(
         trust: crate::analysis::TrustChoice::Syntax,
         swift_package: crate::ui::trust::SwiftPackage::Absent,
         swift_build_description: crate::ui::trust::SwiftBuildDescription::Absent,
-        center: crate::ui::Center::file(
+        center: crate::ui::SourceDocument::file(
             path.to_owned(),
             source.lines().map(str::to_owned).collect::<Vec<String>>(),
             crate::ui::FileExtent::Full,
@@ -431,47 +431,44 @@ pub(in crate::ui) fn note(
     }
 }
 
+pub(in crate::ui) fn sidebar_hit(line: u32, text: &str) -> crate::search::SearchMatch {
+    let (prefix, _) = text.split_once("SidebarTab").expect("sidebar tab fixture");
+    let start = prefix.chars().count();
+    crate::search::SearchMatch::from_line(line, text, start, start + "SidebarTab".len())
+}
+
 /// Sample project-wide search results grouped across multiple files.
 pub(in crate::ui) fn search_results() -> crate::search::ProjectSearchResults {
     use crate::search::FileSearchResults;
     use crate::search::ProjectSearchResults;
-    use crate::search::SearchMatch;
 
     let files = vec![
         FileSearchResults {
             path: "src/ui/sidebar.rs".to_owned(),
             matches: vec![
-                SearchMatch::from_line(19, "pub(in crate::ui) enum SideTab {", 23, 30),
-                SearchMatch::from_line(
+                crate::ui::fixtures::sidebar_hit(19, "pub(in crate::ui) enum SidebarTab {"),
+                crate::ui::fixtures::sidebar_hit(
                     70,
-                    "    ui.selectable_value(&mut tab, SideTab::Files, \"Files\");",
-                    34,
-                    41,
+                    "    ui.selectable_value(&mut tab, SidebarTab::Files, \"Files\");",
                 ),
-                SearchMatch::from_line(
+                crate::ui::fixtures::sidebar_hit(
                     71,
-                    "    ui.selectable_value(&mut tab, SideTab::Search, \"Search\");",
-                    34,
-                    41,
+                    "    ui.selectable_value(&mut tab, SidebarTab::Search, \"Search\");",
                 ),
             ],
         },
         FileSearchResults {
             path: "src/ui/app/mod.rs".to_owned(),
-            matches: vec![SearchMatch::from_line(
+            matches: vec![crate::ui::fixtures::sidebar_hit(
                 43,
-                "            side_tab: SideTab::Git,",
-                22,
-                29,
+                "            sidebar_tab: SidebarTab::Git,",
             )],
         },
         FileSearchResults {
             path: "src/ui/app/commands.rs".to_owned(),
-            matches: vec![SearchMatch::from_line(
+            matches: vec![crate::ui::fixtures::sidebar_hit(
                 104,
-                "                if tab == crate::ui::sidebar::SideTab::Search {",
-                46,
-                53,
+                "                if tab == crate::ui::sidebar::SidebarTab::Search {",
             )],
         },
     ];

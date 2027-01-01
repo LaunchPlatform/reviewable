@@ -142,7 +142,7 @@ fn assemble(
             after_oid: head.into(),
             store: Some(store),
         },
-        patches: vec![super::Center::None; files.len()],
+        patches: vec![super::SourceDocument::None; files.len()],
         files,
         hunks,
         ..Default::default()
@@ -200,7 +200,7 @@ fn local_target_prepares_and_paints_with_no_api_or_checkout_reads() {
         let (center, base) =
             super::document::document(changes.revisions, &changes.files[0], &cancel).unwrap();
         assert_eq!(base, target.base_oid);
-        let super::Center::Diff { parsed, .. } = center else {
+        let super::SourceDocument::Diff { parsed, .. } = center else {
             panic!("missing document")
         };
         let sources = parsed.sources.as_ref().unwrap();

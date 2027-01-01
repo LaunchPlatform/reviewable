@@ -519,11 +519,11 @@ fn toolbar_underline_stays_on_the_anchored_symbol() {
 }
 #[test]
 fn divider_ratio_changes_when_dragged() {
-    let next = super::dragged_split_ratio(100.0, 400.0, 400.0);
+    let next = super::dragged_before_pane_width_share(100.0, 400.0, 400.0);
     assert!((next - 0.75).abs() < 0.001);
     // Dragging past either edge leaves the same minimum space for each pane.
-    let left = super::dragged_split_ratio(100.0, 400.0, 0.0);
-    let right = super::dragged_split_ratio(100.0, 400.0, 10_000.0);
+    let left = super::dragged_before_pane_width_share(100.0, 400.0, 0.0);
+    let right = super::dragged_before_pane_width_share(100.0, 400.0, 10_000.0);
     assert!(left > 0.0 && right < 1.0 && right > next);
     assert!((left - (1.0 - right)).abs() < 0.001);
 }
@@ -1023,7 +1023,7 @@ fn open_file_app() -> crate::ui::ReviewApp {
     let lines: Vec<String> = (0..48)
         .map(|index| format!("abcdefghijklmnopqrstuvwxyz 0123456789 line {index}"))
         .collect();
-    app.session = Some(crate::ui::Session {
+    app.session = Some(crate::ui::RepositorySession {
         root: std::path::PathBuf::from("/tmp/reviewable-gesture"),
         branches: vec!["main".to_owned()],
         remote_tips: Vec::new(),
@@ -1058,7 +1058,7 @@ fn open_file_app() -> crate::ui::ReviewApp {
         trust: crate::analysis::TrustChoice::Syntax,
         swift_package: crate::ui::trust::SwiftPackage::Absent,
         swift_build_description: crate::ui::trust::SwiftBuildDescription::Absent,
-        center: crate::ui::Center::file(
+        center: crate::ui::SourceDocument::file(
             "src/demo.rs".to_owned(),
             lines,
             crate::ui::FileExtent::Full,
@@ -1094,11 +1094,11 @@ fn paint_file_hit(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) -> Option<s
     let tab_id = app.tabs.active().id;
     let hunk_at = app.hunk_at;
     let hunk_index = app.hunk_index;
-    let ratio = app.split_ratio;
+    let ratio = app.before_pane_width_share;
     let hit = super::paint_center(
         ui,
         &mut crate::ui::tab_bar::HistoryControls::default(),
-        super::CenterPaint {
+        super::DocumentPaint {
             session: app.session.as_ref(),
             mode: &mut mode,
             scroll: None,
@@ -1108,7 +1108,7 @@ fn paint_file_hit(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) -> Option<s
             zen_cursor: None,
             zen_level: None,
             code: &mut app.code,
-            split_ratio: ratio,
+            before_pane_width_share: ratio,
             cmds: &mut cmds,
             tab_id,
             occurrence: occurrence.as_deref(),
@@ -1134,7 +1134,7 @@ fn paint_file_hit(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) -> Option<s
                 draft_focus: &mut app.inline_draft_flags.draft_focus,
             },
             hover_bar: app.hover.as_ref().and_then(|hover| hover.bar),
-            chrome: super::CenterChrome::Full,
+            chrome: super::DocumentChrome::Full,
             line_wrap: app.line_wrap,
         },
     );
@@ -2312,7 +2312,7 @@ fn paint_marked_row(
         zen_cursor: None,
         nav_hunk: None,
         scroll: None,
-        split_ratio: 0.5,
+        before_pane_width_share: 0.5,
         split_reveal: 1.0,
         find_hits: &[],
         find_active: None,
@@ -2335,7 +2335,7 @@ fn paint_marked_row(
         prior_viewport: None,
         active_hunk_line: 0,
         hunk_flash: 0.0,
-        chrome: super::CenterChrome::Full,
+        chrome: super::DocumentChrome::Full,
         line_wrap: super::LineWrap::Scroll,
         wrap: super::wrap::WrapPlan::scroll(),
         metrics: crate::ui::appearance::CodeMetrics::default(),
@@ -2594,13 +2594,13 @@ fn diff_cache_matches_fresh_models_and_viewer_layout_reuses_cache_across_frames(
  keep_two
 ";
     let parsed = crate::diff::parse_unified(diff);
-    let center = crate::ui::Center::diff(
+    let center = crate::ui::SourceDocument::diff(
         "src/demo.rs".to_owned(),
         parsed.clone(),
         crate::ui::DiffOrigin::Gitoxide,
     );
-    let crate::ui::Center::Diff { cache, .. } = &center else {
-        panic!("expected Center::Diff");
+    let crate::ui::SourceDocument::Diff { cache, .. } = &center else {
+        panic!("expected SourceDocument::Diff");
     };
     assert_eq!(cache.hunk_marks, crate::diff::hunk_marks(&parsed.lines));
     let fresh_unified = crate::diff::unified_model(&parsed.lines);
@@ -2656,7 +2656,7 @@ fn diff_cache_matches_fresh_models_and_viewer_layout_reuses_cache_across_frames(
     assert!(!std::sync::Arc::ptr_eq(&split_again, &with_note));
 
     // Loading a new center invalidates the layout cache even for the same path.
-    app.session.as_mut().expect("session").center = crate::ui::Center::file(
+    app.session.as_mut().expect("session").center = crate::ui::SourceDocument::file(
         "src/demo.rs".to_owned(),
         vec!["line one".to_owned(), "line two".to_owned()],
         crate::ui::FileExtent::Full,
@@ -2813,7 +2813,7 @@ fn with_paint_env(ui: &mut egui::Ui, paint: impl FnOnce(&mut egui::Ui, &mut supe
         zen_cursor: None,
         nav_hunk: None,
         scroll: None,
-        split_ratio: 0.5,
+        before_pane_width_share: 0.5,
         split_reveal: 1.0,
         find_hits: &[],
         find_active: None,
@@ -2836,7 +2836,7 @@ fn with_paint_env(ui: &mut egui::Ui, paint: impl FnOnce(&mut egui::Ui, &mut supe
         prior_viewport: None,
         active_hunk_line: 0,
         hunk_flash: 0.0,
-        chrome: super::CenterChrome::Full,
+        chrome: super::DocumentChrome::Full,
         line_wrap: super::LineWrap::Scroll,
         wrap: super::wrap::WrapPlan::scroll(),
         metrics: crate::ui::appearance::CodeMetrics::default(),
@@ -2978,11 +2978,11 @@ fn paint_center_cmds(
 
             let tab_id = app.tabs.active().id;
             let hunk_at = app.hunk_at;
-            let ratio = app.split_ratio;
+            let ratio = app.before_pane_width_share;
             super::paint_center(
                 ui,
                 &mut crate::ui::tab_bar::HistoryControls::default(),
-                super::CenterPaint {
+                super::DocumentPaint {
                     session: app.session.as_ref(),
                     mode: &mut mode,
                     scroll: None,
@@ -2992,7 +2992,7 @@ fn paint_center_cmds(
                     zen_cursor: None,
                     zen_level: None,
                     code: &mut app.code,
-                    split_ratio: ratio,
+                    before_pane_width_share: ratio,
                     cmds: &mut cmds,
                     tab_id,
                     occurrence: None,
@@ -3018,7 +3018,7 @@ fn paint_center_cmds(
                         draft_focus: &mut app.inline_draft_flags.draft_focus,
                     },
                     hover_bar: None,
-                    chrome: super::CenterChrome::Full,
+                    chrome: super::DocumentChrome::Full,
                     line_wrap: app.line_wrap,
                 },
             );
@@ -3051,7 +3051,7 @@ fn minimap_renders_next_to_scrollbar_and_clicking_hunk_jumps_in_unified_and_spli
         "src/lib.rs",
         "fn main() {}\n",
     );
-    session.center = crate::ui::Center::diff(
+    session.center = crate::ui::SourceDocument::diff(
         "src/lib.rs".to_owned(),
         crate::diff::parse_unified(&diff),
         crate::ui::DiffOrigin::Gitoxide,
@@ -3140,7 +3140,7 @@ fn minimap_comment_click_tracks_live_threads_on_each_side_of_a_replacement() {
         path,
         "fn main() {}\n",
     );
-    session.center = crate::ui::Center::diff(
+    session.center = crate::ui::SourceDocument::diff(
         path.to_owned(),
         crate::diff::parse_unified("@@ -1,6 +1,6 @@\n a\n b\n-old\n-old2\n+new\n+new2\n e\n f\n"),
         crate::ui::DiffOrigin::Gitoxide,
@@ -3843,7 +3843,7 @@ fn wrap_holds_still_while_split_and_unified_panes_move() {
         "src/lib.rs",
         "fn main() {}\n",
     );
-    session.center = crate::ui::Center::diff(
+    session.center = crate::ui::SourceDocument::diff(
         "src/lib.rs".to_owned(),
         crate::diff::parse_unified(&diff),
         crate::ui::DiffOrigin::Gitoxide,
@@ -3943,7 +3943,7 @@ fn deletion_frame_aligns_with_added_row_and_colors_old_source() {
     let old = "    let (center, session, highlights) = source;";
     let new = "    let (center, scopes, highlights) = source;";
     let diff = format!("@@ -332 +333 @@\n-{old}\n+{new}\n");
-    session.center = crate::ui::Center::diff(
+    session.center = crate::ui::SourceDocument::diff(
         "lib.rs".to_owned(),
         crate::diff::parse_unified(&diff),
         crate::ui::DiffOrigin::Gitoxide,
@@ -4079,7 +4079,7 @@ fn paint_deletion_input(
 #[test]
 fn single_line_deletion_has_no_resize_cursor_on_either_edge() {
     let mut app = open_file_app();
-    app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+    app.session.as_mut().expect("session").center = crate::ui::SourceDocument::diff(
         "lib.rs".to_owned(),
         crate::diff::parse_unified(
             "@@ -1 +1 @@\n-let total = queries.len();\n+let focus = inbox.focus();\n",
@@ -4109,7 +4109,7 @@ fn single_line_deletion_has_no_resize_cursor_on_either_edge() {
 fn deletion_popup_resizes_from_either_edge_and_reopens_at_the_saved_height() {
     use egui::Event;
     let mut app = open_file_app();
-    app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+    app.session.as_mut().expect("session").center = crate::ui::SourceDocument::diff(
         "lib.rs".to_owned(),
         crate::diff::parse_unified(&format!("@@ -1,30 +1 @@\n{}+new\n", "-old\n".repeat(30))),
         crate::ui::DiffOrigin::Gitoxide,
@@ -4183,7 +4183,7 @@ fn deletion_popup_resizes_from_either_edge_and_reopens_at_the_saved_height() {
 fn deletion_handle_snaps_vertically_and_resets_on_dismissal() {
     use egui::Event;
     let mut app = open_file_app();
-    app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+    app.session.as_mut().expect("session").center = crate::ui::SourceDocument::diff(
         "lib.rs".to_owned(),
         crate::diff::parse_unified("@@ -1,5 +1 @@\n-a\n-b\n-c\n-d\n-e\n+replacement();\n"),
         crate::ui::DiffOrigin::Gitoxide,
@@ -4287,7 +4287,7 @@ fn deletion_handle_snaps_vertically_and_resets_on_dismissal() {
 fn deletion_frame_copies_only_dragged_source_across_rows() {
     use egui::{Event, PointerButton};
     let mut app = open_file_app();
-    app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+    app.session.as_mut().expect("session").center = crate::ui::SourceDocument::diff(
         "lib.rs".to_owned(),
         crate::diff::parse_unified(
             "@@ -1,3 +1 @@\n-alpha βeta\n-\n-    final();\n+replacement();\n",
@@ -4565,7 +4565,7 @@ fn opening_a_reply_near_the_bottom_reveals_the_posting_controls() {
 fn diff_filename_is_centered_with_mode_controls() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
-    let center = crate::ui::Center::diff(
+    let center = crate::ui::SourceDocument::diff(
         "src/cache.rs".to_owned(),
         crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new\n"),
         crate::ui::DiffOrigin::Gitoxide,
@@ -4578,7 +4578,7 @@ fn diff_filename_is_centered_with_mode_controls() {
                 &mut crate::ui::tab_bar::HistoryControls::default(),
                 &center,
                 &mut mode,
-                super::CenterChrome::Full,
+                super::DocumentChrome::Full,
                 None,
                 None,
             );
@@ -4765,17 +4765,17 @@ fn renamed_diff_title_shows_both_paths_even_when_the_filename_is_unchanged() {
 
 #[test]
 fn trailing_marker_is_a_scroll_target_but_not_copied_source() {
-    use crate::ui::{Center, CodeState, DiffMode, DiffOrigin};
+    use crate::ui::{CodeState, DiffMode, DiffOrigin, SourceDocument};
     for (patch, expected) in [
         ("@@ -1,3 +1 @@\n kept\n-one\n-two\n", "kept"),
         ("@@ -1,3 +1,2 @@\n kept\n \n-gone\n", "kept\n"),
     ] {
-        let center = Center::diff(
+        let center = SourceDocument::diff(
             "demo".into(),
             crate::diff::parse_unified(patch),
             DiffOrigin::Gitoxide,
         );
-        let Center::Diff { cache, .. } = &center else {
+        let SourceDocument::Diff { cache, .. } = &center else {
             unreachable!()
         };
         let mut code = CodeState::default();
@@ -4840,22 +4840,22 @@ fn cancelled_document_builds_no_renderable_center() {
     let cancel = std::sync::atomic::AtomicBool::new(true);
     let parsed = crate::diff::parse_unified("@@ -1 +1 @@\n-before\n+after\n");
     assert!(matches!(
-        crate::ui::Center::prepare_diff(
+        crate::ui::SourceDocument::prepare_diff(
             "test.rs".into(),
             parsed,
             crate::ui::DiffOrigin::Gitoxide,
             &cancel
         ),
-        crate::ui::Center::None
+        crate::ui::SourceDocument::None
     ));
     assert!(matches!(
-        crate::ui::Center::prepare_file(
+        crate::ui::SourceDocument::prepare_file(
             "test.rs".into(),
             vec!["text".to_owned()].into(),
             crate::ui::FileExtent::Full,
             &cancel
         ),
-        crate::ui::Center::None
+        crate::ui::SourceDocument::None
     ));
 }
 
@@ -4904,7 +4904,7 @@ fn horizontal_scroll_keeps_line_numbers_and_gutter_hits_in_place() {
     let mut app = open_file_app();
     let long = "value + ".repeat(80);
     let patch = format!("@@ -1,2 +1,2 @@\n short\n-old\n+{long}\n");
-    app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+    app.session.as_mut().expect("session").center = crate::ui::SourceDocument::diff(
         "lib.rs".to_owned(),
         crate::diff::parse_unified(&patch),
         crate::ui::DiffOrigin::Gitoxide,
@@ -4989,7 +4989,7 @@ fn horizontal_scroll_keeps_line_numbers_and_gutter_hits_in_place() {
 fn horizontal_scroll_keeps_file_hover_and_trackpad_bounce_out_of_the_gutter() {
     let mut app = open_file_app();
     app.line_wrap = super::LineWrap::Scroll;
-    app.session.as_mut().expect("session").center = crate::ui::Center::file(
+    app.session.as_mut().expect("session").center = crate::ui::SourceDocument::file(
         "lib.rs".to_owned(),
         vec!["long_identifier".repeat(30)],
         crate::ui::FileExtent::Full,
@@ -5046,7 +5046,7 @@ fn deleted_lines_share_horizontal_scroll_with_the_diff() {
     let old = format!("old_{}", "abcdefghij".repeat(45));
     let new = format!("new_{}", "abcdefghij".repeat(20));
     let patch = format!("@@ -1 +1 @@\n-{old}\n+{new}\n");
-    app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+    app.session.as_mut().expect("session").center = crate::ui::SourceDocument::diff(
         "lib.rs".to_owned(),
         crate::diff::parse_unified(&patch),
         crate::ui::DiffOrigin::Gitoxide,
@@ -5136,7 +5136,7 @@ fn deleted_lines_share_horizontal_scroll_with_the_diff() {
 #[test]
 fn hunk_hover_targets_only_changed_lines_and_yields_to_drag() {
     use crate::shell::ComposerMode;
-    use crate::ui::{Center, DiffMode, DiffOrigin, NavMode};
+    use crate::ui::{DiffMode, DiffOrigin, NavMode, SourceDocument};
     for (action, expected) in [
         (Some(ComposerMode::AskAi), (2, 5)),
         (Some(ComposerMode::ReviewComment), (2, 5)),
@@ -5145,7 +5145,7 @@ fn hunk_hover_targets_only_changed_lines_and_yields_to_drag() {
         let mut app = open_file_app();
         app.nav_mode = NavMode::Zen;
         app.diff_mode = DiffMode::Unified;
-        app.session.as_mut().unwrap().center = Center::diff(
+        app.session.as_mut().unwrap().center = SourceDocument::diff(
             "src/demo.rs".into(),
             crate::diff::parse_unified(
                 "@@ -1,2 +1,6 @@\n before\n+one\n+two\n+three\n+four\n after",
@@ -5216,15 +5216,15 @@ fn hunk_hover_keeps_the_opposite_gutter_draggable() {
 }
 
 fn check_hunk_hover(mode: crate::ui::DiffMode, ratio: f32) {
-    use crate::ui::{Center, DiffMode, DiffOrigin};
+    use crate::ui::{DiffMode, DiffOrigin, SourceDocument};
     let mut app = open_file_app();
-    app.session.as_mut().unwrap().center = Center::diff(
+    app.session.as_mut().unwrap().center = SourceDocument::diff(
         "src/demo.rs".into(),
         crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new"),
         DiffOrigin::Gitoxide,
     );
     app.diff_mode = mode;
-    app.split_ratio = ratio;
+    app.before_pane_width_share = ratio;
     let ctx = egui::Context::default();
     run_code_frame(&mut app, &ctx, 0.1, None, None);
     run_code_frame(&mut app, &ctx, 0.5, None, None);
@@ -5258,10 +5258,10 @@ fn check_hunk_hover(mode: crate::ui::DiffMode, ratio: f32) {
 
 #[test]
 fn hunk_toolbar_stays_above_the_first_line_and_accepts_diagonal_approach() {
-    use crate::ui::{Center, DiffMode, DiffOrigin};
+    use crate::ui::{DiffMode, DiffOrigin, SourceDocument};
     let mut app = open_file_app();
     app.diff_mode = DiffMode::Unified;
-    app.session.as_mut().unwrap().center = Center::diff(
+    app.session.as_mut().unwrap().center = SourceDocument::diff(
         "src/demo.rs".into(),
         crate::diff::parse_unified(
             "@@ -1,4 +1,8 @@\n first\n second\n third\n fourth\n+one\n+two\n+three\n+four",
@@ -5304,11 +5304,11 @@ fn hunk_toolbar_stays_above_the_first_line_and_accepts_diagonal_approach() {
 
 #[test]
 fn hunk_toolbar_never_blocks_a_drag_from_a_collapsed_pane() {
-    use crate::ui::{Center, DiffMode, DiffOrigin};
+    use crate::ui::{DiffMode, DiffOrigin, SourceDocument};
     let mut app = open_file_app();
     app.diff_mode = DiffMode::Split;
-    app.split_ratio = 0.09;
-    app.session.as_mut().unwrap().center = Center::diff(
+    app.before_pane_width_share = 0.09;
+    app.session.as_mut().unwrap().center = SourceDocument::diff(
         "src/demo.rs".into(),
         crate::diff::parse_unified("@@ -1,5 +1 @@\n-one\n-two\n-three\n-four\n-five\n+new"),
         DiffOrigin::Gitoxide,

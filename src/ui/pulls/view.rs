@@ -1,8 +1,8 @@
 mod copy_labels;
 use super::github::Check;
-use super::{CommitSelection, Details, Event, Failure, Pull, PullStatus, State, Tab};
+use super::{CommitSelection, Details, Event, Failure, PrTab, Pull, PullStatus, State};
 use crate::github::MergeMethod;
-use crate::ui::sidebar::{self, SideTab, SidebarEvent};
+use crate::ui::sidebar::{self, SidebarEvent, SidebarTab};
 use crate::ui::tab_bar::HistoryControls;
 use crate::ui::text_view::ReviewAccess;
 use crate::ui::{commits, kit};
@@ -148,7 +148,7 @@ fn prompt_body(ui: &mut Ui, error: &Failure) -> Option<SidebarEvent> {
         )
         .clicked()
     {
-        event = Some(SidebarEvent::Tab(SideTab::Git));
+        event = Some(SidebarEvent::Tab(SidebarTab::Git));
     }
     event
 }
@@ -179,7 +179,7 @@ fn commit_rows(ui: &mut Ui, s: &State, p: &Pull, index: usize) -> Option<Event> 
         _ => None,
     };
     for (i, (oid, subject)) in p.commits.iter().enumerate() {
-        let cursor = active && s.tab == Tab::Commits && s.cursor == i;
+        let cursor = active && s.tab == PrTab::Commits && s.cursor == i;
         let selected = cursor || range.is_some_and(|(a, b)| (a..=b).contains(&i));
         let prefix = match range {
             Some((a, _)) if a == i => "Base · ",
@@ -401,14 +401,14 @@ pub(in crate::ui) fn status(ui: &mut Ui, s: &State, n: u64) -> Option<Event> {
     ui.label("Context:");
     if ui
         .add_enabled(
-            active && !s.write_blocks(&Event::Tab(Tab::Overview)),
+            active && !s.write_blocks(&Event::SelectPrTab(PrTab::Overview)),
             kit::small_button(format!("PR #{n}")),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Return to the pull request overview")
         .clicked()
     {
-        event = Some(Event::Tab(Tab::Overview));
+        event = Some(Event::SelectPrTab(PrTab::Overview));
     }
     if ui
         .add_enabled(!s.writing, kit::small_button("Worktree"))
@@ -456,7 +456,9 @@ pub(in crate::ui) fn review_git(ui: &mut Ui, s: &State, ratio: f32) -> Option<Si
         .on_hover_text("Show all PR changes")
         .clicked()
         {
-            event = Some(SidebarEvent::PullRequest(Event::Tab(Tab::Overview)));
+            event = Some(SidebarEvent::PullRequest(Event::SelectPrTab(
+                PrTab::Overview,
+            )));
         }
         ScrollArea::vertical().id_salt("review-log").show(ui, |ui| {
             if let Some(i) = s.selected
@@ -467,7 +469,7 @@ pub(in crate::ui) fn review_git(ui: &mut Ui, s: &State, ratio: f32) -> Option<Si
         });
     });
     if let Some(ratio) = commits::split_handle(ui, area, divider, ratio) {
-        event = Some(SidebarEvent::GitSplitRatio(ratio));
+        event = Some(SidebarEvent::SidebarUpperHeightShare(ratio));
     }
     kit::column_ui(ui, changes_rect(lower), "review-changes", |ui| {
         if let Some(action) = changed(ui, s)
@@ -522,7 +524,7 @@ pub(in crate::ui) fn column(ui: &mut Ui, s: &State, ratio: f32) -> Option<Sideba
         event = list(ui, s).map(SidebarEvent::PullRequest);
     });
     if let Some(ratio) = commits::split_handle(ui, area, divider, ratio) {
-        event = Some(SidebarEvent::GitSplitRatio(ratio));
+        event = Some(SidebarEvent::SidebarUpperHeightShare(ratio));
     }
     kit::column_ui(ui, changes_rect(lower), "pull-lower", |ui| {
         if let Some(action) = changed(ui, s)
@@ -1752,13 +1754,13 @@ fn page_tabs(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
             ui.spacing_mut().button_padding.x = 3.;
         }
         for (tab, icon, text) in [
-            (Tab::Overview, "book-open", "Overview".to_owned()),
+            (PrTab::Overview, "book-open", "Overview".to_owned()),
             (
-                Tab::Commits,
+                PrTab::Commits,
                 "git-commit",
                 format!("Commits  {}", p.commit_total.max(p.commits.len())),
             ),
-            (Tab::Review, "chat-circle", "Review".to_owned()),
+            (PrTab::Review, "chat-circle", "Review".to_owned()),
         ] {
             let selected = s.tab == tab;
             let mut label = if compact {
@@ -1776,7 +1778,7 @@ fn page_tabs(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
                     section.format.color = color;
                 }
             }
-            if tab == Tab::Review && p.pending_count > 0 {
+            if tab == PrTab::Review && p.pending_count > 0 {
                 let color = kit::AnnotationKind::Review.color(ui);
                 let count = if compact {
                     format!(" {} ", p.pending_count)
@@ -1796,7 +1798,7 @@ fn page_tabs(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
                 );
             }
             let mut atoms = egui::Atoms::new(label);
-            if tab == Tab::Review
+            if tab == PrTab::Review
                 && let Some(d) = &s.details
                 && !d.review.stale
             {
@@ -1818,7 +1820,7 @@ fn page_tabs(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
                 );
             }
             if response.clicked() {
-                *event = Some(Event::Tab(tab));
+                *event = Some(Event::SelectPrTab(tab));
             }
         }
     });
@@ -1964,7 +1966,7 @@ fn file_page(ui: &mut Ui, s: &State, i: usize, history: &mut HistoryControls<'_>
     if let Some(changes) = s.changes()
         && let Some(center) = changes.patches.get(i)
     {
-        if matches!(center, super::Center::None) {
+        if matches!(center, super::SourceDocument::None) {
             pending_file(
                 ui,
                 history,
@@ -2179,7 +2181,7 @@ pub(in crate::ui) fn page_with_history(
         } else {
             ui.weak("No changed files.");
         }
-        return back.then_some(Event::Tab(Tab::Commits));
+        return back.then_some(Event::SelectPrTab(PrTab::Commits));
     }
     tab_page(ui, s, p)
 }
@@ -2214,7 +2216,7 @@ fn tab_page(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
                         if s.details.as_ref().is_some_and(|d| d.review.stale) {
                             reload_review(ui, &mut event);
                         }
-                        if s.tab == Tab::Commits {
+                        if s.tab == PrTab::Commits {
                             event = commit_rows(ui, s, p, s.selected.unwrap_or_default())
                                 .or(event.take());
                             return;
@@ -2222,7 +2224,7 @@ fn tab_page(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
                         let Some(d) = s.details.as_ref() else {
                             return;
                         };
-                        if s.tab == Tab::Review {
+                        if s.tab == PrTab::Review {
                             review_page(ui, s, p, d, &mut event);
                         } else {
                             overview(ui, s, p, d, &mut event);
@@ -3283,7 +3285,7 @@ mod tests {
                 .iter()
                 .any(|s| s.contains("Review") && s.contains("2 pending"))
         );
-        state.tab = super::Tab::Commits;
+        state.tab = super::PrTab::Commits;
         let texts = labels(960., |ui| {
             page(ui, &state);
         });
@@ -3298,7 +3300,7 @@ mod tests {
     #[test]
     fn review_status_distinguishes_unloaded_empty_and_comment_only() {
         let mut state = State::sample();
-        state.tab = super::Tab::Review;
+        state.tab = super::PrTab::Review;
         let paint = |s: &State| {
             labels(700., |ui| {
                 page(ui, s);
@@ -3360,9 +3362,9 @@ mod tests {
         let mut state = State::sample();
         state.details.as_mut().unwrap().review.stale = true;
         for tab in [
-            super::Tab::Review,
-            super::Tab::Overview,
-            super::Tab::Commits,
+            super::PrTab::Review,
+            super::PrTab::Overview,
+            super::PrTab::Commits,
         ] {
             state.tab = tab;
             let texts = labels(960., |ui| {
@@ -3388,7 +3390,7 @@ mod tests {
     #[test]
     fn review_status_does_not_claim_approval_for_partial_results() {
         let mut state = State::sample();
-        state.tab = super::Tab::Review;
+        state.tab = super::PrTab::Review;
         state.details.as_mut().unwrap().review_total = 101;
         let texts = labels(960., |ui| {
             page(ui, &state);
@@ -3404,9 +3406,9 @@ mod tests {
         let mut state = State::sample();
         state.details.as_mut().unwrap().comments.clear();
         for tab in [
-            super::Tab::Overview,
-            super::Tab::Commits,
-            super::Tab::Review,
+            super::PrTab::Overview,
+            super::PrTab::Commits,
+            super::PrTab::Review,
         ] {
             state.tab = tab;
             let output = shapes_at_width(1800., 0., |ui| {
@@ -3428,9 +3430,9 @@ mod tests {
         let mut state = State::sample();
         state.sync_pull_settings(&crate::settings::UserSettings::default());
         for tab in [
-            super::Tab::Overview,
-            super::Tab::Commits,
-            super::Tab::Review,
+            super::PrTab::Overview,
+            super::PrTab::Commits,
+            super::PrTab::Review,
         ] {
             state.tab = tab;
             let (left, right) = header_edges(&state, 1600.);
@@ -3550,7 +3552,7 @@ mod tests {
     #[test]
     fn review_status_only_draws_dots_for_submitted_reviews() {
         let mut state = State::sample();
-        state.tab = super::Tab::Review;
+        state.tab = super::PrTab::Review;
         let count_dots = |state: &State| {
             shapes(|ui| {
                 super::page_tabs(ui, state, &state.list[0], &mut None);
@@ -3616,7 +3618,7 @@ mod tests {
                 "{handle}"
             );
         }
-        state.tab = super::Tab::Review;
+        state.tab = super::PrTab::Review;
         let review = labels(960., |ui| {
             page(ui, &state);
         });
@@ -4150,7 +4152,9 @@ mod tests {
         ));
         app.pulls = State::partial_stack_sample();
         app.pulls.generation = 1;
-        app.apply(Cmd::PullRequest(super::Event::Tab(super::Tab::Overview)));
+        app.apply(Cmd::PullRequest(super::Event::SelectPrTab(
+            super::PrTab::Overview,
+        )));
         let jump = click_text(|ui| page(ui, &app.pulls), "#247");
         app.apply(Cmd::PullRequest(jump));
         assert_eq!(
@@ -4165,7 +4169,7 @@ mod tests {
 
     #[test]
     fn pending_badge_opens_review_and_comment_jump_preserves_history() {
-        use super::{Event, Tab};
+        use super::{Event, PrTab};
         use crate::ui::{Cmd, ReviewApp, fixtures};
         let ctx = egui::Context::default();
         let mut app = ReviewApp::new(None);
@@ -4178,12 +4182,12 @@ mod tests {
         ));
         app.pulls = State::review_sample();
         app.pulls.generation = 1;
-        app.pulls.tab = Tab::Overview;
+        app.pulls.tab = PrTab::Overview;
         let badge = click_text(|ui| super::list(ui, &app.pulls), "2");
         assert_eq!(badge, Event::OpenReview(0, false));
         app.apply(Cmd::PullRequest(badge));
         app.pulls.worker = None;
-        assert_eq!(app.pulls.tab, Tab::Review);
+        assert_eq!(app.pulls.tab, PrTab::Review);
         assert!(app.tabs.active().view.address.ends_with("/pull/248/review"));
         let jump = click_text(
             |ui| page(ui, &app.pulls),
@@ -4196,13 +4200,13 @@ mod tests {
         app.apply(Cmd::Back);
         app.poll_background(&ctx);
         assert_eq!(app.pulls.file, None);
-        assert_eq!(app.pulls.tab, Tab::Review);
+        assert_eq!(app.pulls.tab, PrTab::Review);
     }
 
     #[test]
     fn discussion_after_closure_keeps_reply_on_the_merged_diff() {
         let mut state = State::merged_sample();
-        state.tab = super::Tab::Review;
+        state.tab = super::PrTab::Review;
         let pr = serde_json::json!({"reviewThreads":{"nodes":[{
             "id":"t", "path":"src/nav.rs", "line":2, "diffSide":"RIGHT",
             "comments":{"nodes":[{"id":"a","fullDatabaseId":42,"viewerCanUpdate":true,"viewerCanDelete":true,"state":"SUBMITTED","body":"test"}]}
@@ -4261,7 +4265,7 @@ mod tests {
             ("FILE", "src/nav.rs · File"),
         ] {
             let mut state = State::sample();
-            state.tab = super::Tab::Review;
+            state.tab = super::PrTab::Review;
             let pr = serde_json::json!({"reviewThreads":{"nodes":[{
                 "id":"t", "path":"src/nav.rs", "subjectType":subject, "line":2, "diffSide":"RIGHT", "isResolved":true,
                 "comments":{"nodes":[{"id":"a","state":"SUBMITTED","body":"original"},
@@ -4289,7 +4293,7 @@ mod tests {
     #[test]
     fn submitted_comment_targets_the_before_side() {
         let mut state = State::sample();
-        state.tab = super::Tab::Review;
+        state.tab = super::PrTab::Review;
         let pr = serde_json::json!({"reviewThreads":{"nodes":[{
             "id":"t", "path":"src/nav.rs", "line":1, "diffSide":"LEFT",
             "comments":{"nodes":[{"id":"a","state":"SUBMITTED","body":"original"}]}
@@ -4318,7 +4322,7 @@ mod tests {
     fn review_footer_is_inside_the_summary_field() {
         use egui::Shape;
         let mut state = State::sample();
-        state.tab = super::Tab::Review;
+        state.tab = super::PrTab::Review;
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let fill = egui::Color32::from_rgb(21, 43, 65);
@@ -4351,7 +4355,7 @@ mod tests {
     fn review_footer_can_be_disabled_below_a_long_summary() {
         let mut state = State::sample();
         state.details.as_mut().unwrap().review.summary = "Feedback\n".repeat(100);
-        state.tab = super::Tab::Review;
+        state.tab = super::PrTab::Review;
         assert_eq!(
             click_text(|ui| page(ui, &state), "Reviewed with"),
             super::Event::SetAttribution(false)
@@ -4361,7 +4365,7 @@ mod tests {
     #[test]
     fn pending_review_is_on_its_own_tab() {
         let mut state = State::review_sample();
-        state.tab = super::Tab::Overview;
+        state.tab = super::PrTab::Overview;
         let overview = labels(700., |ui| {
             page(ui, &state);
         });
@@ -4371,7 +4375,7 @@ mod tests {
                 .any(|s| s.contains("Review") && s.contains("2 pending"))
         );
         assert!(!overview.iter().any(|s| s.contains("Submit review")));
-        state.tab = super::Tab::Review;
+        state.tab = super::PrTab::Review;
         let texts = labels(700., |ui| {
             page(ui, &state);
         });
@@ -4464,7 +4468,7 @@ mod tests {
                 .iter()
                 .any(|s| s.contains(glyph) && s.contains("f0f0abc"))
         );
-        state.tab = super::Tab::Commits;
+        state.tab = super::PrTab::Commits;
         let texts = labels(700., |ui| {
             page(ui, &state);
         });

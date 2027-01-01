@@ -665,7 +665,7 @@ impl NavState {
 
     pub(in crate::ui) fn excerpt(
         &self,
-        center: &crate::ui::Center,
+        center: &crate::ui::SourceDocument,
     ) -> Option<crate::shell::Excerpt> {
         self.cursor()?.excerpt(center, self.file_view)
     }

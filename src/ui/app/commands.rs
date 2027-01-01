@@ -59,13 +59,13 @@ impl Cmd {
             Self::CloseTab(..) => "close_tab",
             Self::PullRequest(..) => "pull_request",
             Self::StepHunk(..) => "step_hunk",
-            Self::SideTab(..) => "side_tab",
+            Self::SidebarTab(..) => "sidebar_tab",
             Self::ClickCommit { .. } => "click_commit",
             Self::SwapCommitSelection => "swap_commit_selection",
             Self::ClearCommitSelection => "clear_commit_selection",
             Self::LoadMoreCommits => "load_more_commits",
-            Self::GitSplitRatio(..) => "git_split_ratio",
-            Self::SetSplitRatio(..) => "set_split_ratio",
+            Self::SidebarUpperHeightShare(..) => "sidebar_upper_height_share",
+            Self::SetBeforePaneWidthShare(..) => "set_before_pane_width_share",
             Self::RevealHunk { .. } => "reveal_hunk",
             Self::ScrollToRow(..) => "scroll_to_row",
             Self::ScrollToAnnotation { .. } => "scroll_to_annotation",
@@ -74,7 +74,7 @@ impl Cmd {
             Self::CancelMinimap => "cancel_minimap",
             Self::TrustProject => "trust_project",
             Self::SyntaxOnly => "syntax_only",
-            Self::GlobalSearch(..) => "global_search",
+            Self::ProjectSearch(..) => "project_search",
             Self::ToggleZen => "toggle_zen",
             Self::ToggleFullscreen => "toggle_fullscreen",
             Self::ChooseZen(..) => "choose_zen",
@@ -206,7 +206,7 @@ impl crate::ui::ReviewApp {
             Cmd::Cli(action) => self.apply_cli(action),
             Cmd::StepHunk(key) => self.step_changed_hunk(key),
             Cmd::PullRequest(event) => self.apply_pull_request(event),
-            Cmd::SideTab(tab) => self.select_side_tab(tab),
+            Cmd::SidebarTab(tab) => self.select_sidebar_tab(tab),
             Cmd::ClickCommit { oid, click } => {
                 self.click_commit(&oid, click);
                 self.nav_sync_commit();
@@ -217,11 +217,13 @@ impl crate::ui::ReviewApp {
                 self.nav_sync_branch();
             }
             Cmd::LoadMoreCommits => self.load_more_commits(),
-            Cmd::GitSplitRatio(ratio) => self.git_split_ratio = ratio,
-            Cmd::SetSplitRatio(ratio) if self.in_review() => {
+            Cmd::SidebarUpperHeightShare(ratio) => self.sidebar_upper_height_share = ratio,
+            Cmd::SetBeforePaneWidthShare(ratio) if self.in_review() => {
                 self.pulls.resize_split(ratio.clamp(0.15, 0.85));
             }
-            Cmd::SetSplitRatio(ratio) => self.split_ratio = ratio.clamp(0.15, 0.85),
+            Cmd::SetBeforePaneWidthShare(ratio) => {
+                self.before_pane_width_share = ratio.clamp(0.15, 0.85);
+            }
             Cmd::Back => self.go_back_tab(),
             Cmd::Forward => self.go_forward_tab(),
             Cmd::SelectEarlier(index) => self.select_earlier_visit(index),
@@ -254,7 +256,7 @@ impl crate::ui::ReviewApp {
             Cmd::CancelMinimap => self.cancel_minimap_by_user(),
             Cmd::TrustProject => self.choose_trust(crate::analysis::TrustChoice::Trusted),
             Cmd::SyntaxOnly => self.choose_trust(crate::analysis::TrustChoice::Syntax),
-            Cmd::GlobalSearch(action) => self.apply_global_search(action),
+            Cmd::ProjectSearch(action) => self.apply_project_search(action),
             Cmd::ToggleZen => self.toggle_zen_without_ctx(),
             Cmd::ToggleFullscreen => self.toggle_fullscreen(),
             Cmd::NavKey(key) => self.apply_nav_key(key, self.frame_time),
@@ -312,7 +314,7 @@ impl crate::ui::ReviewApp {
             let source = if self
                 .session
                 .as_ref()
-                .is_some_and(|s| matches!(s.center, crate::ui::Center::Diff { .. }))
+                .is_some_and(|s| matches!(s.center, crate::ui::SourceDocument::Diff { .. }))
             {
                 JumpSource::Diff
             } else {
@@ -415,7 +417,7 @@ impl crate::ui::ReviewApp {
             Event::Browse(_, false)
             | Event::OpenReview(_, false)
             | Event::Open(_)
-            | Event::Tab(_)
+            | Event::SelectPrTab(_)
             | Event::Commit(..)
             | Event::Step(_)
             | Event::File(_) => Some(TabTarget::Current),
@@ -451,10 +453,10 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    fn select_side_tab(&mut self, tab: crate::ui::sidebar::SideTab) {
-        self.side_tab = tab;
-        if tab == crate::ui::sidebar::SideTab::Search {
-            self.global_search.focus = crate::ui::global_search::FocusRequest::Query;
+    fn select_sidebar_tab(&mut self, tab: crate::ui::sidebar::SidebarTab) {
+        self.sidebar_tab = tab;
+        if tab == crate::ui::sidebar::SidebarTab::Search {
+            self.project_search.focus = crate::ui::project_search::FocusRequest::Query;
         }
     }
 
@@ -508,7 +510,7 @@ impl crate::ui::ReviewApp {
         // A minimap click during closing comes from painted split rows,
         // while screen_scroll expects the final unified range.
         let (row, end_row) = if self.painted_diff_mode() != self.diff_mode
-            && let Some(crate::ui::Center::Diff { cache, .. }) =
+            && let Some(crate::ui::SourceDocument::Diff { cache, .. }) =
                 self.session.as_ref().map(|s| &s.center)
             && let Some(mark) = index.and_then(|i| cache.hunk_marks.get(i))
         {

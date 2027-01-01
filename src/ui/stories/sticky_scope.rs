@@ -154,7 +154,7 @@ impl StoryState for SplitFocus {
 
 struct NestedMethod {
     viewer: crate::ui::text_view::PatchState,
-    center: crate::ui::Center,
+    center: crate::ui::SourceDocument,
 }
 
 impl NestedMethod {
@@ -166,7 +166,7 @@ impl NestedMethod {
          self.cancel_index();
          self.cancel_analysis();
          self.cancel_document_jobs();
-         self.cancel_global_search();
+         self.cancel_project_search();
          self.cancel_view_load();
 -        self.pulls.clear_project(session.repository(), session.base_branch(), session.target_branch(), session.head_oid(), session.pull_request(), session.settings());
 +        self.pulls.reset_project(session.repository(), session.base_branch(), session.review_branch(), session.head_oid(), session.pull_request(), session.settings());
@@ -179,7 +179,7 @@ impl NestedMethod {
  }";
         Self {
             viewer: crate::ui::text_view::PatchState::default(),
-            center: crate::ui::Center::diff(
+            center: crate::ui::SourceDocument::diff(
                 "src/session.rs".into(),
                 crate::diff::parse_unified(patch),
                 crate::ui::DiffOrigin::GitHub,

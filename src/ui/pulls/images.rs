@@ -1,6 +1,6 @@
 //! Markdown media has no access to the GitHub client or its credentials.
 mod local;
-use super::{Details, State, Tab, Worker};
+use super::{Details, PrTab, State, Worker};
 pub(super) use local::Local;
 use std::{
     cell::Cell,
@@ -470,7 +470,7 @@ impl State {
             || self.file.is_some()
             || self.commit.is_some()
             || self.browser.target.is_some()
-            || self.tab != Tab::Overview
+            || self.tab != PrTab::Overview
         {
             self.images.pending = None;
             return;

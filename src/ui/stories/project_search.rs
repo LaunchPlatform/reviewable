@@ -1,4 +1,4 @@
-//! Global search sidebar stories.
+//! Project search sidebar stories.
 
 use std::collections::HashSet;
 
@@ -8,15 +8,15 @@ use crate::search::MatchCase;
 use crate::search::MatchWord;
 use crate::search::ProjectSearchResults;
 use crate::ui::fixtures;
-use crate::ui::global_search::ActiveHitRef;
-use crate::ui::global_search::FilterVisibility;
-use crate::ui::global_search::FocusRequest;
-use crate::ui::global_search::GlobalSearchEvent;
-use crate::ui::global_search::GlobalSearchProps;
-use crate::ui::global_search::GlobalSearchRepo;
-use crate::ui::global_search::SearchProgressView;
+use crate::ui::project_search::ActiveHitRef;
+use crate::ui::project_search::FilterVisibility;
+use crate::ui::project_search::FocusRequest;
+use crate::ui::project_search::ProjectSearchEvent;
+use crate::ui::project_search::ProjectSearchProps;
+use crate::ui::project_search::ProjectSearchRepo;
+use crate::ui::project_search::SearchProgressView;
 
-const GROUP: &str = "Global search";
+const GROUP: &str = "Project search";
 
 pub(super) fn stories() -> Vec<Story> {
     vec![
@@ -125,9 +125,9 @@ impl Fixture {
         });
         Self {
             has_repo: true,
-            query: "SideTab".to_owned(),
+            query: "SidebarTab".to_owned(),
             results,
-            searched_query: "SideTab".to_owned(),
+            searched_query: "SidebarTab".to_owned(),
             active,
             ..Self::no_repo()
         }
@@ -170,8 +170,8 @@ impl Fixture {
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let width = super::preview_width(ui, &mut self.width, &self.last);
-        let props = GlobalSearchProps {
-            repo: self.has_repo.then(|| GlobalSearchRepo {
+        let props = ProjectSearchProps {
+            repo: self.has_repo.then(|| ProjectSearchRepo {
                 query: &self.query,
                 case: self.case,
                 word: self.word,
@@ -198,38 +198,38 @@ impl StoryState for Fixture {
         };
         let report = ui
             .allocate_ui(egui::vec2(width, ui.available_height()), |ui| {
-                crate::ui::global_search::show(ui, &props)
+                crate::ui::project_search::show(ui, &props)
             })
             .inner;
         for event in report.events {
             self.last = format!("{event:?}");
             match event {
-                GlobalSearchEvent::QueryChanged(query) => self.query = query,
-                GlobalSearchEvent::ToggleCase => self.case = self.case.toggled(),
-                GlobalSearchEvent::ToggleWord => self.word = self.word.toggled(),
-                GlobalSearchEvent::ToggleFilters => self.filters = self.filters.toggled(),
-                GlobalSearchEvent::IncludeChanged(include) => self.include = include,
-                GlobalSearchEvent::ExcludeChanged(exclude) => self.exclude = exclude,
-                GlobalSearchEvent::Submit => self.searched_query.clone_from(&self.query),
-                GlobalSearchEvent::Clear => {
+                ProjectSearchEvent::QueryChanged(query) => self.query = query,
+                ProjectSearchEvent::ToggleCase => self.case = self.case.toggled(),
+                ProjectSearchEvent::ToggleWord => self.word = self.word.toggled(),
+                ProjectSearchEvent::ToggleFilters => self.filters = self.filters.toggled(),
+                ProjectSearchEvent::IncludeChanged(include) => self.include = include,
+                ProjectSearchEvent::ExcludeChanged(exclude) => self.exclude = exclude,
+                ProjectSearchEvent::Submit => self.searched_query.clone_from(&self.query),
+                ProjectSearchEvent::Clear => {
                     self.query.clear();
                     self.searched_query.clear();
                     self.results = ProjectSearchResults::default();
                     self.active = None;
                 }
-                GlobalSearchEvent::Cancel => self.searching = None,
-                GlobalSearchEvent::ToggleFileCollapsed(path) => {
+                ProjectSearchEvent::Cancel => self.searching = None,
+                ProjectSearchEvent::ToggleFileCollapsed(path) => {
                     if !self.collapsed.remove(&path) {
                         self.collapsed.insert(path);
                     }
                 }
-                GlobalSearchEvent::CollapseAll => {
+                ProjectSearchEvent::CollapseAll => {
                     for file in &self.results.files {
                         self.collapsed.insert(file.path.clone());
                     }
                 }
-                GlobalSearchEvent::ExpandAll => self.collapsed.clear(),
-                GlobalSearchEvent::OpenHit {
+                ProjectSearchEvent::ExpandAll => self.collapsed.clear(),
+                ProjectSearchEvent::OpenHit {
                     path, line, start, ..
                 } => {
                     self.active = Some((path, line, start));

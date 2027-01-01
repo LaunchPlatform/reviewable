@@ -485,7 +485,7 @@ mod tests {
             )
         });
         finish(&ctx);
-        app.tabs.active_mut().view = InternalPage::Cli.snapshot();
+        app.tabs.active_mut().view = InternalPage::ShellCommand.snapshot();
         app.prepare_context(&ctx);
         with(&ctx, |s| {
             let q = s.chat_and_notes.tool_tabs.chats[0].input.quotes[0].clone();

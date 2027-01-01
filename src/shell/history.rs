@@ -3,9 +3,9 @@
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InternalPage {
     RustSource(u64),
-    Cli,
+    ShellCommand,
     Settings,
-    Ai,
+    AiModels,
     GitHub,
     PullRequest(u64),
 }
@@ -14,8 +14,8 @@ impl InternalPage {
     pub(crate) fn address(self) -> String {
         match self {
             Self::RustSource(id) => format!("reviewable://rust-source/{id}"),
-            Self::Cli => "reviewable://cli".into(),
-            Self::Ai => "reviewable://settings/ai".into(),
+            Self::ShellCommand => "reviewable://shell-command".into(),
+            Self::AiModels => "reviewable://settings/ai-models".into(),
             Self::Settings => "reviewable://settings".into(),
             Self::GitHub => "reviewable://settings/github".into(),
             Self::PullRequest(n) => format!("reviewable://pull/{n}"),
@@ -25,8 +25,8 @@ impl InternalPage {
     pub(crate) fn title(self) -> String {
         match self {
             Self::RustSource(_) => "Rust source".into(),
-            Self::Cli => "Shell command (revw)".into(),
-            Self::Ai => "AI models".into(),
+            Self::ShellCommand => "Shell command (revw)".into(),
+            Self::AiModels => "AI models".into(),
             Self::Settings => "User Settings".into(),
             Self::GitHub => "GitHub connection".into(),
             Self::PullRequest(n) => format!("Pull request #{n}"),
@@ -123,7 +123,7 @@ pub(crate) struct ViewSnapshot {
     pub(crate) requested_base: String,
     pub(crate) compare: crate::git::CompareKind,
     pub(crate) split: bool,
-    pub(crate) split_ratio: f32,
+    pub(crate) before_pane_width_share: f32,
     pub(crate) highlight_source: Option<crate::diff::SourceSide>,
     pub(crate) hunk_at: u32,
     pub(crate) hunk_index: Option<usize>,
@@ -167,7 +167,7 @@ impl ViewSnapshot {
             requested_base: String::new(),
             compare: crate::git::CompareKind::Branches,
             split: false,
-            split_ratio: 0.5,
+            before_pane_width_share: 0.5,
             highlight_source: None,
             hunk_at: 0,
             hunk_index: None,

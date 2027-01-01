@@ -406,7 +406,7 @@ pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<C
         "",
     ));
     commands.push(spec(
-        CommandId::Page(crate::shell::InternalPage::Ai),
+        CommandId::Page(crate::shell::InternalPage::AiModels),
         "AI models",
         "Configure Ask AI providers and API keys",
         "",
@@ -424,7 +424,7 @@ pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<C
         "",
     ));
     commands.push(spec(
-        CommandId::Page(crate::shell::InternalPage::Cli),
+        CommandId::Page(crate::shell::InternalPage::ShellCommand),
         "Manage revw CLI",
         "Install or remove the revw command",
         "",

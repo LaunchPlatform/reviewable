@@ -157,7 +157,7 @@ mod tests {
             requested_base: "main".to_owned(),
             compare: crate::git::CompareKind::Branches,
             split: false,
-            split_ratio: 0.5,
+            before_pane_width_share: 0.5,
             highlight_source: None,
             hunk_at: 0,
             hunk_index: None,

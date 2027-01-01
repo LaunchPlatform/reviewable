@@ -5,12 +5,12 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 use super::jobs::wake_ui;
-use crate::ui::Center;
 use crate::ui::FileHighlights;
 use crate::ui::HighlightDone;
 use crate::ui::HighlightWait;
 use crate::ui::ScopeDone;
 use crate::ui::ScopeWait;
+use crate::ui::SourceDocument;
 
 struct DocumentJob {
     sources: Option<crate::diff::RevisionText>,
@@ -24,15 +24,15 @@ struct DocumentJob {
 }
 
 impl DocumentJob {
-    fn from_session(session: &crate::ui::Session, generation: u64) -> Option<Self> {
+    fn from_session(session: &crate::ui::RepositorySession, generation: u64) -> Option<Self> {
         let (path, file_lines) = match &session.center {
-            Center::None => return None,
-            Center::Diff { path, .. } => (path, None),
-            Center::File { path, lines, .. } => (path, Some(Arc::clone(lines))),
+            SourceDocument::None => return None,
+            SourceDocument::Diff { path, .. } => (path, None),
+            SourceDocument::File { path, lines, .. } => (path, Some(Arc::clone(lines))),
         };
         Some(Self {
             sources: match &session.center {
-                Center::Diff { parsed, .. } => parsed.sources.clone(),
+                SourceDocument::Diff { parsed, .. } => parsed.sources.clone(),
                 _ => None,
             },
             generation,
@@ -229,10 +229,10 @@ impl crate::ui::ReviewApp {
             return;
         };
         let target_matches = match (&done.file_lines, &session.center) {
-            (Some(expected_lines), Center::File { path, lines, .. }) => {
+            (Some(expected_lines), SourceDocument::File { path, lines, .. }) => {
                 path == &done.path && Arc::ptr_eq(lines, expected_lines)
             }
-            (None, Center::Diff { path, .. }) => {
+            (None, SourceDocument::Diff { path, .. }) => {
                 path == &done.path
                     && session.before_oid().unwrap_or_default() == done.before_oid
                     && session.head_oid == done.after_oid
@@ -306,10 +306,10 @@ impl crate::ui::ReviewApp {
             return;
         };
         let target_matches = match (&done.file_lines, &session.center) {
-            (Some(expected_lines), Center::File { path, lines, .. }) => {
+            (Some(expected_lines), SourceDocument::File { path, lines, .. }) => {
                 path == &done.path && Arc::ptr_eq(lines, expected_lines)
             }
-            (None, Center::Diff { path, .. }) => {
+            (None, SourceDocument::Diff { path, .. }) => {
                 path == &done.path
                     && session.before_oid().unwrap_or_default() == done.before_oid
                     && session.head_oid == done.after_oid
@@ -348,7 +348,7 @@ impl crate::ui::ReviewApp {
 
     fn prepare_scopes(&self) -> Option<DocumentJob> {
         let session = self.session.as_ref()?;
-        if matches!(&session.center, Center::File { lines, .. } if lines.is_empty()) {
+        if matches!(&session.center, SourceDocument::File { lines, .. } if lines.is_empty()) {
             return None;
         }
         DocumentJob::from_session(session, self.scope_generation)
@@ -381,7 +381,7 @@ impl crate::ui::ReviewApp {
         let session = self.session.as_ref()?;
         if matches!(
             session.center,
-            Center::File {
+            SourceDocument::File {
                 truncated: true,
                 ..
             }
@@ -530,8 +530,8 @@ mod tests {
     #[test]
     fn a_scope_scan_is_not_gated_on_highlighting() {
         use crate::symbols::SymbolIndex;
-        use crate::ui::Center;
         use crate::ui::ReviewApp;
+        use crate::ui::SourceDocument;
 
         let temp = diverged();
         let cancel = AtomicBool::new(false);
@@ -584,7 +584,7 @@ mod tests {
             "void draw() {}\n",
         ));
         let session = app.session.as_mut().expect("session");
-        session.center = Center::file(
+        session.center = SourceDocument::file(
             "widget.cpp".to_owned(),
             lines,
             crate::ui::FileExtent::Truncated,
@@ -610,7 +610,7 @@ mod tests {
             "fn example() {}",
         ));
         assert!(app.prepare_highlight().is_some());
-        let crate::ui::Center::File { truncated, .. } =
+        let crate::ui::SourceDocument::File { truncated, .. } =
             &mut app.session.as_mut().expect("session").center
         else {
             panic!("expected a file");
@@ -639,9 +639,9 @@ mod tests {
     #[test]
     fn store_highlight_matches_arc_identity_and_drops_stale_generations() {
         use crate::symbols::SymbolIndex;
-        use crate::ui::Center;
         use crate::ui::HighlightDone;
         use crate::ui::ReviewApp;
+        use crate::ui::SourceDocument;
 
         let dir = TempDir::with_files("hl-match", &[("src/lib.rs", "fn a() {}\n")]);
         let mut app = ReviewApp::new(None);
@@ -652,7 +652,7 @@ mod tests {
             "fn a() {}\n",
         ));
         let lines_v1 = match &app.session.as_ref().expect("session").center {
-            Center::File { lines, .. } => Arc::clone(lines),
+            SourceDocument::File { lines, .. } => Arc::clone(lines),
             _ => panic!("expected file center"),
         };
         app.highlight_generation = 4;
@@ -689,10 +689,10 @@ mod tests {
             "matching highlight generation and Arc<[String]> must be stored"
         );
 
-        // Replacing Center::File with a fresh Arc (same path/content) rejects the old Arc.
+        // Replacing SourceDocument::File with a fresh Arc (same path/content) rejects the old Arc.
         let session = app.session.as_mut().expect("session");
         session.highlights = None;
-        session.center = Center::file(
+        session.center = SourceDocument::file(
             "src/lib.rs".to_owned(),
             Arc::from(["fn a() {}".to_owned()]),
             crate::ui::FileExtent::Full,
@@ -719,11 +719,11 @@ mod tests {
         use std::time::Instant;
 
         use crate::symbols::SymbolIndex;
-        use crate::ui::Center;
         use crate::ui::DiffMode;
         use crate::ui::MinimapUpdate;
         use crate::ui::MinimapWait;
         use crate::ui::ReviewApp;
+        use crate::ui::SourceDocument;
         use crate::ui::minimap::MinimapMode;
 
         let dir = TempDir::with_files("mm-async", &[("src/lib.rs", "fn a() {}\n")]);
@@ -736,7 +736,7 @@ mod tests {
             "fn a() {}\n",
         );
         let diff = "@@ -1,3 +1,3 @@\n fn keep() {}\n-let old = 1;\n+let new = 2;\n";
-        session.center = Center::diff(
+        session.center = SourceDocument::diff(
             "src/lib.rs".to_owned(),
             crate::diff::parse_unified(diff),
             crate::ui::DiffOrigin::Gitoxide,
@@ -805,10 +805,10 @@ mod tests {
         use std::sync::mpsc;
 
         use crate::symbols::SymbolIndex;
-        use crate::ui::Center;
         use crate::ui::DiffMode;
         use crate::ui::MinimapWait;
         use crate::ui::ReviewApp;
+        use crate::ui::SourceDocument;
 
         let dir = TempDir::with_files("mm-cancel", &[("src/lib.rs", "fn a() {}\n")]);
         let mut app = ReviewApp::new(None);
@@ -819,7 +819,7 @@ mod tests {
             "fn a() {}\n",
         );
         let diff = "@@ -1,3 +1,3 @@\n fn keep() {}\n-let old = 1;\n+let new = 2;\n";
-        session.center = Center::diff(
+        session.center = SourceDocument::diff(
             "src/lib.rs".to_owned(),
             crate::diff::parse_unified(diff),
             crate::ui::DiffOrigin::Gitoxide,

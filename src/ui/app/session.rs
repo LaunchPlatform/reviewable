@@ -4,10 +4,10 @@ use std::path::Path;
 use std::sync::mpsc;
 
 use crate::symbols::NameRole;
-use crate::ui::Center;
 use crate::ui::CursorInfo;
 use crate::ui::IndexWait;
-use crate::ui::Session;
+use crate::ui::RepositorySession;
+use crate::ui::SourceDocument;
 use crate::ui::commits::CommitClick;
 use crate::ui::commits::CommitSelection;
 use crate::ui::context::panel::ContextPane;
@@ -357,7 +357,7 @@ where
         return Ok(None);
     }
     Ok(Some(crate::ui::LoadedDiffView {
-        center: Center::prepare_diff(
+        center: SourceDocument::prepare_diff(
             req.path,
             parsed,
             if fallback {
@@ -405,8 +405,8 @@ where
     } else {
         crate::ui::FileExtent::Full
     };
-    let mut center = Center::prepare_file(req.path, loaded.lines, extent, cancel);
-    if let Center::File { blob, markdown, .. } = &mut center {
+    let mut center = SourceDocument::prepare_file(req.path, loaded.lines, extent, cancel);
+    if let SourceDocument::File { blob, markdown, .. } = &mut center {
         *blob = Some(loaded.blob);
         *markdown = loaded.markdown;
     }
@@ -550,7 +550,7 @@ impl crate::ui::RestoreLayout {
         }
     }
 
-    fn matches_selection(&self, center: &crate::ui::RestoredCenter) -> bool {
+    fn matches_selection(&self, center: &crate::ui::RestoredDocument) -> bool {
         let Some(target) = &self.reference else {
             return true;
         };
@@ -558,8 +558,8 @@ impl crate::ui::RestoreLayout {
             return false;
         };
         let text = match center {
-            crate::ui::RestoredCenter::Diff(crate::ui::LoadedDiffView {
-                center: Center::Diff { parsed, .. },
+            crate::ui::RestoredDocument::Diff(crate::ui::LoadedDiffView {
+                center: SourceDocument::Diff { parsed, .. },
                 ..
             }) => parsed
                 .rows
@@ -569,8 +569,8 @@ impl crate::ui::RestoreLayout {
                     Some(1) if row.right_no == Some(self.line) => row.right_text.as_deref(),
                     _ => None,
                 }),
-            crate::ui::RestoredCenter::File(crate::ui::LoadedFileView {
-                center: Center::File { lines, .. },
+            crate::ui::RestoredDocument::File(crate::ui::LoadedFileView {
+                center: SourceDocument::File { lines, .. },
                 ..
             }) => lines.get(crate::idx(line_index)).map(String::as_str),
             _ => None,
@@ -609,7 +609,7 @@ where
         );
     }
     let center = match req.target {
-        RestoreTarget::None => crate::ui::RestoredCenter::None,
+        RestoreTarget::None => crate::ui::RestoredDocument::None,
         RestoreTarget::Diff {
             path,
             context,
@@ -638,7 +638,7 @@ where
                 return stale_reference();
             }
             match load_diff_view(diff_req, cancel, report) {
-                Ok(Some(diff)) => crate::ui::RestoredCenter::Diff(diff),
+                Ok(Some(diff)) => crate::ui::RestoredDocument::Diff(diff),
                 Ok(None) => return ViewLoadOutcome::Cancelled,
                 Err(err) => return ViewLoadOutcome::Error(err),
             }
@@ -662,7 +662,7 @@ where
                 return stale_reference();
             };
             match load_file_view(file_req, blob, cancel, report) {
-                Ok(Some(file)) => crate::ui::RestoredCenter::File(file),
+                Ok(Some(file)) => crate::ui::RestoredDocument::File(file),
                 Ok(None) => return ViewLoadOutcome::Cancelled,
                 Err(err) => return ViewLoadOutcome::Error(err),
             }
@@ -685,10 +685,12 @@ where
 }
 
 /// Path open in the center pane, if any.
-pub(in crate::ui) fn selected_path(session: &Session) -> Option<&str> {
+pub(in crate::ui) fn selected_path(session: &RepositorySession) -> Option<&str> {
     match &session.center {
-        Center::Diff { path, .. } | Center::File { path, .. } => Some(path.as_str()),
-        Center::None => None,
+        SourceDocument::Diff { path, .. } | SourceDocument::File { path, .. } => {
+            Some(path.as_str())
+        }
+        SourceDocument::None => None,
     }
 }
 
@@ -751,7 +753,7 @@ fn load_initial_diff(
     review: &str,
     first: &crate::git::ChangedFile,
     cancel: &std::sync::atomic::AtomicBool,
-) -> Result<Center, String> {
+) -> Result<SourceDocument, String> {
     if let Ok(Some(parsed)) = crate::git::document::load(
         root,
         before,
@@ -761,7 +763,7 @@ fn load_initial_diff(
         crate::git::review::Retention::Persistent,
         cancel,
     ) {
-        return Ok(Center::prepare_diff(
+        return Ok(SourceDocument::prepare_diff(
             first.path.clone(),
             parsed,
             crate::ui::DiffOrigin::Gitoxide,
@@ -777,7 +779,7 @@ fn load_initial_diff(
         crate::git::FULL_FILE_CONTEXT,
     )
     .map(|loaded| {
-        Center::prepare_diff(
+        SourceDocument::prepare_diff(
             first.path.clone(),
             crate::diff::parse_unified_cancellable(&loaded.text, cancel),
             if loaded.used_binary {
@@ -914,7 +916,9 @@ pub(super) fn load_repo_bundle(
     }
 }
 
-fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>, Option<String>) {
+fn build_session(
+    prepared: crate::ui::PreparedRepo,
+) -> (RepositorySession, Option<String>, Option<String>) {
     let crate::ui::PreparedRepo {
         catalog,
         repo,
@@ -935,12 +939,12 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
     let review = repo.review_branch;
     let base = repo.default_branch.clone();
     let mut diff_error = None;
-    let mut center = Center::None;
+    let mut center = SourceDocument::None;
     let mut split_file = None;
     if let Some(loaded) = initial_diff {
         match loaded {
             Ok(diff) => {
-                if let Center::Diff { path, .. } = &diff {
+                if let SourceDocument::Diff { path, .. } = &diff {
                     split_file = Some(path.clone());
                 }
                 center = diff;
@@ -959,7 +963,7 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
     if compare_error.is_none() {
         branch_stats.insert(review.clone(), crate::git::sum_file_stats(&changes));
     }
-    let session = Session {
+    let session = RepositorySession {
         root: repo.root,
         branches: repo.branches,
         remote_tips: repo.remote_tips,
@@ -1091,7 +1095,7 @@ impl crate::ui::ReviewApp {
         self.cancel_index();
         self.cancel_analysis();
         self.cancel_document_jobs();
-        self.cancel_global_search();
+        self.cancel_project_search();
         self.cancel_view_load();
         let (mut session, split_file, load_error) = build_session(prepared);
         let root = session.root.clone();
@@ -1111,7 +1115,7 @@ impl crate::ui::ReviewApp {
             self.pins.clear();
             self.open_deletion = None;
             self.deletion_popup = None;
-            self.global_search.clear_results();
+            self.project_search.clear_results();
         }
         self.hover = None;
         self.edge_cursor = None;
@@ -1119,8 +1123,8 @@ impl crate::ui::ReviewApp {
         self.pulls.reset_project();
         self.session = Some(session);
         let index_error = self.start_indexer(&root);
-        if same_root && !self.global_search.query.is_empty() {
-            self.start_global_search();
+        if same_root && !self.project_search.query.is_empty() {
+            self.start_project_search();
         }
         self.tabs = crate::shell::TabStrip::new(crate::shell::ViewSnapshot::blank());
         self.selections = vec![None];
@@ -1170,13 +1174,13 @@ impl crate::ui::ReviewApp {
             selection_active,
         )) = self.session.as_ref().map(|session| {
             let previous = match &session.center {
-                Center::Diff { path, .. } => Some(path.clone()),
+                SourceDocument::Diff { path, .. } => Some(path.clone()),
                 _ => None,
             };
             let center_state = match &session.center {
-                Center::Diff { .. } => CenterState::Diff,
-                Center::File { .. } => CenterState::File,
-                Center::None => CenterState::Empty,
+                SourceDocument::Diff { .. } => CenterState::Diff,
+                SourceDocument::File { .. } => CenterState::File,
+                SourceDocument::None => CenterState::Empty,
             };
             (
                 session.root.clone(),
@@ -1290,13 +1294,13 @@ impl crate::ui::ReviewApp {
             center_state,
         )) = self.session.as_ref().map(|session| {
             let previous = match &session.center {
-                Center::Diff { path, .. } => Some(path.clone()),
+                SourceDocument::Diff { path, .. } => Some(path.clone()),
                 _ => None,
             };
             let center_state = match &session.center {
-                Center::Diff { .. } => CenterState::Diff,
-                Center::File { .. } => CenterState::File,
-                Center::None => CenterState::Empty,
+                SourceDocument::Diff { .. } => CenterState::Diff,
+                SourceDocument::File { .. } => CenterState::File,
+                SourceDocument::None => CenterState::Empty,
             };
             let (compare_kind, requested_base, requested_head) = match next.diff_pair(
                 &session.history.commits,
@@ -1484,10 +1488,10 @@ impl crate::ui::ReviewApp {
 
     fn clear_open_diff(&mut self) {
         let cleared = self.session.as_mut().is_some_and(|session| {
-            if !matches!(session.center, Center::Diff { .. }) {
+            if !matches!(session.center, SourceDocument::Diff { .. }) {
                 return false;
             }
-            session.center = Center::None;
+            session.center = SourceDocument::None;
             session.highlights = None;
             true
         });
@@ -1514,7 +1518,7 @@ impl crate::ui::ReviewApp {
             self.nav.clear_list_cursors();
             return;
         }
-        let previous = self.session.as_ref().map(Session::sources);
+        let previous = self.session.as_ref().map(RepositorySession::sources);
         if let Some(session) = &mut self.session {
             session.suspended_revision = None;
         }
@@ -1559,9 +1563,9 @@ impl crate::ui::ReviewApp {
                     .compare
                     .and_then(|compare| self.apply_compare_data(compare));
                 match prepared.center {
-                    crate::ui::RestoredCenter::None => {
+                    crate::ui::RestoredDocument::None => {
                         if let Some(session) = &mut self.session {
-                            session.center = Center::None;
+                            session.center = SourceDocument::None;
                             session.highlight_line = None;
                             session.highlight_side = None;
                             session.scroll_line = None;
@@ -1574,13 +1578,13 @@ impl crate::ui::ReviewApp {
                         self.jump = None;
                         self.jump_span = None;
                     }
-                    crate::ui::RestoredCenter::Diff(diff) => {
+                    crate::ui::RestoredDocument::Diff(diff) => {
                         self.apply_loaded_diff(diff);
                         if let Some(session) = &mut self.session {
                             session.highlight_side = prepared.layout.highlight_side;
                         }
                     }
-                    crate::ui::RestoredCenter::File(file) => self.apply_loaded_file(file),
+                    crate::ui::RestoredDocument::File(file) => self.apply_loaded_file(file),
                 }
                 self.code.selection = prepared.layout.selection;
                 self.code.focused = prepared.layout.selection.is_some();
@@ -1596,12 +1600,17 @@ impl crate::ui::ReviewApp {
     }
 
     fn refresh_sources(&mut self, previous: Option<&super::revision::IndexRevisions>) {
-        if previous != self.session.as_ref().map(Session::sources).as_ref()
+        if previous
+            != self
+                .session
+                .as_ref()
+                .map(RepositorySession::sources)
+                .as_ref()
             || self.session.as_ref().is_some_and(|s| {
                 if s.index_ready {
                     s.worktree_changed(&s.index)
                 } else {
-                    self.index_wait.is_none() && matches!(s.center, Center::File { .. })
+                    self.index_wait.is_none() && matches!(s.center, SourceDocument::File { .. })
                 }
             })
         {
@@ -1658,7 +1667,7 @@ impl crate::ui::ReviewApp {
     }
 
     fn apply_compare_data_in(
-        session: &mut crate::ui::Session,
+        session: &mut crate::ui::RepositorySession,
         data: crate::ui::PreparedCompareData,
     ) -> Option<String> {
         session.requested_base = data.requested_base;
@@ -1705,7 +1714,7 @@ impl crate::ui::ReviewApp {
     }
 
     fn apply_loaded_diff(&mut self, diff: crate::ui::LoadedDiffView) {
-        let Center::Diff { path, .. } = &diff.center else {
+        let SourceDocument::Diff { path, .. } = &diff.center else {
             return;
         };
         let path = path.clone();
@@ -1745,7 +1754,7 @@ impl crate::ui::ReviewApp {
     }
 
     fn apply_loaded_file(&mut self, file: crate::ui::LoadedFileView) {
-        let Center::File { path, .. } = &file.center else {
+        let SourceDocument::File { path, .. } = &file.center else {
             return;
         };
         let path = path.clone();
@@ -1876,11 +1885,11 @@ mod tests {
 
     use crate::test_support::TempDir;
     use crate::test_support::git;
-    use crate::ui::Center;
     use crate::ui::Cmd;
     use crate::ui::LoadedFileView;
     use crate::ui::PreparedView;
     use crate::ui::ReviewApp;
+    use crate::ui::SourceDocument;
     use crate::ui::ViewUpdate;
     use crate::ui::ViewWait;
     use crate::ui::commits::CommitClick;
@@ -2030,17 +2039,20 @@ mod tests {
             new_tab: false,
         });
         let cancel = Arc::clone(&app.view_wait.as_ref().expect("file load").cancel);
-        app.apply(Cmd::OpenPage(InternalPage::Cli, TabTarget::Current));
+        app.apply(Cmd::OpenPage(
+            InternalPage::ShellCommand,
+            TabTarget::Current,
+        ));
         assert!(cancel.load(Ordering::Relaxed));
         assert!(app.view_wait.is_none());
         assert!(app.pending_tabs_rollback.is_none());
-        assert_eq!(app.internal_page(), Some(InternalPage::Cli));
+        assert_eq!(app.internal_page(), Some(InternalPage::ShellCommand));
         app.apply(Cmd::Back);
         wait_for_view(&mut app, &ctx);
         app.sync_tab();
         assert_eq!(app.tabs.active().view, diff);
         app.apply(Cmd::Forward);
-        assert_eq!(app.internal_page(), Some(InternalPage::Cli));
+        assert_eq!(app.internal_page(), Some(InternalPage::ShellCommand));
     }
 
     #[test]
@@ -2071,7 +2083,10 @@ mod tests {
         wait_for_view(&mut app, &ctx);
         assert_eq!(app.index_generation, generation, "reindexed the same diff");
         let session = app.session.as_ref().unwrap();
-        assert!(matches!(session.center, crate::ui::Center::Diff { .. }));
+        assert!(matches!(
+            session.center,
+            crate::ui::SourceDocument::Diff { .. }
+        ));
         assert!(Arc::ptr_eq(
             session.index.rust_hover.as_ref().unwrap(),
             &client
@@ -2209,7 +2224,7 @@ mod tests {
         assert!(!session.three_dot);
         let paths: Vec<&str> = session.changes.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["app.rs", "feat.rs"]);
-        assert!(matches!(session.center, Center::Diff { .. }));
+        assert!(matches!(session.center, SourceDocument::Diff { .. }));
 
         // Swapping reverses the two-dot diff so feat.rs becomes a deletion.
         app.apply(Cmd::SwapCommitSelection);
@@ -2315,7 +2330,7 @@ mod tests {
         tx.send(ViewUpdate::Done(Ok(Box::new(PreparedView::File {
             root,
             file: LoadedFileView {
-                center: crate::ui::Center::file(
+                center: crate::ui::SourceDocument::file(
                     "stale.rs".to_owned(),
                     vec!["// stale".to_owned()],
                     crate::ui::FileExtent::Full,
@@ -2344,7 +2359,7 @@ mod tests {
         assert!(
             !matches!(
                 &app.session.as_ref().unwrap().center,
-                Center::File { path, .. } if path == "stale.rs"
+                SourceDocument::File { path, .. } if path == "stale.rs"
             ),
             "stale generation result must never overwrite the active view"
         );
@@ -2393,7 +2408,7 @@ mod tests {
         wait_for_view(&mut app, &egui::Context::default());
         let center = &app.session.as_ref().unwrap().center;
         assert!(crate::ui::pulls::file_preview::Preview::supported(center));
-        let Center::Diff { parsed, .. } = center else {
+        let SourceDocument::Diff { parsed, .. } = center else {
             panic!("expected diff")
         };
         assert_eq!(
@@ -2411,7 +2426,7 @@ mod tests {
         git(&dir, &["commit", "-qam", "advance review"]);
         app.show_diff_at("app.rs", 2, "v2", crate::git::FULL_FILE_CONTEXT);
         wait_for_view(&mut app, &ctx);
-        let Center::Diff { parsed, .. } = &app.session.as_ref().unwrap().center else {
+        let SourceDocument::Diff { parsed, .. } = &app.session.as_ref().unwrap().center else {
             panic!("expected a diff");
         };
         assert!(parsed.lines.iter().any(|line| line.new_no == Some(2)
@@ -2431,14 +2446,14 @@ mod tests {
         assert!(
             !matches!(
                 &app.session.as_ref().unwrap().center,
-                Center::File { path, .. } if path == "app.rs"
+                SourceDocument::File { path, .. } if path == "app.rs"
             ),
             "show_file must not synchronously load the file on the UI thread"
         );
         wait_for_view(&mut app, &ctx);
         assert!(matches!(
             &app.session.as_ref().unwrap().center,
-            Center::File { path, lines, .. } if path == "app.rs" && lines.len() == 2
+            SourceDocument::File { path, lines, .. } if path == "app.rs" && lines.len() == 2
         ));
 
         // Async diff load via show_diff_at (including unchanged files and scroll target).
@@ -2448,7 +2463,7 @@ mod tests {
         let session = app.session.as_ref().expect("session");
         assert!(matches!(
             &session.center,
-            Center::Diff { path, .. } if path == "feat.rs"
+            SourceDocument::Diff { path, .. } if path == "feat.rs"
         ));
         assert_eq!(session.scroll_line, Some(1));
         assert_eq!(session.scroll_name, "feature_fn");
@@ -2460,7 +2475,7 @@ mod tests {
         assert!(app.view_wait.is_none());
         assert!(matches!(
             &app.session.as_ref().unwrap().center,
-            Center::Diff { path, .. } if path == "feat.rs"
+            SourceDocument::Diff { path, .. } if path == "feat.rs"
         ));
 
         // Cancelling a subsequent show_file preserves the active view intact.
@@ -2470,7 +2485,7 @@ mod tests {
         assert!(app.view_wait.is_none());
         assert!(matches!(
             &app.session.as_ref().unwrap().center,
-            Center::Diff { path, .. } if path == "feat.rs"
+            SourceDocument::Diff { path, .. } if path == "feat.rs"
         ));
     }
 
@@ -2508,7 +2523,7 @@ mod tests {
             app.flush_deferred_nav_load();
             wait_for_view(&mut app, &ctx);
             assert!(
-                matches!(&app.session.as_ref().unwrap().center, Center::Diff { path, .. } if path == target)
+                matches!(&app.session.as_ref().unwrap().center, SourceDocument::Diff { path, .. } if path == target)
             );
             let doc = app.menu_document().unwrap();
             assert!(
@@ -2558,7 +2573,7 @@ mod tests {
         app.flush_deferred_nav_load();
         wait_for_view(&mut app, &ctx);
         let session = app.session.as_ref().unwrap();
-        assert!(matches!(&session.center, Center::Diff { path, .. } if path == "a.md"));
+        assert!(matches!(&session.center, SourceDocument::Diff { path, .. } if path == "a.md"));
         assert_eq!(app.diff_mode, DiffMode::Split);
         assert_eq!(app.nav.file_view(), ZenDiffView::SplitAfter);
         assert_eq!(session.scroll_row, Some((1, 1)));
@@ -2620,7 +2635,7 @@ mod tests {
         wait_for_view(&mut app, &ctx);
         assert!(matches!(
             &app.session.as_ref().unwrap().center,
-            Center::File { path, .. } if path == "app.rs"
+            SourceDocument::File { path, .. } if path == "app.rs"
         ));
         assert!(app.tabs.can_back());
 
@@ -2634,7 +2649,7 @@ mod tests {
         assert_eq!(app.tabs.active_index(), 1);
         assert!(matches!(
             &app.session.as_ref().unwrap().center,
-            Center::File { path, .. } if path == "feat.rs"
+            SourceDocument::File { path, .. } if path == "feat.rs"
         ));
 
         // Cancelling a tab switch rolls back the tab strip and preserves the active view.
@@ -2647,7 +2662,7 @@ mod tests {
         assert_eq!(app.tabs.active_index(), 1);
         assert!(matches!(
             &app.session.as_ref().unwrap().center,
-            Center::File { path, .. } if path == "feat.rs"
+            SourceDocument::File { path, .. } if path == "feat.rs"
         ));
 
         // Switch to tab 0, then test Back, Forward, SelectEarlier, and SelectLater asynchronously.
@@ -2656,7 +2671,7 @@ mod tests {
         assert_eq!(app.tabs.active_index(), 0);
         assert!(matches!(
             &app.session.as_ref().unwrap().center,
-            Center::File { path, .. } if path == "app.rs"
+            SourceDocument::File { path, .. } if path == "app.rs"
         ));
 
         // Rapidly superseding Back -> Forward finishes on Forward ("app.rs").
@@ -2667,7 +2682,7 @@ mod tests {
         wait_for_view(&mut app, &ctx);
         assert!(matches!(
             &app.session.as_ref().unwrap().center,
-            Center::File { path, .. } if path == "app.rs"
+            SourceDocument::File { path, .. } if path == "app.rs"
         ));
 
         // SelectEarlier jumps back to Diff("feat.rs"); SelectLater jumps forward to File("app.rs").
@@ -2675,13 +2690,13 @@ mod tests {
         wait_for_view(&mut app, &ctx);
         assert!(matches!(
             &app.session.as_ref().unwrap().center,
-            Center::Diff { path, .. } if path == "feat.rs"
+            SourceDocument::Diff { path, .. } if path == "feat.rs"
         ));
         app.apply(Cmd::SelectLater(0));
         wait_for_view(&mut app, &ctx);
         assert!(matches!(
             &app.session.as_ref().unwrap().center,
-            Center::File { path, .. } if path == "app.rs"
+            SourceDocument::File { path, .. } if path == "app.rs"
         ));
 
         // Cancelling CloseTab rolls back the closed tab and keeps both tabs open.
@@ -2697,7 +2712,7 @@ mod tests {
         assert_eq!(app.tabs.tabs().len(), 1);
         assert!(matches!(
             &app.session.as_ref().unwrap().center,
-            Center::File { path, .. } if path == "feat.rs"
+            SourceDocument::File { path, .. } if path == "feat.rs"
         ));
     }
 }

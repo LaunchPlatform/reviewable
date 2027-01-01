@@ -471,7 +471,7 @@ mod tests {
         let mut app = ReviewApp::new(None);
         let mut session =
             fixtures::file_session(".".into(), SymbolIndex::default(), "local.rs", "");
-        session.center = crate::ui::Center::None;
+        session.center = crate::ui::SourceDocument::None;
         session.trust = TrustChoice::Trusted;
         app.session = Some(session);
         let mut s = super::super::source_index::tests::ready();

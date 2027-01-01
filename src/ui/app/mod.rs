@@ -1,27 +1,27 @@
 //! The eframe app: construction, the per-frame layout, and the top and status bars.
 
-use super::Center;
 use super::Cmd;
 use super::CodeState;
 use super::DiffMode;
 use super::JUMP_SECS;
 use super::JumpMotion;
 use super::MenuPick;
-use super::SideTab;
+use super::SidebarTab;
+use super::SourceDocument;
 use crate::ui::hover_toolbar::ToolbarOffer;
 use crate::ui::kit;
 use crate::ui::kit::column_ui;
 use crate::ui::type_hover::Phase;
-use layout::CENTER_MIN;
-use layout::CONTEXT_MIN;
-use layout::LEFT_MAX;
-use layout::LEFT_MIN;
+use layout::DOCUMENT_MIN;
+use layout::SIDEBAR_MAX;
+use layout::SIDEBAR_MIN;
+use layout::TOOL_DOCK_MIN;
 use layout::clamp_width;
-use layout::column_drag;
-use layout::column_rects;
-use layout::column_widths;
 use layout::handle_rect;
 use layout::jump_pulse;
+use layout::workspace_drag;
+use layout::workspace_rects;
+use layout::workspace_widths;
 
 #[cfg(test)]
 mod benchmark;
@@ -113,7 +113,7 @@ impl super::ReviewApp {
             path_input,
             session: None,
             error: None,
-            side_tab: SideTab::Pulls,
+            sidebar_tab: SidebarTab::Pulls,
             pulls: super::pulls::State::default(),
             diff_mode: DiffMode::Unified,
             context_ui: super::context::panel::ContextUiState::default(),
@@ -147,9 +147,9 @@ impl super::ReviewApp {
             sidebar_hidden: false,
             console_open: false,
             sidebar_width: 280.0,
-            git_split_ratio: 0.5,
-            context_width: 360.0,
-            split_ratio: 0.5,
+            sidebar_upper_height_share: 0.5,
+            tool_dock_width: 360.0,
+            before_pane_width_share: 0.5,
             deferred_layout_scroll: None,
             split_path: String::new(),
             left_handle_x: f32::NAN,
@@ -178,7 +178,7 @@ impl super::ReviewApp {
             search: find_bar::DocumentFind::default(),
             ranking: command_panel::Ranking::default(),
             command_panel: super::command_panel::CommandPanelState::default(),
-            global_search: super::GlobalSearchState::default(),
+            project_search: super::ProjectSearchState::default(),
             analysis_wait: None,
             analysis_note: String::new(),
             pins: Vec::new(),
@@ -296,7 +296,7 @@ impl super::ReviewApp {
                 },
             });
         }
-        if self.internal_page() != Some(crate::shell::InternalPage::Cli)
+        if self.internal_page() != Some(crate::shell::InternalPage::ShellCommand)
             && let Some(wait) = &self.cli_wait
             && wait.progress_visible(delay)
         {
@@ -810,7 +810,7 @@ fn clear_symbol_pin(pins: &mut Vec<super::SymbolPin>, file: &str, address: &str)
 pub(super) fn apply_menu(
     code: &mut CodeState,
     pins: &mut Vec<super::SymbolPin>,
-    center: Option<&Center>,
+    center: Option<&SourceDocument>,
     cmds: &mut Vec<Cmd>,
 ) {
     let Some(pick) = code.menu_pick.take() else {
@@ -860,7 +860,7 @@ pub(super) fn apply_menu(
             role,
             context_pane,
         } => {
-            let from_diff = matches!(center, Some(Center::Diff { .. }));
+            let from_diff = matches!(center, Some(SourceDocument::Diff { .. }));
             cmds.push(Cmd::Goto {
                 name,
                 file,
@@ -883,16 +883,16 @@ pub(super) fn apply_menu(
 }
 
 fn shown_hover_line<'a>(
-    session: &'a super::Session,
+    session: &'a super::RepositorySession,
     hover: &super::Hover,
     mode: super::DiffMode,
 ) -> Option<&'a str> {
     let line = hover.line?;
     match &session.center {
-        super::Center::File { path, lines, .. } if path == &hover.file => lines
+        super::SourceDocument::File { path, lines, .. } if path == &hover.file => lines
             .get(usize::try_from(line.saturating_sub(1)).ok()?)
             .map(String::as_str),
-        super::Center::Diff { path, parsed, .. } if path == &hover.file => {
+        super::SourceDocument::Diff { path, parsed, .. } if path == &hover.file => {
             let want_old = mode == super::DiffMode::Split && hover.side == 0;
             parsed.lines.iter().find_map(|row| {
                 let hit = if want_old {
@@ -980,7 +980,7 @@ impl super::ReviewApp {
         let Some(session) = &self.session else {
             return line.max(1);
         };
-        let Center::Diff { parsed, cache, .. } = &session.center else {
+        let SourceDocument::Diff { parsed, cache, .. } = &session.center else {
             return line.max(1);
         };
         super::text_view::diff_row_for_side_line(parsed, &cache.unified, line, mode, side)
@@ -990,7 +990,7 @@ impl super::ReviewApp {
     /// Source line under a 1-based row of the layout currently painted.
     fn line_on_painted_row(&self, row_1based: u32) -> Option<(u32, Option<u8>)> {
         let session = self.session.as_ref()?;
-        let Center::Diff { parsed, cache, .. } = &session.center else {
+        let SourceDocument::Diff { parsed, cache, .. } = &session.center else {
             return Some((row_1based, None));
         };
         let index = crate::idx(row_1based.saturating_sub(1));
@@ -1018,7 +1018,7 @@ impl super::ReviewApp {
     /// Painted hunk span when `target_row` is the open hunk in the target layout.
     fn painted_span_for_target_row(&self, target_row: u32) -> Option<(u32, u32)> {
         let session = self.session.as_ref()?;
-        let Center::Diff { cache, .. } = &session.center else {
+        let SourceDocument::Diff { cache, .. } = &session.center else {
             return None;
         };
         let mark = cache.hunk_marks.get(self.hunk_index?)?;
@@ -1190,7 +1190,7 @@ impl super::ReviewApp {
                     let mode = if self
                         .session
                         .as_ref()
-                        .is_some_and(|s| matches!(s.center, Center::Diff { .. }))
+                        .is_some_and(|s| matches!(s.center, SourceDocument::Diff { .. }))
                     {
                         self.painted_diff_mode()
                     } else {
@@ -1205,13 +1205,13 @@ impl super::ReviewApp {
             })
     }
 
-    fn context_column(&self) -> layout::ContextColumn {
+    fn context_column(&self) -> layout::ToolDockMode {
         if self.context_ui.open && self.context_ui.expanded {
-            layout::ContextColumn::Expanded
+            layout::ToolDockMode::Expanded
         } else if self.context_ui.open {
-            layout::ContextColumn::Open
+            layout::ToolDockMode::Open
         } else {
-            layout::ContextColumn::Collapsed
+            layout::ToolDockMode::Collapsed
         }
     }
 
@@ -1226,8 +1226,8 @@ impl super::ReviewApp {
             return egui::Rect::from_min_max(area.left_top(), egui::pos2(context_x, area.bottom()));
         }
         let widths =
-            layout::fullscreen_widths(area.width(), self.context_width, self.context_column());
-        let center = column_rects(area, &widths).center;
+            layout::fullscreen_widths(area.width(), self.tool_dock_width, self.context_column());
+        let center = workspace_rects(area, &widths).document;
         if center.width() > 8.0 { center } else { area }
     }
 
@@ -1242,9 +1242,9 @@ impl super::ReviewApp {
         column_ui(ui, rect, "col-files", |ui| {
             let focus = events::sidebar(ui, self, cmds);
             if focus.took_search_focus {
-                self.global_search.focus = super::global_search::FocusRequest::None;
+                self.project_search.focus = super::project_search::FocusRequest::None;
             }
-            self.global_search.input_focused = focus.search_input_focused;
+            self.project_search.input_focused = focus.search_input_focused;
         });
         metrics.sidebar = start.elapsed();
     }
@@ -1273,50 +1273,52 @@ impl super::ReviewApp {
             && self.context_ui.windows == super::context::dock::Windows::None
             && !super::context::quotes::chat_open(ui.ctx());
         let context_column = if page_only {
-            layout::ContextColumn::Collapsed
+            layout::ToolDockMode::Collapsed
         } else {
             self.context_column()
         };
         let hide_sidebar = self.is_fullscreen() || self.sidebar_hidden;
         let widths = if hide_sidebar {
-            layout::fullscreen_widths(area.width(), self.context_width, context_column)
+            layout::fullscreen_widths(area.width(), self.tool_dock_width, context_column)
         } else {
-            column_widths(
+            workspace_widths(
                 area.width(),
                 self.sidebar_width,
-                self.context_width,
+                self.tool_dock_width,
                 context_column,
             )
         };
-        let rects = column_rects(area, &widths);
-        super::context::quotes::page_bounds(ui, rects.center, page_only.then_some(area.right()));
+        let rects = workspace_rects(area, &widths);
+        super::context::quotes::page_bounds(ui, rects.document, page_only.then_some(area.right()));
         self.left_handle_x = if hide_sidebar {
             area.left()
         } else {
-            rects.left.right()
+            rects.sidebar.right()
         };
         self.context_handle_x =
-            (self.context_ui.open && !self.context_ui.expanded).then_some(rects.right.left());
-        self.global_search.input_focused = false;
+            (self.context_ui.open && !self.context_ui.expanded).then_some(rects.tool_dock.left());
+        self.project_search.input_focused = false;
         if !hide_sidebar {
-            self.paint_sidebar(ui, rects.left, cmds, metrics);
+            self.paint_sidebar(ui, rects.sidebar, cmds, metrics);
         }
         let start = metrics.clock();
         let (hit, editor_symbol) = if let Some(page) = page {
-            let mut content = rects.center;
+            let mut content = rects.document;
             if page_only {
                 self.context_handle_x = None;
                 content.set_right(area.right());
                 if !hide_sidebar {
                     ui.painter().vline(
-                        rects.left.right(),
+                        rects.sidebar.right(),
                         area.y_range(),
                         ui.visuals().widgets.noninteractive.bg_stroke,
                     );
-                    if let Some(x) =
-                        column_drag(ui, "handle-left", handle_rect(rects.left.right(), area))
-                    {
-                        self.sidebar_width = (x - area.left()).clamp(LEFT_MIN, LEFT_MAX);
+                    if let Some(x) = workspace_drag(
+                        ui,
+                        "sidebar-boundary",
+                        handle_rect(rects.sidebar.right(), area),
+                    ) {
+                        self.sidebar_width = (x - area.left()).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
                     }
                 }
             }
@@ -1333,12 +1335,12 @@ impl super::ReviewApp {
             }
             (None, None)
         } else {
-            self.paint_center_column(ui, rects.center, scroll, pulse, open_path, cmds)
+            self.paint_document_area(ui, rects.document, scroll, pulse, open_path, cmds)
         };
         metrics.center = start.elapsed();
         let start = metrics.clock();
         let mut node_hover = None;
-        column_ui(ui, rects.right, "col-context", |ui| {
+        column_ui(ui, rects.tool_dock, "tool-dock", |ui| {
             if reviewing_file {
                 self.pulls.show_context(ui, &mut self.context_ui);
             } else {
@@ -1365,7 +1367,7 @@ impl super::ReviewApp {
         hit
     }
 
-    fn paint_center_column(
+    fn paint_document_area(
         &mut self,
         ui: &mut egui::Ui,
         rect: egui::Rect,
@@ -1376,7 +1378,7 @@ impl super::ReviewApp {
     ) -> (Option<super::IdentHit>, Option<String>) {
         let mut mode = self.diff_mode;
         let mut hit = None;
-        let ratio = self.split_ratio;
+        let ratio = self.before_pane_width_share;
         let occurrence = self.occurrence.clone();
         let symbol_marks = self.symbol_occurrence_marks();
         let pin_washes = self.pin_washes();
@@ -1402,14 +1404,14 @@ impl super::ReviewApp {
         let chrome = self.center_chrome();
         let scroll_input = self.code_scroll_input(ui);
         column_ui(ui, rect, "col-center", |ui| {
-            if chrome == super::text_view::CenterChrome::Full {
+            if chrome == super::text_view::DocumentChrome::Full {
                 events::tab_bar(ui, &self.tabs, cmds);
             }
             let mut history = super::tab_bar::HistoryControls::new(&self.tabs);
             hit = super::text_view::paint_center(
                 ui,
                 &mut history,
-                super::text_view::CenterPaint {
+                super::text_view::DocumentPaint {
                     session: self.session.as_ref(),
                     mode: &mut mode,
                     scroll,
@@ -1419,7 +1421,7 @@ impl super::ReviewApp {
                     zen_cursor: self.nav.cursor(),
                     zen_level: (self.nav_mode == super::NavMode::Zen).then(|| self.nav.level()),
                     code: &mut self.code,
-                    split_ratio: ratio,
+                    before_pane_width_share: ratio,
                     cmds,
                     tab_id,
                     occurrence: occurrence.as_deref(),
@@ -1440,7 +1442,7 @@ impl super::ReviewApp {
                             .session
                             .as_ref()
                             .and_then(|session| match &session.center {
-                                Center::Diff { cache, .. } => Some(&cache.mapped_unified),
+                                SourceDocument::Diff { cache, .. } => Some(&cache.mapped_unified),
                                 _ => None,
                             }),
                         avatar: &|_| None,
@@ -1484,11 +1486,11 @@ impl super::ReviewApp {
     }
 
     /// Fullscreen is the code rows alone. Every other layout keeps the tabs and diff header.
-    fn center_chrome(&self) -> super::text_view::CenterChrome {
+    fn center_chrome(&self) -> super::text_view::DocumentChrome {
         if self.is_fullscreen() {
-            super::text_view::CenterChrome::Code
+            super::text_view::DocumentChrome::Code
         } else {
-            super::text_view::CenterChrome::Full
+            super::text_view::DocumentChrome::Full
         }
     }
 
@@ -1496,32 +1498,39 @@ impl super::ReviewApp {
         &mut self,
         ui: &mut egui::Ui,
         area: egui::Rect,
-        rects: &layout::ColumnRects,
+        rects: &layout::WorkspaceRects,
     ) {
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
         let hide_sidebar = self.is_fullscreen() || self.sidebar_hidden;
         if !self.context_ui.expanded {
             if !hide_sidebar {
                 ui.painter()
-                    .vline(rects.left.right(), area.y_range(), stroke);
+                    .vline(rects.sidebar.right(), area.y_range(), stroke);
             }
             ui.painter()
-                .vline(rects.right.left(), area.y_range(), stroke);
+                .vline(rects.tool_dock.left(), area.y_range(), stroke);
         }
         if !hide_sidebar
             && !self.context_ui.expanded
-            && let Some(x) = column_drag(ui, "handle-left", handle_rect(rects.left.right(), area))
+            && let Some(x) = workspace_drag(
+                ui,
+                "sidebar-boundary",
+                handle_rect(rects.sidebar.right(), area),
+            )
         {
-            self.sidebar_width = (x - area.left()).clamp(LEFT_MIN, LEFT_MAX);
+            self.sidebar_width = (x - area.left()).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
         }
         if self.context_ui.open
             && !self.context_ui.expanded
-            && let Some(x) =
-                column_drag(ui, "handle-context", handle_rect(rects.right.left(), area))
+            && let Some(x) = workspace_drag(
+                ui,
+                "dock-boundary",
+                handle_rect(rects.tool_dock.left(), area),
+            )
         {
-            let side = if hide_sidebar { 0.0 } else { LEFT_MIN };
-            let max_context = (area.width() - side - CENTER_MIN).max(CONTEXT_MIN);
-            self.context_width = clamp_width(area.right() - x, CONTEXT_MIN, max_context);
+            let side = if hide_sidebar { 0.0 } else { SIDEBAR_MIN };
+            let max_context = (area.width() - side - DOCUMENT_MIN).max(TOOL_DOCK_MIN);
+            self.tool_dock_width = clamp_width(area.right() - x, TOOL_DOCK_MIN, max_context);
         }
         ui.advance_cursor_after_rect(area);
     }
@@ -1604,7 +1613,7 @@ impl super::ReviewApp {
                 let from_diff = self
                     .session
                     .as_ref()
-                    .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
+                    .is_some_and(|session| matches!(session.center, SourceDocument::Diff { .. }));
                 cmds.push(Cmd::Goto {
                     name: hit.name.clone(),
                     file: hit.file.clone(),
@@ -1657,7 +1666,7 @@ impl super::ReviewApp {
 
     fn handle_history_shortcuts(&self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
         let typing = ctx.text_edit_focused()
-            || self.global_search.input_focused
+            || self.project_search.input_focused
             || ctx.memory(|mem| self.inline_editor_id.is_some_and(|id| mem.has_focus(id)));
         let (mouse_back, mouse_forward, alt_left, alt_right) = ctx.input(|input| {
             (
@@ -1760,7 +1769,7 @@ impl super::ReviewApp {
         let settings = self.preferences.settings();
         if let Some(session) = &self.session {
             let page = self.internal_page();
-            let active = self.side_tab == SideTab::Pulls
+            let active = self.sidebar_tab == SidebarTab::Pulls
                 || matches!(page, Some(crate::shell::InternalPage::PullRequest(_)));
             if active || self.pulls.started() {
                 self.pulls.sync_github(&self.github, ctx, &session.root);
@@ -1880,7 +1889,7 @@ impl super::ReviewApp {
                 mem.move_focus(egui::FocusDirection::None);
             });
         } else {
-            self.take_global_search_shortcut(ctx);
+            self.take_project_search_shortcut(ctx);
         }
     }
 
@@ -1962,7 +1971,7 @@ impl super::ReviewApp {
         self.finish_context(ui.ctx());
         if let Some(placement) = super::context::take_settings(ui.ctx()) {
             cmds.push(events::page_command(
-                crate::shell::InternalPage::Ai,
+                crate::shell::InternalPage::AiModels,
                 placement,
             ));
         }
@@ -2451,7 +2460,7 @@ mod occurrence_hover_tests {
             PATH,
             &source,
         ));
-        app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+        app.session.as_mut().expect("session").center = crate::ui::SourceDocument::diff(
             PATH.to_owned(),
             crate::diff::parse_unified(&diff),
             crate::ui::DiffOrigin::Gitoxide,
@@ -2602,7 +2611,7 @@ fn paint_washes(
         hit = super::text_view::paint_center(
             ui,
             &mut crate::ui::tab_bar::HistoryControls::default(),
-            super::text_view::CenterPaint {
+            super::text_view::DocumentPaint {
                 session: app.session.as_ref(),
                 mode: &mut mode,
                 scroll: None,
@@ -2612,7 +2621,7 @@ fn paint_washes(
                 zen_cursor: None,
                 zen_level: None,
                 code: &mut app.code,
-                split_ratio: app.split_ratio,
+                before_pane_width_share: app.before_pane_width_share,
                 cmds: &mut cmds,
                 tab_id: app.tabs.active().id,
                 occurrence: None,
@@ -2638,7 +2647,7 @@ fn paint_washes(
                     draft_focus: &mut app.inline_draft_flags.draft_focus,
                 },
                 hover_bar: None,
-                chrome: super::text_view::CenterChrome::Full,
+                chrome: super::text_view::DocumentChrome::Full,
                 line_wrap: app.line_wrap,
             },
         );
@@ -3363,8 +3372,8 @@ mod drag_and_drop_tests {
 
     use crate::test_support::TempDir;
     use crate::test_support::git;
-    use crate::ui::Center;
     use crate::ui::ReviewApp;
+    use crate::ui::SourceDocument;
     use crate::ui::app::FolderBrowse;
 
     #[derive(Debug)]
@@ -3563,7 +3572,7 @@ mod drag_and_drop_tests {
         assert_eq!(app.path_input, expected_root.display().to_string());
         assert!(app.error.is_none(), "unexpected error: {:?}", app.error);
         assert!(
-            matches!(&session.center, Center::Diff { path, .. } if path == "src/lib.rs"),
+            matches!(&session.center, SourceDocument::Diff { path, .. } if path == "src/lib.rs"),
             "first changed file diff should open automatically"
         );
 
@@ -3716,14 +3725,14 @@ mod drag_and_drop_tests {
 }
 
 #[cfg(test)]
-mod global_search_tests {
+mod project_search_tests {
     use crate::test_support::TempDir;
     use crate::test_support::git;
-    use crate::ui::Center;
     use crate::ui::Cmd;
-    use crate::ui::GlobalSearchCmd;
+    use crate::ui::ProjectSearchCmd;
     use crate::ui::ReviewApp;
-    use crate::ui::SideTab;
+    use crate::ui::SidebarTab;
+    use crate::ui::SourceDocument;
 
     fn make_repo(label: &str) -> TempDir {
         let dir = TempDir::with_files(
@@ -3796,7 +3805,7 @@ mod global_search_tests {
 
     fn wait_for_search(app: &mut ReviewApp, ctx: &egui::Context) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while app.global_search.wait.is_some() {
+        while app.project_search.wait.is_some() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "timed out waiting for background project search"
@@ -3836,10 +3845,10 @@ mod global_search_tests {
         let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
         app.pulls = crate::ui::pulls::State::pr_access_sample();
         app.tabs.active_mut().view = app.pulls.snapshot().unwrap();
-        app.global_search.query = "checkout".into();
-        app.start_global_search();
+        app.project_search.query = "checkout".into();
+        app.start_project_search();
         assert!(
-            app.global_search.wait.is_none(),
+            app.project_search.wait.is_none(),
             "unapproved PR started a worktree search"
         );
     }
@@ -3849,7 +3858,7 @@ mod global_search_tests {
         let repo = make_repo("global-shortcut");
         let ctx = egui::Context::default();
         let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
-        app.side_tab = SideTab::Git;
+        app.sidebar_tab = SidebarTab::Git;
         let _ = run_frame(
             &mut app,
             &ctx,
@@ -3870,7 +3879,7 @@ mod global_search_tests {
             0.0,
             vec![key_event(egui::Key::F, ctrl_shift)],
         );
-        assert_eq!(app.side_tab, SideTab::Search);
+        assert_eq!(app.sidebar_tab, SidebarTab::Search);
         assert!(!app.sidebar_hidden);
         assert!(
             !app.context_ui.expanded,
@@ -3881,12 +3890,12 @@ mod global_search_tests {
             "Ctrl+Shift+F must not open the in-file find bar"
         );
         assert!(
-            app.global_search.input_focused,
+            app.project_search.input_focused,
             "Ctrl+Shift+F must focus the sidebar search input"
         );
 
         // Plain Ctrl+F still opens in-file find and leaves the sidebar tab alone.
-        app.side_tab = SideTab::Files;
+        app.sidebar_tab = SidebarTab::Files;
         let ctrl_only = egui::Modifiers {
             ctrl: true,
             ..Default::default()
@@ -3897,7 +3906,7 @@ mod global_search_tests {
             0.1,
             vec![key_event(egui::Key::F, ctrl_only)],
         );
-        assert_eq!(app.side_tab, SideTab::Files);
+        assert_eq!(app.sidebar_tab, SidebarTab::Files);
         assert!(
             app.search.find.is_open(),
             "Ctrl+F must still open in-file find"
@@ -3916,33 +3925,33 @@ mod global_search_tests {
             0.2,
             vec![key_event(egui::Key::F, cmd_shift)],
         );
-        assert_eq!(app.side_tab, SideTab::Search);
+        assert_eq!(app.sidebar_tab, SidebarTab::Search);
     }
 
     #[test]
     fn typing_debounces_search_and_delays_inline_progress_without_top_banner() {
-        let repo = make_repo("global-search-debounce");
+        let repo = make_repo("project-search-debounce");
         let ctx = egui::Context::default();
         let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
         wait_for_index(&mut app, &ctx);
-        app.side_tab = SideTab::Search;
+        app.sidebar_tab = SidebarTab::Search;
 
         // Rapid typing schedules a debounced search instead of spawning a worker per keystroke.
-        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
+        app.apply(Cmd::ProjectSearch(ProjectSearchCmd::QueryChanged(
             "s".to_owned(),
         )));
-        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
+        app.apply(Cmd::ProjectSearch(ProjectSearchCmd::QueryChanged(
             "sh".to_owned(),
         )));
-        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
+        app.apply(Cmd::ProjectSearch(ProjectSearchCmd::QueryChanged(
             "shared_token".to_owned(),
         )));
         assert!(
-            app.global_search.wait.is_none(),
+            app.project_search.wait.is_none(),
             "typing must debounce before starting a background search"
         );
         assert!(
-            app.global_search.debounce.is_some(),
+            app.project_search.debounce.is_some(),
             "typing should schedule a debounce deadline"
         );
 
@@ -3957,23 +3966,23 @@ mod global_search_tests {
         );
 
         // Once the debounce deadline elapses, one background search runs and populates results.
-        app.global_search.debounce = Some(
+        app.project_search.debounce = Some(
             std::time::Instant::now()
                 .checked_sub(std::time::Duration::from_millis(1))
                 .expect("instant subtraction"),
         );
         app.poll_background(&ctx);
         assert!(
-            app.global_search.debounce.is_none(),
+            app.project_search.debounce.is_none(),
             "debounce deadline should clear when search starts"
         );
         wait_for_search(&mut app, &ctx);
-        assert_eq!(app.global_search.results.total_matches, 3);
+        assert_eq!(app.project_search.results.total_matches, 3);
 
         // Hold an in-flight channel deterministically to verify fast-vs-slow progress visibility.
         let (_tx, rx) = std::sync::mpsc::channel();
-        app.global_search.wait = Some(crate::ui::SearchWait {
-            generation: app.global_search.generation.saturating_add(1),
+        app.project_search.wait = Some(crate::ui::SearchWait {
+            generation: app.project_search.generation.saturating_add(1),
             started_at: std::time::Instant::now(),
             detail: "42 / 200 files · 5 matches".to_owned(),
             fraction: Some(0.21),
@@ -3993,7 +4002,7 @@ mod global_search_tests {
         );
 
         // Past SEARCH_PROGRESS_DELAY, inline sidebar progress + Cancel appear (still no top banner).
-        if let Some(wait) = &mut app.global_search.wait {
+        if let Some(wait) = &mut app.project_search.wait {
             wait.started_at = std::time::Instant::now()
                 .checked_sub(super::SEARCH_PROGRESS_DELAY + std::time::Duration::from_millis(50))
                 .expect("instant subtraction");
@@ -4017,20 +4026,20 @@ mod global_search_tests {
 
     #[test]
     fn completed_search_lists_grouped_results_and_opens_clicked_match() {
-        let repo = make_repo("global-search-e2e");
+        let repo = make_repo("project-search-e2e");
         let ctx = egui::Context::default();
         let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
-        app.side_tab = SideTab::Search;
+        app.sidebar_tab = SidebarTab::Search;
 
-        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
+        app.apply(Cmd::ProjectSearch(ProjectSearchCmd::QueryChanged(
             "shared_token".to_owned(),
         )));
-        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::Submit));
+        app.apply(Cmd::ProjectSearch(ProjectSearchCmd::Submit));
         wait_for_search(&mut app, &ctx);
 
-        assert_eq!(app.global_search.results.total_matches, 3);
+        assert_eq!(app.project_search.results.total_matches, 3);
         let paths: Vec<&str> = app
-            .global_search
+            .project_search
             .results
             .files
             .iter()
@@ -4047,11 +4056,11 @@ mod global_search_tests {
         );
 
         // Clicking a search hit opens that file asynchronously, scrolls to its line, and selects the span.
-        let beta_hit = &app.global_search.results.files[2].matches[0];
+        let beta_hit = &app.project_search.results.files[2].matches[0];
         let hit_line = beta_hit.line;
         let hit_start = beta_hit.start;
         let hit_end = beta_hit.end;
-        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::OpenHit {
+        app.apply(Cmd::ProjectSearch(ProjectSearchCmd::OpenHit {
             path: "src/beta.rs".to_owned(),
             line: hit_line,
             start: hit_start,
@@ -4065,7 +4074,7 @@ mod global_search_tests {
         wait_for_view(&mut app, &ctx);
         let session = app.session.as_ref().expect("session open");
         assert!(
-            matches!(&session.center, Center::File { path, .. } if path == "src/beta.rs"),
+            matches!(&session.center, SourceDocument::File { path, .. } if path == "src/beta.rs"),
             "clicking a search hit should open the matching file"
         );
         assert_eq!(session.scroll_line, Some(2));
@@ -4074,7 +4083,7 @@ mod global_search_tests {
 
         // Ctrl/Cmd+click opens the hit in a new tab asynchronously.
         let tab_count_before = app.tabs.tabs().len();
-        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::OpenHit {
+        app.apply(Cmd::ProjectSearch(ProjectSearchCmd::OpenHit {
             path: "src/alpha.rs".to_owned(),
             line: 1,
             start: 7,
@@ -4084,29 +4093,31 @@ mod global_search_tests {
         wait_for_view(&mut app, &ctx);
         assert_eq!(app.tabs.tabs().len(), tab_count_before + 1);
         let session = app.session.as_ref().expect("session open");
-        assert!(matches!(&session.center, Center::File { path, .. } if path == "src/alpha.rs"));
+        assert!(
+            matches!(&session.center, SourceDocument::File { path, .. } if path == "src/alpha.rs")
+        );
     }
 
     #[test]
     fn replacing_search_results_clears_selection_only_after_completion() {
-        let repo = make_repo("global-search-replace");
+        let repo = make_repo("project-search-replace");
         let ctx = egui::Context::default();
         let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
-        app.global_search.searched_query = "shared_token".into();
-        app.global_search.active_hit = Some(crate::ui::ActiveSearchHit {
+        app.project_search.searched_query = "shared_token".into();
+        app.project_search.active_hit = Some(crate::ui::ActiveSearchHit {
             path: "src/alpha.rs".into(),
             line: 1,
             start: 7,
         });
-        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
+        app.apply(Cmd::ProjectSearch(ProjectSearchCmd::QueryChanged(
             "shared".into(),
         )));
-        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::Cancel));
-        assert!(app.global_search.active_hit.is_some());
-        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::Submit));
+        app.apply(Cmd::ProjectSearch(ProjectSearchCmd::Cancel));
+        assert!(app.project_search.active_hit.is_some());
+        app.apply(Cmd::ProjectSearch(ProjectSearchCmd::Submit));
         wait_for_search(&mut app, &ctx);
-        assert_eq!(app.global_search.searched_query, "shared");
-        assert!(app.global_search.active_hit.is_none());
+        assert_eq!(app.project_search.searched_query, "shared");
+        assert!(app.project_search.active_hit.is_none());
     }
 
     fn inject_view_wait(
@@ -4307,52 +4318,52 @@ mod global_search_tests {
 
     #[test]
     fn cancelling_an_in_flight_search_dismisses_progress_and_preserves_previous_results() {
-        let repo = make_repo("global-search-cancel-ui");
+        let repo = make_repo("project-search-cancel-ui");
         let ctx = egui::Context::default();
         let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
         wait_for_index(&mut app, &ctx);
-        app.side_tab = SideTab::Search;
+        app.sidebar_tab = SidebarTab::Search;
 
         // First search completes via explicit Submit (runs immediately without debounce).
-        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
+        app.apply(Cmd::ProjectSearch(ProjectSearchCmd::QueryChanged(
             "shared_token".to_owned(),
         )));
-        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::Submit));
+        app.apply(Cmd::ProjectSearch(ProjectSearchCmd::Submit));
         assert!(
-            app.global_search.wait.is_some(),
+            app.project_search.wait.is_some(),
             "explicit submit should bypass debounce and start immediately"
         );
         wait_for_search(&mut app, &ctx);
-        assert_eq!(app.global_search.results.total_matches, 3);
+        assert_eq!(app.project_search.results.total_matches, 3);
 
         // Start a second search, advance past the progress delay, then cancel it.
-        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
+        app.apply(Cmd::ProjectSearch(ProjectSearchCmd::QueryChanged(
             "helper".to_owned(),
         )));
-        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::Submit));
-        if let Some(wait) = &mut app.global_search.wait {
+        app.apply(Cmd::ProjectSearch(ProjectSearchCmd::Submit));
+        if let Some(wait) = &mut app.project_search.wait {
             wait.started_at = std::time::Instant::now()
                 .checked_sub(super::SEARCH_PROGRESS_DELAY + std::time::Duration::from_millis(50))
                 .expect("instant subtraction");
         }
         let cancel_flag = std::sync::Arc::clone(
-            &app.global_search
+            &app.project_search
                 .wait
                 .as_ref()
                 .expect("second search should start")
                 .cancel,
         );
-        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::Cancel));
+        app.apply(Cmd::ProjectSearch(ProjectSearchCmd::Cancel));
         assert!(
             cancel_flag.load(std::sync::atomic::Ordering::Relaxed),
             "cancel must signal cooperative cancellation"
         );
         assert!(
-            app.global_search.wait.is_none(),
+            app.project_search.wait.is_none(),
             "cancel must dismiss the progress UI immediately"
         );
         assert!(
-            app.global_search.debounce.is_none(),
+            app.project_search.debounce.is_none(),
             "cancel must clear any pending debounce timer"
         );
 
@@ -4362,7 +4373,7 @@ mod global_search_tests {
             "inline progress Cancel button must not paint after cancel"
         );
         assert_eq!(
-            app.global_search.results.total_matches, 3,
+            app.project_search.results.total_matches, 3,
             "previous results must stay intact when a subsequent search is cancelled"
         );
         assert!(app.session.is_some());
@@ -4695,9 +4706,9 @@ mod non_blocking_startup_tests {
 
     use crate::test_support::TempDir;
     use crate::test_support::git;
-    use crate::ui::Center;
     use crate::ui::Cmd;
     use crate::ui::ReviewApp;
+    use crate::ui::SourceDocument;
 
     fn make_repo(label: &str) -> TempDir {
         let dir = TempDir::with_files(label, &[("src/lib.rs", "pub fn old() {}\n")]);
@@ -4801,7 +4812,7 @@ mod non_blocking_startup_tests {
         let session = app.session.as_ref().expect("startup repo should open");
         assert_eq!(session.root, expected_root);
         assert!(
-            matches!(&session.center, Center::Diff { path, .. } if path == "src/lib.rs"),
+            matches!(&session.center, SourceDocument::Diff { path, .. } if path == "src/lib.rs"),
             "initial diff should open once startup load finishes"
         );
         assert!(app.error.is_none(), "unexpected error: {:?}", app.error);
@@ -5325,7 +5336,7 @@ mod worker_progress_and_repaint_tests {
                 .preview
                 .active(&app.session.as_ref().unwrap().center)
         );
-        app.session.as_mut().unwrap().center = Center::file(
+        app.session.as_mut().unwrap().center = SourceDocument::file(
             "README.md".into(),
             vec!["# Title".into()],
             crate::ui::FileExtent::Full,
@@ -5379,7 +5390,7 @@ mod worker_progress_and_repaint_tests {
             let (_dir, mut app) = app_with_file_session("menu-zen");
             let ctx = egui::Context::default();
             app.nav_mode = NavMode::Zen;
-            app.session.as_mut().unwrap().center = Center::diff(
+            app.session.as_mut().unwrap().center = SourceDocument::diff(
                 "src/lib.rs".into(),
                 crate::diff::parse_unified("@@ -10,3 +20,3 @@\n before\n-old\n+new\n after\n"),
                 crate::ui::DiffOrigin::Gitoxide,
@@ -5418,7 +5429,8 @@ mod worker_progress_and_repaint_tests {
             )),
             new: None,
         });
-        session.center = Center::diff("docs/a.md".into(), parsed, crate::ui::DiffOrigin::Gitoxide);
+        session.center =
+            SourceDocument::diff("docs/a.md".into(), parsed, crate::ui::DiffOrigin::Gitoxide);
         app.code.preview.toggle(&session.center);
         let mut time = 0.;
         for title in ["View", "Unified diff"] {
@@ -5444,7 +5456,7 @@ mod worker_progress_and_repaint_tests {
         app.open_project_search();
         run_frame_with_events(&mut app, &ctx, 0., vec![]);
         run_frame_with_events(&mut app, &ctx, 0.1, vec![egui::Event::Text("first".into())]);
-        assert_eq!(app.global_search.query, "first");
+        assert_eq!(app.project_search.query, "first");
         let mut time = 0.2;
         for title in ["Edit", "Select all"] {
             click_menu(
@@ -5462,7 +5474,7 @@ mod worker_progress_and_repaint_tests {
             time + 0.1,
             vec![egui::Event::Text("second".into())],
         );
-        assert_eq!(app.global_search.query, "second");
+        assert_eq!(app.project_search.query, "second");
         assert!(app.code.selection.is_none());
     }
 
@@ -5473,10 +5485,10 @@ mod worker_progress_and_repaint_tests {
         for (item, page, content) in [
             (
                 "Manage CLI",
-                InternalPage::Cli,
+                InternalPage::ShellCommand,
                 "launch Reviewable from a terminal",
             ),
-            ("AI models…", InternalPage::Ai, "Add model"),
+            ("AI models…", InternalPage::AiModels, "Add model"),
         ] {
             for (button, count) in [(Primary, 1), (Middle, 2)] {
                 let mut app = ReviewApp::new(None);
@@ -5512,7 +5524,7 @@ mod worker_progress_and_repaint_tests {
             rx,
         });
         app.apply(Cmd::OpenPage(
-            crate::shell::InternalPage::Cli,
+            crate::shell::InternalPage::ShellCommand,
             crate::ui::tabs::TabTarget::Current,
         ));
         app.apply(Cmd::Back);
@@ -5562,7 +5574,7 @@ mod worker_progress_and_repaint_tests {
         });
 
         app.apply(Cmd::OpenPage(
-            crate::shell::InternalPage::Cli,
+            crate::shell::InternalPage::ShellCommand,
             crate::ui::tabs::TabTarget::Current,
         ));
         for step in 0..3 {
@@ -5595,7 +5607,10 @@ mod worker_progress_and_repaint_tests {
         );
 
         app.apply(Cmd::Forward);
-        assert_eq!(app.internal_page(), Some(crate::shell::InternalPage::Cli));
+        assert_eq!(
+            app.internal_page(),
+            Some(crate::shell::InternalPage::ShellCommand)
+        );
         app.apply(Cmd::Cli(CliAction::Cancel));
         assert!(cancel.load(Ordering::Relaxed));
         assert!(app.cli_wait.is_none());

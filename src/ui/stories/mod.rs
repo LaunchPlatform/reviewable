@@ -21,7 +21,6 @@ mod drop_overlay;
 mod find;
 mod folder_picker;
 mod github;
-mod global_search;
 mod hover_toolbar;
 mod hunk_actions;
 mod markdown;
@@ -30,6 +29,7 @@ mod minimap;
 mod nav;
 mod progress;
 mod project_menu;
+mod project_search;
 mod pulls;
 mod references;
 mod rows;
@@ -158,7 +158,7 @@ pub fn all() -> Vec<Story> {
         mermaid::diagrams(),
         vec![mermaid::missing_header()],
         commits::stories(),
-        global_search::stories(),
+        project_search::stories(),
         tab_bar::stories(),
         hunk_actions::stories(),
         minimap::stories(),
@@ -295,7 +295,7 @@ fn group_icon(group: &str) -> &'static str {
         "Diff annotations" => "chat-centered-dots",
         "Annotation diagrams" => "shapes",
         "Git view" => "git-branch",
-        "Global search" => "globe",
+        "Project search" => "globe",
         "Tab bar" => "tabs",
         "Mini-map" => "map-trifold",
         "Command panel" => "command",
@@ -1306,7 +1306,7 @@ mod tests {
         browser
             .start_review([
                 ("PR stack", Some("Open dependencies")),
-                ("Global search", Some("No repository")),
+                ("Project search", Some("No repository")),
             ])
             .unwrap();
         click(&ctx, &mut browser, "Search stories, folders and tags");
@@ -1316,7 +1316,7 @@ mod tests {
         click(&ctx, &mut browser, "Open dependencies");
         assert_eq!(browser.stories[browser.selected].name, "Open dependencies");
         click(&ctx, &mut browser, "Next");
-        assert_eq!(browser.stories[browser.selected].group, "Global search");
+        assert_eq!(browser.stories[browser.selected].group, "Project search");
         assert_eq!(browser.query, "mrgdpr stk PLLRQ");
         click(&ctx, &mut browser, "Merged PR stack");
         click(&ctx, &mut browser, "Previous");
@@ -1352,7 +1352,7 @@ mod tests {
         browser
             .start_review([
                 ("Git view", Some("Two commits compared")),
-                ("Global search", Some("No repository")),
+                ("Project search", Some("No repository")),
                 ("Pull requests", None),
             ])
             .unwrap();
@@ -1362,7 +1362,7 @@ mod tests {
             "Two commits compared"
         );
         click(&ctx, &mut browser, "Next");
-        assert_eq!(browser.stories[browser.selected].group, "Global search");
+        assert_eq!(browser.stories[browser.selected].group, "Project search");
         click(&ctx, &mut browser, "Connect GitHub");
         assert_eq!(browser.stories[browser.selected].name, "Connect GitHub");
         click(&ctx, &mut browser, "Next");
@@ -1379,7 +1379,7 @@ mod tests {
             .unwrap();
         assert!(
             browser
-                .start_review([("Global search", None), ("Missing", None)])
+                .start_review([("Project search", None), ("Missing", None)])
                 .is_err()
         );
         assert_eq!(
@@ -1411,9 +1411,9 @@ mod tests {
                 .contains("--component")
         );
         browser
-            .select_story(Some("Global search"), Some("No repository"))
+            .select_story(Some("Project search"), Some("No repository"))
             .unwrap();
-        assert_eq!(browser.stories[browser.selected].group, "Global search");
+        assert_eq!(browser.stories[browser.selected].group, "Project search");
         assert!(browser.select_story(Some("bad label"), None).is_err());
     }
 
