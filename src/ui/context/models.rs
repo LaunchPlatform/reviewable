@@ -375,22 +375,48 @@ pub(in crate::ui) fn new_access() -> provider::Access {
 }
 
 pub(in crate::ui) fn permissions(ui: &mut Ui, access: &mut provider::Access) {
-    use provider::Permission;
-    egui::CollapsingHeader::new("Tool permissions").default_open(true).show(ui, |ui| {
-        for (label, icon, setting) in [
-            ("Review files and diff", "files", &mut access.files),
-            ("Public web", "globe", &mut access.web),
-        ] {
-            ui.push_id(label, |ui| ui.horizontal_wrapped(|ui| {
-                kit::icon(ui, icon, 16.);
-                ui.label(label);
-                for (value, title) in [(Permission::Off, "Off"), (Permission::Ask, "Ask each time"), (Permission::Allow, "Allow")] {
-                    ui.selectable_value(setting, value, title);
+    egui::CollapsingHeader::new("Tool permissions")
+        .default_open(true)
+        .show(ui, |ui| {
+            let tools = [
+                ("Review files and diff", "files", &mut access.files),
+                ("Public web", "globe", &mut access.web),
+            ];
+            // Keep the choices together below their label when a row won't fit.
+            if ui.available_width() < 30. * egui::TextStyle::Body.resolve(ui.style()).size {
+                for (label, icon, setting) in tools {
+                    ui.horizontal(|ui| {
+                        kit::icon(ui, icon, 16.);
+                        ui.label(label);
+                    });
+                    ui.horizontal_wrapped(|ui| permission_choices(ui, setting));
                 }
-            }));
-        }
-        ui.weak("Tools share results with the model. Web requests send the URL to the site. Allow skips approval, including for URLs that contain private data.");
-    });
+            } else {
+                egui::Grid::new(ui.make_persistent_id("tool-access"))
+                    .num_columns(5)
+                    .min_col_width(0.)
+                    .show(ui, |ui| {
+                        for (label, icon, setting) in tools {
+                            kit::icon(ui, icon, 16.);
+                            ui.label(label);
+                            permission_choices(ui, setting);
+                            ui.end_row();
+                        }
+                    });
+            }
+            ui.weak("Tools share results with the model. Web requests send the URL to the site. Allow skips approval, including for URLs that contain private data.");
+        });
+}
+
+fn permission_choices(ui: &mut Ui, setting: &mut provider::Permission) {
+    use provider::Permission;
+    for (value, title) in [
+        (Permission::Off, "Off"),
+        (Permission::Ask, "Ask each time"),
+        (Permission::Allow, "Allow"),
+    ] {
+        ui.selectable_value(setting, value, title);
+    }
 }
 
 fn http_fields(ui: &mut Ui, e: &mut Editor) {
@@ -985,6 +1011,43 @@ mod tests {
                     button: egui::PointerButton::Primary,
                     modifiers: egui::Modifiers::NONE,
                 }]);
+            }
+        }
+    }
+
+    #[test]
+    fn permission_choices_line_up_and_stay_together_at_narrow_widths() {
+        use egui::{Pos2, RawInput, Rect, vec2};
+        for width in [310., 700.] {
+            let ctx = egui::Context::default();
+            crate::ui::kit::install_fonts(&ctx);
+            let mut access = super::new_access();
+            let mut frame = || {
+                ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 500.))),
+                        ..Default::default()
+                    },
+                    |ui| super::permissions(ui, &mut access),
+                )
+            };
+            frame().textures_delta.clear();
+            let mut output = frame();
+            output.textures_delta.clear();
+            let mut rows = None;
+            for choice in ["Off", "Ask each time", "Allow"] {
+                let positions: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == choice => Some(t.pos),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(positions.len(), 2, "{choice} at {width}");
+                assert_eq!(positions[0].x, positions[1].x, "{choice} at {width}");
+                let ys = [positions[0].y, positions[1].y];
+                assert_eq!(*rows.get_or_insert(ys), ys, "{choice} at {width}");
             }
         }
     }
