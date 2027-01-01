@@ -1,4 +1,4 @@
-//! Inline agent explanations. All content, including replies, is local to Storybook.
+//! Inline AI explanations. All content, including replies, is local to Storybook.
 
 use super::{Story, StoryState};
 use crate::ui::DiffMode;
@@ -11,7 +11,7 @@ pub(super) mod context;
 mod diagrams;
 mod review;
 
-use crate::ui::review::thread::{
+use crate::ui::inline_annotations::thread::{
     self, Anchor, Collapsed, annotation_question, composer, green, red,
 };
 
@@ -102,7 +102,7 @@ fn inline_examples() -> Vec<Story> {
             tags: &["ai", "markdown"],
             group: GROUP,
             name: "Markdown review",
-            make: || super::mermaid::agent_reply(MARKDOWN_REVIEW),
+            make: || super::mermaid::ai_reply(MARKDOWN_REVIEW),
         },
         Story {
             folder: "Components/Review",
@@ -161,14 +161,14 @@ fn inline_examples() -> Vec<Story> {
             group: GROUP,
             folder: "Components/Review",
             tags: &["ai", "comments"],
-            name: "Proposed agent note",
+            name: "Proposed local note",
             make: || Box::new(Suggestion),
         },
         Story {
             folder: "Integrations/Review",
             tags: &["comments"],
             group: GROUP,
-            name: "Agent and review",
+            name: "AI annotation and review comment",
             make: || Box::new(Example::new(Format::Combined)),
         },
         Story {
@@ -178,7 +178,7 @@ fn inline_examples() -> Vec<Story> {
             name: "Focused annotation",
             make: || {
                 let mut story = Example::new(Format::Brief);
-                story.conversations.entry(REVIEW).or_default().mode = Mode::Focus;
+                story.conversations.entry(AFTER_LINE).or_default().mode = Mode::Focus;
                 Box::new(story)
             },
         },
@@ -189,7 +189,7 @@ fn inline_examples() -> Vec<Story> {
             name: "Collapsed annotation",
             make: || {
                 let mut story = Example::new(Format::Article);
-                story.conversations.entry(REVIEW).or_default().collapsed = true;
+                story.conversations.entry(AFTER_LINE).or_default().collapsed = true;
                 Box::new(story)
             },
         },
@@ -197,7 +197,7 @@ fn inline_examples() -> Vec<Story> {
             folder: "Integrations/Review",
             tags: &["comments"],
             group: GROUP,
-            name: "Pending agent reply",
+            name: "Pending AI reply",
             make: || Box::new(Example::new(Format::Pending)),
         },
         Story {
@@ -231,21 +231,21 @@ fn diff_and_diagrams() -> Vec<Story> {
             tags: &["comments", "diff"],
             group: "Diff annotations",
             name: "Annotated added line",
-            make: || Box::new(Example::new(Format::Diff(&[REVIEW]))),
+            make: || Box::new(Example::new(Format::Diff(&[AFTER_LINE]))),
         },
         Story {
             folder: "Integrations/Review",
             tags: &["comments", "diff"],
             group: "Diff annotations",
             name: "Annotated deleted line",
-            make: || Box::new(Example::new(Format::Diff(&[DELETED]))),
+            make: || Box::new(Example::new(Format::Diff(&[BEFORE_LINE]))),
         },
         Story {
             folder: "Integrations/Review",
             tags: &["comments", "diff"],
             group: "Diff annotations",
             name: "Both sides annotated",
-            make: || Box::new(Example::new(Format::Diff(&[DELETED, REVIEW]))),
+            make: || Box::new(Example::new(Format::Diff(&[BEFORE_LINE, AFTER_LINE]))),
         },
         Story {
             folder: "Integrations/Review",
@@ -258,7 +258,7 @@ fn diff_and_diagrams() -> Vec<Story> {
             folder: "Integrations/Review",
             tags: &["comments", "diff"],
             group: "Diff annotations",
-            name: "Pending review",
+            name: "Pending GitHub review",
             make: || Box::new(Example::pending_review()),
         },
         Story {
@@ -297,7 +297,7 @@ fn diff_and_diagrams() -> Vec<Story> {
 }
 
 enum Format {
-    Diff(&'static [Target]),
+    Diff(&'static [AnnotationLocation]),
     Walkthrough,
     Brief,
     Pending,
@@ -316,48 +316,42 @@ struct Turn {
 
 struct Example {
     format: Format,
-    input: Option<crate::shell::ReviewDraft>,
+    input: Option<crate::shell::InlineDraft>,
     focus_input: bool,
     view: View,
     diagrams: diagrams::Views,
-    conversations: std::collections::HashMap<Target, Conversation>,
-    review: review::Review,
+    conversations: std::collections::HashMap<AnnotationLocation, Conversation>,
+    review: review::ReviewExample,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-enum Side {
-    Deleted,
-    Added,
-}
+use crate::diff::SourceSide;
 
-impl Side {
-    fn color(self, ui: &Ui) -> Color32 {
-        match self {
-            Self::Deleted => red(ui),
-            Self::Added => green(ui),
-        }
+fn side_color(side: SourceSide, ui: &Ui) -> Color32 {
+    match side {
+        SourceSide::Before => red(ui),
+        SourceSide::After => green(ui),
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-struct Target {
-    side: Side,
+struct AnnotationLocation {
+    side: SourceSide,
     line: u8,
 }
 
-const REVIEW: Target = Target {
-    side: Side::Added,
+const AFTER_LINE: AnnotationLocation = AnnotationLocation {
+    side: SourceSide::After,
     line: 43,
 };
 
-const DELETED: Target = Target {
-    side: Side::Deleted,
+const BEFORE_LINE: AnnotationLocation = AnnotationLocation {
+    side: SourceSide::Before,
     line: 43,
 };
 
 #[derive(Clone, Copy, PartialEq)]
-enum Source {
-    Agent,
+enum AnnotationSource {
+    Ai,
     GitHub,
     GitLab,
 }
@@ -365,43 +359,49 @@ enum Source {
 #[derive(Default)]
 struct View {
     split: bool,
-    reveal: Option<(u8, Target)>,
+    reveal: Option<(u8, AnnotationLocation)>,
     highlight_start: u8,
-    highlighted: Option<Target>,
+    highlighted: Option<AnnotationLocation>,
 }
 
 impl View {
-    fn provider(ui: &mut Ui, source: Source) {
+    fn provider(ui: &mut Ui, source: AnnotationSource) {
         match source {
-            Source::Agent => thread::provider(ui, AnnotationKind::Ai, "Annotation by"),
-            Source::GitHub => thread::provider(ui, AnnotationKind::Review, "Review by"),
-            Source::GitLab => {
+            AnnotationSource::Ai => thread::provider(ui, AnnotationKind::Ai, "Annotation by"),
+            AnnotationSource::GitHub => thread::provider(ui, AnnotationKind::Review, "Review by"),
+            AnnotationSource::GitLab => {
                 AnnotationKind::Review.heading(ui, "GitLab");
                 ui.label("Review by");
             }
         }
     }
 
-    fn line_label(&mut self, ui: &mut Ui, target: Target, start: u8) {
+    fn line_label(&mut self, ui: &mut Ui, target: AnnotationLocation, start: u8) {
         let number = target.line;
         let anchor = match (target.side, number) {
-            (Side::Deleted, 42 | 43) => Anchor::Deleted,
-            (Side::Added, 42 | 43) => Anchor::Added,
-            (Side::Deleted, _) => Anchor::Before,
-            (Side::Added, _) => Anchor::After,
+            (SourceSide::Before, 42 | 43) => Anchor::Deleted,
+            (SourceSide::After, 42 | 43) => Anchor::Added,
+            (SourceSide::Before, _) => Anchor::Before,
+            (SourceSide::After, _) => Anchor::After,
         };
         if anchor.link(ui, u32::from(start), u32::from(number)) {
             self.reveal = Some((start, target));
         }
     }
 
-    fn highlights(&self, target: Target) -> bool {
+    fn highlights(&self, target: AnnotationLocation) -> bool {
         self.highlighted.is_some_and(|end| {
             target.side == end.side && (self.highlight_start..=end.line).contains(&target.line)
         })
     }
 
-    fn mark_row(&self, ui: &Ui, row: egui::Rect, target: Target, jump: Option<Target>) {
+    fn mark_row(
+        &self,
+        ui: &Ui,
+        row: egui::Rect,
+        target: AnnotationLocation,
+        jump: Option<AnnotationLocation>,
+    ) {
         if self.highlights(target) {
             if jump == self.highlighted && target.line == self.highlight_start {
                 ui.scroll_to_rect(row, None);
@@ -409,7 +409,7 @@ impl View {
             ui.painter().rect_stroke(
                 row,
                 3,
-                Stroke::new(2., target.side.color(ui)),
+                Stroke::new(2., side_color(target.side, ui)),
                 egui::StrokeKind::Inside,
             );
         }
@@ -437,17 +437,17 @@ struct Conversation {
 impl Example {
     fn pending_review() -> Self {
         Self {
-            review: review::Review::pending_example(),
+            review: review::ReviewExample::pending_example(),
             ..Self::new(Format::Upstream)
         }
     }
 
     fn follow_up() -> Self {
         let mut example = Self::new(Format::Brief);
-        let conversation = example.conversations.entry(REVIEW).or_default();
+        let conversation = example.conversations.entry(AFTER_LINE).or_default();
         conversation.model = FOLLOW_UP_MODEL;
         conversation.draft = "What if the file changes?".into();
-        conversation.ask(REVIEW);
+        conversation.ask(AFTER_LINE);
         example
     }
 
@@ -459,7 +459,7 @@ impl Example {
             view: View::default(),
             diagrams: diagrams::Views::default(),
             conversations: std::collections::HashMap::new(),
-            review: review::Review::default(),
+            review: review::ReviewExample::default(),
         }
     }
 }
@@ -479,13 +479,13 @@ impl Default for Conversation {
 }
 
 impl Conversation {
-    fn ask(&mut self, target: Target) {
+    fn ask(&mut self, target: AnnotationLocation) {
         self.turns.push(Turn {
             question: std::mem::take(&mut self.draft),
             model: self.model,
             answer: match target.side {
-                Side::Deleted => "The original removes the entry even if the file stays the same. A second lookup has to parse it again.",
-                Side::Added => "The key is a blob ID. Editing the file changes its ID, so the old entry won’t match. Reverting the edit can reuse the original entry.",
+                SourceSide::Before => "The Before version removes the entry even if the file stays the same. A second lookup has to parse it again.",
+                SourceSide::After => "The key is a blob ID. Editing the file changes its ID, so the old entry won’t match. Reverting the edit can reuse the original entry.",
             },
         });
     }
@@ -513,22 +513,22 @@ impl StoryState for Example {
                 }
                 if self.view.split {
                     ui.columns(2, |cols| {
-                        cols[0].colored_label(red(&cols[0]), "− Original");
-                        cols[1].colored_label(green(&cols[1]), "+ Review");
+                        cols[0].colored_label(red(&cols[0]), "− Before");
+                        cols[1].colored_label(green(&cols[1]), "+ After");
                     });
                 }
-                let targets: &[Target] = match self.format {
+                let targets: &[AnnotationLocation] = match self.format {
                     Format::Diff(targets) => targets,
                     Format::Upstream => &[],
-                    _ => &[REVIEW],
+                    _ => &[AFTER_LINE],
                 };
                 let start = match self.format {
                     Format::Pending | Format::Brief | Format::Diff(_) => 43,
                     _ => 42,
                 };
                 for (line, code) in SOURCE {
-                    let added = Target {
-                        side: Side::Added,
+                    let added = AnnotationLocation {
+                        side: SourceSide::After,
                         line,
                     };
                     if self.view.split {
@@ -537,9 +537,12 @@ impl StoryState for Example {
                         let active = if upstream {
                             matches!(line, 43 | 46)
                         } else {
-                            targets.contains(&REVIEW)
+                            targets.contains(&AFTER_LINE)
                                 && (start..=43).contains(&line)
-                                && !self.conversations.get(&REVIEW).is_some_and(|c| c.dismissed)
+                                && !self
+                                    .conversations
+                                    .get(&AFTER_LINE)
+                                    .is_some_and(|c| c.dismissed)
                         };
                         let color = if line == 46 { accent(ui) } else { green(ui) };
                         let row = code_line(ui, line, code, active.then_some(color));
@@ -551,13 +554,16 @@ impl StoryState for Example {
                     // The two revisions share a row in this fixture. Keep both threads
                     // anchored there even when the original source is hidden.
                     if upstream {
-                        for side in [Side::Deleted, Side::Added] {
-                            self.review
-                                .show_line(ui, Target { side, line }, &mut self.view);
+                        for side in [SourceSide::Before, SourceSide::After] {
+                            self.review.show_line(
+                                ui,
+                                AnnotationLocation { side, line },
+                                &mut self.view,
+                            );
                         }
                     }
-                    if matches!(self.format, Format::Combined) && added == REVIEW {
-                        self.review.show_line(ui, REVIEW, &mut self.view);
+                    if matches!(self.format, Format::Combined) && added == AFTER_LINE {
+                        self.review.show_line(ui, AFTER_LINE, &mut self.view);
                     }
                     for &target in targets {
                         if target.line == line {
@@ -569,7 +575,7 @@ impl StoryState for Example {
                 }
                 if let Some((start, target)) = self.view.reveal {
                     self.view.highlight_start = start;
-                    self.view.split |= target.side == Side::Deleted;
+                    self.view.split |= target.side == SourceSide::Before;
                     self.view.highlighted = Some(target);
                     ui.ctx().request_repaint();
                 }
@@ -599,16 +605,16 @@ impl Example {
                 && self.input.is_none()
                 && ui.button("New annotation").clicked()
             {
-                let mut draft = crate::shell::ReviewDraft::from_lines(
+                let mut draft = crate::shell::InlineDraft::from_lines(
                     "src/cache.rs",
                     42,
-                    REVIEW.line.into(),
+                    AFTER_LINE.line.into(),
                     crate::diff::SourceSide::After,
                 );
                 if !crate::ui::context::has_available_model(ui.ctx()) {
                     crate::ui::context::select_fixture_model(ui.ctx());
                 }
-                draft.mode = crate::ui::review::initial_mode(ui.ctx());
+                draft.mode = crate::ui::inline_annotations::initial_mode(ui.ctx());
                 draft.delivery = crate::shell::Delivery::Ready;
                 self.input = Some(draft);
                 self.focus_input = true;
@@ -617,7 +623,7 @@ impl Example {
         ui.separator();
     }
 
-    fn split_row(&mut self, ui: &mut Ui, number: u8, code: &str, jump: Option<Target>) {
+    fn split_row(&mut self, ui: &mut Ui, number: u8, code: &str, jump: Option<AnnotationLocation>) {
         split_code_line(ui, number, code, |col, row, target| {
             if matches!(self.format, Format::Upstream) {
                 self.review.line(col, row, target);
@@ -631,7 +637,7 @@ fn split_code_line(
     ui: &mut Ui,
     number: u8,
     code: &str,
-    mut inspect: impl FnMut(&mut Ui, egui::Rect, Target),
+    mut inspect: impl FnMut(&mut Ui, egui::Rect, AnnotationLocation),
 ) {
     let before = match number {
         42 => "    if let Some(t) = self.remove(&id) {",
@@ -641,10 +647,10 @@ fn split_code_line(
     ui.columns(2, |cols| {
         for (col, (side, text)) in cols
             .iter_mut()
-            .zip([(Side::Deleted, before), (Side::Added, code)])
+            .zip([(SourceSide::Before, before), (SourceSide::After, code)])
         {
-            let target = Target { side, line: number };
-            let color = side.color(col);
+            let target = AnnotationLocation { side, line: number };
+            let color = side_color(side, col);
             let row = code_line(col, number, text, (before != code).then_some(color));
             inspect(col, row, target);
         }
@@ -718,16 +724,16 @@ pub(super) fn code_line(
 }
 
 impl Example {
-    fn annotation(&mut self, ui: &mut Ui, target: Target, start: u8) {
+    fn annotation(&mut self, ui: &mut Ui, target: AnnotationLocation, start: u8) {
         if let Some(draft) = &mut self.input {
-            let action = crate::ui::review::draft_kind(draft.mode).show(ui, |ui| {
-                crate::ui::review::composer(
+            let action = crate::ui::inline_annotations::draft_kind(draft.mode).show(ui, |ui| {
+                crate::ui::inline_annotations::composer(
                     ui,
                     draft,
                     &mut self.focus_input,
                     &mut None,
-                    crate::ui::review::RangeStatus::Inline,
-                    crate::ui::review::Posting::ReviewOrDirect,
+                    crate::ui::inline_annotations::RangeStatus::Inline,
+                    crate::ui::inline_annotations::Posting::PendingOrImmediate,
                 )
             });
             if action.inner.is_some() {
@@ -747,8 +753,8 @@ impl Example {
             });
             Collapsed(conversation.collapsed).show_body(ui, |ui| {
                 match target.side {
-                    Side::Deleted => thread::body_text(ui, "The old lookup removed the tree, so this return moves it straight to the caller. There’s no tree left in the cache."),
-                    Side::Added => explanation(ui, &self.format, &mut self.diagrams),
+                    SourceSide::Before => thread::body_text(ui, "The old lookup removed the tree, so this return moves it straight to the caller. There’s no tree left in the cache."),
+                    SourceSide::After => explanation(ui, &self.format, &mut self.diagrams),
                 }
                 conversation.show_turns(ui);
                 reply = thread::ai_footer(ui, actions, Some(conversation.created), |ui| conversation.reply(ui, actions), |ui| self.view.line_label(ui, target, start));
@@ -787,10 +793,10 @@ impl Conversation {
     fn header(&mut self, ui: &mut Ui, actions: HoverActions, model: impl FnOnce(&mut Ui)) {
         ui.horizontal_wrapped(|ui| {
             ui.set_row_height(24.);
-            View::provider(ui, Source::Agent);
+            View::provider(ui, AnnotationSource::Ai);
             model(ui);
             thread::header_tools(ui, |ui| {
-                crate::ui::context::widgets::agent_actions(
+                crate::ui::context::widgets::ai_actions(
                     ui,
                     actions,
                     &mut self.collapsed,
@@ -808,7 +814,7 @@ impl Conversation {
             (self.mode == Mode::Editing).then_some(self.draft.as_str()),
             &self.draft,
         );
-        let (button, activated) = crate::ui::context::widgets::agent_reply(ui, actions, label);
+        let (button, activated) = crate::ui::context::widgets::ai_reply(ui, actions, label);
         if activated {
             self.collapsed = false;
             self.mode = if self.mode != Mode::Editing {
@@ -824,7 +830,7 @@ impl Conversation {
         None
     }
 
-    fn agent_input(&mut self, ui: &mut Ui, hint: &str) -> (egui::Response, bool) {
+    fn ai_input(&mut self, ui: &mut Ui, hint: &str) -> (egui::Response, bool) {
         annotation_question(ui, &mut self.draft, hint, |ui, ready| {
             let mut models = ModelRegistry::default();
             let options = [EXPLANATION_MODEL, FOLLOW_UP_MODEL, ALTERNATE_MODEL].map(|name| {
@@ -858,9 +864,9 @@ impl Conversation {
         }
     }
 
-    fn show_editor(&mut self, ui: &mut Ui, target: Target, previous: Mode) {
+    fn show_editor(&mut self, ui: &mut Ui, target: AnnotationLocation, previous: Mode) {
         Collapsed(self.mode != Mode::Editing).show_body(ui, |ui| {
-            let (edit, send) = self.agent_input(ui, "Ask a follow-up about this code…");
+            let (edit, send) = self.ai_input(ui, "Ask a follow-up about this code…");
             if previous != Mode::Editing && self.mode == Mode::Editing {
                 edit.request_focus();
                 edit.scroll_to_me(None);
@@ -944,7 +950,7 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ALTERNATE_MODEL, EXPLANATION_MODEL, Example, FOLLOW_UP_MODEL, Format, REVIEW};
+    use super::{AFTER_LINE, ALTERNATE_MODEL, EXPLANATION_MODEL, Example, FOLLOW_UP_MODEL, Format};
 
     pub(super) fn icon(name: &str) -> String {
         crate::ui::kit::phosphor_icon(name).unwrap().0.to_string()
@@ -959,7 +965,7 @@ mod tests {
     }
 
     #[test]
-    fn review_and_agent_text_aligns_with_unindented_code() {
+    fn review_and_ai_text_aligns_with_unindented_code() {
         use super::StoryState;
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
@@ -1010,7 +1016,7 @@ mod tests {
     }
 
     #[test]
-    fn pinned_agent_note_uses_the_reading_column() {
+    fn pinned_ai_note_uses_the_reading_column() {
         use super::StoryState;
         let ctx = egui::Context::default();
         let mut story = super::Suggestion;
@@ -1101,7 +1107,7 @@ mod tests {
         crate::ui::kit::install_fonts(&ctx);
         let mut story = Example::new(Format::Brief);
         let mut position = |collapsed, mode| {
-            let conversation = story.conversations.entry(REVIEW).or_default();
+            let conversation = story.conversations.entry(AFTER_LINE).or_default();
             conversation.collapsed = collapsed;
             conversation.mode = mode;
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| story.ui(ui));
@@ -1142,12 +1148,12 @@ mod tests {
     fn reply_is_opt_in_and_close_keeps_the_draft() {
         let mut story = Example::new(Format::Brief);
         click_after_hover(&mut story, EXPLANATION_MODEL, &icon("arrow-bend-up-left"));
-        let chat = story.conversations.get_mut(&REVIEW).unwrap();
+        let chat = story.conversations.get_mut(&AFTER_LINE).unwrap();
         assert_eq!(chat.mode, super::Mode::Editing);
         chat.draft = "What changes?".into();
         click_after_hover(&mut story, EXPLANATION_MODEL, &icon("x-circle"));
         click_after_hover(&mut story, EXPLANATION_MODEL, &icon("arrow-bend-up-left"));
-        assert_eq!(story.conversations[&REVIEW].draft, "What changes?");
+        assert_eq!(story.conversations[&AFTER_LINE].draft, "What changes?");
     }
 
     #[test]
@@ -1178,7 +1184,7 @@ mod tests {
             out.shapes
         };
         let initial = frame(&mut story, vec![]);
-        assert_eq!(story.conversations[&REVIEW].mode, Mode::Read);
+        assert_eq!(story.conversations[&AFTER_LINE].mode, Mode::Read);
         let pos = initial
             .iter()
             .find_map(|s| match &s.shape {
@@ -1214,11 +1220,11 @@ mod tests {
         let focused = frame(&mut story, vec![]);
         assert!(focused.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke.width >= 2. && r.rect.width() > 600.)));
         frame(&mut story, vec![key(Key::Tab)]);
-        assert_eq!(story.conversations[&REVIEW].mode, Mode::Editing);
+        assert_eq!(story.conversations[&AFTER_LINE].mode, Mode::Editing);
         frame(&mut story, vec![Event::Text("Why?".into())]);
         frame(&mut story, vec![key(Key::Escape)]);
         frame(&mut story, vec![]);
-        let chat = &story.conversations[&REVIEW];
+        let chat = &story.conversations[&AFTER_LINE];
         assert_eq!(chat.mode, Mode::Read);
         assert_eq!(chat.draft, "Why?");
         assert!(chat.turns.is_empty());
@@ -1227,18 +1233,21 @@ mod tests {
     #[test]
     fn collapse_keeps_draft_and_model() {
         let mut story = Example::new(Format::Brief);
-        let chat = story.conversations.entry(REVIEW).or_default();
+        let chat = story.conversations.entry(AFTER_LINE).or_default();
         chat.draft = "First line\nSecond line".into();
         chat.model = ALTERNATE_MODEL;
         let icon = |name| super::kit::phosphor_icon(name).unwrap().0.to_string();
         click_after_hover(&mut story, EXPLANATION_MODEL, &icon("caret-down"));
-        assert!(story.conversations[&REVIEW].collapsed, "header collapses");
         assert!(
-            !story.conversations[&REVIEW].dismissed,
+            story.conversations[&AFTER_LINE].collapsed,
+            "header collapses"
+        );
+        assert!(
+            !story.conversations[&AFTER_LINE].dismissed,
             "collapse keeps the header"
         );
         click_after_hover(&mut story, EXPLANATION_MODEL, &icon("caret-right"));
-        let chat = &story.conversations[&REVIEW];
+        let chat = &story.conversations[&AFTER_LINE];
         assert!(!chat.collapsed, "header expands");
         assert_eq!(chat.draft, "First line\nSecond line");
         assert_eq!(chat.model, ALTERNATE_MODEL);
@@ -1246,29 +1255,29 @@ mod tests {
 
     #[test]
     fn deleted_link_reveals_the_original_without_changing_threads() {
-        use super::DELETED;
-        let mut story = Example::new(Format::Diff(&[DELETED, REVIEW]));
-        story.conversations.entry(REVIEW).or_default().draft = "How expensive is clone?".into();
+        use super::BEFORE_LINE;
+        let mut story = Example::new(Format::Diff(&[BEFORE_LINE, AFTER_LINE]));
+        story.conversations.entry(AFTER_LINE).or_default().draft = "How expensive is clone?".into();
         click_after_hover(&mut story, EXPLANATION_MODEL, "Deleted line 43");
         assert!(story.view.split, "deleted link opens split view");
-        assert_eq!(story.view.highlighted, Some(DELETED));
+        assert_eq!(story.view.highlighted, Some(BEFORE_LINE));
         assert!(
-            story.conversations[&DELETED].draft.is_empty(),
+            story.conversations[&BEFORE_LINE].draft.is_empty(),
             "draft belongs to added side"
         );
         click(&mut story, "Unified");
         assert!(!story.view.split, "unified hides the original code");
         assert_eq!(
-            story.conversations[&REVIEW].draft,
+            story.conversations[&AFTER_LINE].draft,
             "How expensive is clone?"
         );
         click_after_hover(&mut story, EXPLANATION_MODEL, "Deleted line 43");
-        assert_eq!(story.view.highlighted, Some(DELETED));
+        assert_eq!(story.view.highlighted, Some(BEFORE_LINE));
     }
 
     #[test]
     fn added_links_highlight_the_review_side_in_the_current_view() {
-        for format in [Format::Diff(&[REVIEW]), Format::Upstream] {
+        for format in [Format::Diff(&[AFTER_LINE]), Format::Upstream] {
             let byline = if matches!(format, Format::Upstream) {
                 "@octocat"
             } else {
@@ -1276,12 +1285,12 @@ mod tests {
             };
             let mut story = Example::new(format);
             click_after_hover(&mut story, byline, "Added line 43");
-            assert_eq!(story.view.highlighted, Some(REVIEW));
+            assert_eq!(story.view.highlighted, Some(AFTER_LINE));
             assert!(!story.view.split);
             click(&mut story, "Split");
             story.view.highlighted = None;
             click_after_hover(&mut story, byline, "Added line 43");
-            assert_eq!(story.view.highlighted, Some(REVIEW));
+            assert_eq!(story.view.highlighted, Some(AFTER_LINE));
             assert!(story.view.split);
         }
     }
@@ -1292,17 +1301,23 @@ mod tests {
         click_after_hover(&mut story, EXPLANATION_MODEL, "Added lines 42–43");
         for line in 41..=44 {
             assert_eq!(
-                story.view.highlights(super::Target { line, ..REVIEW }),
+                story
+                    .view
+                    .highlights(super::AnnotationLocation { line, ..AFTER_LINE }),
                 (42..=43).contains(&line)
             );
         }
-        assert!(!story.view.highlights(super::DELETED));
+        assert!(!story.view.highlights(super::BEFORE_LINE));
     }
 
     #[test]
     fn source_clicks_leave_the_fixed_annotation_set_alone() {
-        use super::DELETED;
-        for targets in [&[REVIEW][..], &[DELETED], &[DELETED, REVIEW]] {
+        use super::BEFORE_LINE;
+        for targets in [
+            &[AFTER_LINE][..],
+            &[BEFORE_LINE],
+            &[BEFORE_LINE, AFTER_LINE],
+        ] {
             let mut story = Example::new(Format::Diff(targets));
             click(&mut story, "Split");
             click(&mut story, "return t;");
@@ -1325,10 +1340,10 @@ mod tests {
             model: FOLLOW_UP_MODEL,
             ..Default::default()
         };
-        example.ask(REVIEW);
+        example.ask(AFTER_LINE);
         example.model = ALTERNATE_MODEL;
         example.draft = "What about reverting?".into();
-        example.ask(REVIEW);
+        example.ask(AFTER_LINE);
         assert_eq!(example.turns[0].model, FOLLOW_UP_MODEL);
         assert_eq!(example.turns[1].model, ALTERNATE_MODEL);
         assert_eq!(example.turns[0].question, "What if the file changes?");
@@ -1337,7 +1352,7 @@ mod tests {
 
     #[test]
     fn annotation_identity_follows_the_author_across_diff_sides() {
-        use super::{DELETED, StoryState};
+        use super::{BEFORE_LINE, StoryState};
 
         for theme in [egui::Theme::Dark, egui::Theme::Light] {
             let ctx = egui::Context::default();
@@ -1355,7 +1370,7 @@ mod tests {
                             return None;
                         };
                         let label = text.galley.text();
-                        assert!(!label.ends_with("Agent") && !label.ends_with("GitHub"));
+                        assert!(!label.ends_with("AI") && !label.ends_with("GitHub"));
                         if label != glyph {
                             return None;
                         }
@@ -1382,7 +1397,7 @@ mod tests {
                     })
                     .collect::<Vec<_>>()
             };
-            let ai = markers(Format::Diff(&[DELETED, REVIEW]), "sparkle");
+            let ai = markers(Format::Diff(&[BEFORE_LINE, AFTER_LINE]), "sparkle");
             let review = markers(Format::Combined, "github-logo");
             assert_eq!(ai.len(), 2);
             assert_eq!(review.len(), 1);

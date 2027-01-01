@@ -2,7 +2,7 @@
 use super::{Failure, PullStatus, State};
 use crate::diagnostics::github::{Comment, Request as Diagnostic};
 use crate::github::{Operation, Repositories};
-use crate::shell::{Delivery, ReviewDraft};
+use crate::shell::{Delivery, InlineDraft};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -27,24 +27,25 @@ impl Verdict {
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
-struct Snapshot {
+struct PendingReviewSnapshot {
     summary: String,
     comments: Vec<(String, String)>,
 }
 
 #[derive(Default)]
-pub(super) struct Review {
-    snapshot: Arc<Snapshot>,
+pub(super) struct PrReviewState {
+    snapshot: Arc<PendingReviewSnapshot>,
     pub stale: bool,
     editable: std::collections::HashSet<String>,
-    pub(super) editors:
-        std::cell::RefCell<std::collections::HashMap<String, crate::ui::review::CommentEditor>>,
+    pub(super) editors: std::cell::RefCell<
+        std::collections::HashMap<String, crate::ui::inline_annotations::CommentEditor>,
+    >,
     pub(super) errors: std::collections::HashMap<String, String>,
     deletable: std::collections::HashSet<String>,
     pub own_pr: bool,
     pub pull_id: String,
-    pub id: Option<String>,
-    pub comments: Vec<PendingComment>,
+    pub pending_review_id: Option<String>,
+    pub pending_comments: Vec<PendingComment>,
     pub verdict: Verdict,
     pub summary: String,
     pub attribution: Option<bool>,
@@ -61,7 +62,7 @@ pub(super) struct PendingComment {
     pub outdated: bool,
 }
 
-pub(super) struct Location {
+pub(super) struct CommentLocation {
     pub id: String,
     pub file: usize,
     pub line: u32,
@@ -71,8 +72,8 @@ pub(super) struct Location {
 #[derive(Default)]
 pub(super) struct CommentIndex {
     pub counts: std::collections::HashMap<String, usize>,
-    pub pending: std::collections::HashMap<String, Location>,
-    pub submitted: Vec<(Location, String, String)>,
+    pub pending: std::collections::HashMap<String, CommentLocation>,
+    pub submitted: Vec<(CommentLocation, String, String)>,
 }
 
 fn preview(author: &str, body: &str) -> String {
@@ -102,7 +103,7 @@ impl CommentIndex {
             let Some(&file) = paths.get(comment.path.as_str()) else {
                 continue;
             };
-            let location = Location {
+            let location = CommentLocation {
                 id: id.clone(),
                 file,
                 line: comment.end_line,
@@ -136,7 +137,7 @@ impl CommentIndex {
                 *index.counts.entry(comment.path.clone()).or_default() += 1;
                 index.pending.insert(
                     comment.id.clone(),
-                    Location {
+                    CommentLocation {
                         id: comment.id.clone(),
                         file,
                         line: 0,
@@ -149,10 +150,10 @@ impl CommentIndex {
     }
 }
 
-impl Review {
+impl PrReviewState {
     #[cfg(any(test, feature = "storybook"))]
     pub(super) fn sample_permissions(&mut self) {
-        for (index, comment) in self.comments.iter().enumerate() {
+        for (index, comment) in self.pending_comments.iter().enumerate() {
             let body = &comment.body;
             let id = format!("sample-{index}");
             self.editable.insert(id.clone());
@@ -174,7 +175,7 @@ impl Review {
 
     pub(super) fn restore_edits(&mut self, previous: &mut Self) {
         let editors = previous.editors.get_mut();
-        for comment in &self.comments {
+        for comment in &self.pending_comments {
             if let Some(editor) = editors.remove(&comment.id)
                 && self.editable.contains(&comment.id)
                 && editor.unchanged(&comment.body)
@@ -185,8 +186,10 @@ impl Review {
                 self.errors.insert(comment.id.clone(), error);
             }
         }
-        // Adding the first pending comment gives the current draft its first ID.
-        if previous.id.is_none() || previous.id == self.id {
+        // The first pending comment assigns a GitHub review ID.
+        if previous.pending_review_id.is_none()
+            || previous.pending_review_id == self.pending_review_id
+        {
             self.attribution = previous.attribution;
         }
         self.error = previous.error.take();
@@ -201,7 +204,7 @@ impl Review {
         }
         !self.summary.trim().is_empty()
             || self.verdict == Verdict::Approve
-            || (self.verdict == Verdict::Comment && !self.comments.is_empty())
+            || (self.verdict == Verdict::Comment && !self.pending_comments.is_empty())
     }
 }
 
@@ -257,19 +260,19 @@ pub(super) fn load(
     pr: &Value,
     cancel: &AtomicBool,
     changes: Option<&super::Changes>,
-) -> Result<Review, Failure> {
-    let mut review = Review {
+) -> Result<PrReviewState, Failure> {
+    let mut review = PrReviewState {
         own_pr: pr["viewerDidAuthor"] == true,
         pull_id: pr["id"].as_str().unwrap_or_default().into(),
-        ..Review::default()
+        ..PrReviewState::default()
     };
     let Some(node) = pending(pr) else {
         return Ok(review);
     };
     let id = node["id"].as_str().ok_or_else(invalid)?;
-    review.id = Some(id.into());
+    review.pending_review_id = Some(id.into());
     review.summary = node["body"].as_str().unwrap_or_default().into();
-    let mut snapshot = Snapshot {
+    let mut snapshot = PendingReviewSnapshot {
         summary: review.summary.clone(),
         comments: Vec::new(),
     };
@@ -324,7 +327,7 @@ pub(super) fn load(
                 }
                 body
             };
-            review.comments.push(PendingComment {
+            review.pending_comments.push(PendingComment {
                 id: id.into(),
                 path: path.into(),
                 label,
@@ -336,7 +339,7 @@ pub(super) fn load(
             break;
         }
         let after = page["pageInfo"]["endCursor"].as_str().ok_or_else(invalid)?;
-        if after == cursor || review.comments.len() >= pending_count(pr) {
+        if after == cursor || review.pending_comments.len() >= pending_count(pr) {
             return Err(invalid());
         }
         after.clone_into(&mut cursor);
@@ -347,7 +350,7 @@ pub(super) fn load(
         )?;
         page = &next.data["data"]["node"]["comments"];
     }
-    if review.comments.len() != pending_count(pr) {
+    if review.pending_comments.len() != pending_count(pr) {
         return Err(invalid());
     }
     review.snapshot = Arc::new(snapshot);
@@ -374,28 +377,28 @@ pub(super) enum Stage {
 // refresh replaces the old snapshot. Failed targets are released immediately.
 pub(super) struct Job {
     kind: Kind,
-    book: (u64, String, String),
+    comparison_key: (u64, String, String),
     root: Option<usize>,
     comment: Option<String>,
-    pending: bool,
+    blocks_submission: bool,
     creating: bool,
     worker: Option<super::Worker<Result<super::Response, Failure>>>,
 }
 
-pub(super) struct Write {
+pub(super) struct ReviewWrite {
     repo: String,
     number: u64,
     head: String,
     base: String,
     pull_id: String,
-    pending: Option<String>,
-    snapshot: Arc<Snapshot>,
+    pending_review_id: Option<String>,
+    snapshot: Arc<PendingReviewSnapshot>,
     action: Action,
 }
 
 enum Action {
-    File(ReviewDraft, super::file_comment::Source),
-    Line(ReviewDraft, Option<(String, Option<u64>)>),
+    File(InlineDraft, super::file_comment::Source),
+    Line(InlineDraft, Option<(String, Option<u64>)>),
     Submit(Verdict, String),
     Resolve(String),
     Reopen(String),
@@ -419,7 +422,7 @@ impl Action {
             PullStatus::Unavailable => false,
             PullStatus::Merged | PullStatus::Closed => match self {
                 Self::Submit(..) => false,
-                Self::File(d, _) | Self::Line(d, _) => d.delivery == Delivery::Publish,
+                Self::File(d, _) | Self::Line(d, _) => d.delivery == Delivery::PublishNow,
                 Self::Edit { .. } | Self::Delete { .. } | Self::Resolve(_) | Self::Reopen(_) => {
                     true
                 }
@@ -476,7 +479,7 @@ fn mutation_name(query: &str) -> &'static str {
     }
 }
 
-fn line_input(d: &ReviewDraft) -> Value {
+fn line_input(d: &InlineDraft) -> Value {
     let side = if d.source_side.is_before() {
         "LEFT"
     } else {
@@ -491,7 +494,7 @@ fn line_input(d: &ReviewDraft) -> Value {
 }
 
 fn direct_input(
-    d: &ReviewDraft,
+    d: &InlineDraft,
     head: &str,
     reply: Option<&(String, Option<u64>)>,
 ) -> Result<Value, Failure> {
@@ -510,7 +513,7 @@ fn direct_input(
     })
 }
 
-impl Write {
+impl ReviewWrite {
     // line_action has already translated unchanged lines and routed selections
     // outside the original patch to file threads. Replies have no new range.
     fn diagnostic(&self, endpoint: &'static str, pending: Option<&str>) -> Diagnostic {
@@ -527,10 +530,10 @@ impl Write {
                     "RIGHT"
                 };
                 Some(Comment {
-                    delivery: if d.delivery == Delivery::Publish {
-                        "direct"
+                    delivery: if d.delivery == Delivery::PublishNow {
+                        "publish_now"
                     } else {
-                        "queue"
+                        "add_to_pending_review"
                     },
                     start_line: inside.map(|_| u64::from(d.start_line)),
                     start_side: inside.map(|_| side),
@@ -620,29 +623,29 @@ impl Write {
         let pr = self.checked_pull(api, cancel)?;
         let existing = pending(&pr).and_then(|p| p["id"].as_str());
         if let Action::Line(d, _) | Action::File(d, _) = &self.action
-            && d.delivery == Delivery::Publish
+            && d.delivery == Delivery::PublishNow
             && existing.is_some()
         {
             self.diagnostic("review.preflight", existing)
                 .failed("pending_review_conflict");
             if pr["state"] != "OPEN" {
                 return Err(Failure::Message(
-                    "A pending review blocks posting directly. Check your pending review on GitHub, then reload the PR.".into(),
+                    "A pending GitHub review blocks immediate publication. Check it on GitHub, then reload the PR.".into(),
                 ));
             }
             return Err(crate::github::Error::PendingReview.into());
         }
         if let Action::Line(d, reply) = &self.action
-            && d.delivery == Delivery::Publish
+            && d.delivery == Delivery::PublishNow
         {
             return self.publish(api, cancel, &direct_input(d, &self.head, reply.as_ref())?);
         }
         if matches!(self.action, Action::Submit(..))
-            && (self.pending.as_deref() != existing
+            && (self.pending_review_id.as_deref() != existing
                 || load(api, &self.repo, &pr, cancel, None)?.snapshot != self.snapshot)
         {
             return Err(Failure::Message(
-                "Pending review changed. Reopen the PR before submitting.".into(),
+                "Pending GitHub review changed. Reopen the PR before submitting.".into(),
             ));
         }
         self.send_action(api, cancel, existing)
@@ -711,7 +714,7 @@ impl Write {
             }
             Action::File(d, source) => {
                 let body = source.body(d, &self.repo, &self.head, &self.base)?;
-                if d.delivery == Delivery::Publish {
+                if d.delivery == Delivery::PublishNow {
                     let payload = json!({
                         "body": body, "path": d.path, "commit_id": self.head, "subject_type": "file"
                     });
@@ -762,7 +765,7 @@ impl State {
         if viewer.pull != pull.number
             || !comment.submitted
             || !comment.can_toggle
-            || comment.thread_id.is_empty()
+            || comment.github_thread_id.is_empty()
             || self
                 .file
                 .and_then(|i| details.changes.files.get(i))
@@ -771,9 +774,9 @@ impl State {
             return None;
         }
         let action = if comment.resolved {
-            Action::Reopen(comment.thread_id.clone())
+            Action::Reopen(comment.github_thread_id.clone())
         } else {
-            Action::Resolve(comment.thread_id.clone())
+            Action::Resolve(comment.github_thread_id.clone())
         };
         Some(action)
     }
@@ -790,7 +793,7 @@ impl State {
                         review.edit_id(*i)?,
                         body,
                         "PENDING",
-                        &review.comments.get(*i)?.body,
+                        &review.pending_comments.get(*i)?.body,
                         text,
                     )?,
                     _ => Action::Delete {
@@ -823,7 +826,7 @@ impl State {
                         state,
                     },
                 };
-                Some((Kind::Thread(c.reply_to.unwrap_or(*i)), action))
+                Some((Kind::Thread(c.root_comment_index.unwrap_or(*i)), action))
             }
             _ => None,
         }
@@ -831,7 +834,7 @@ impl State {
 
     fn line_action(
         &self,
-        mut draft: ReviewDraft,
+        mut draft: InlineDraft,
         root: Option<&crate::shell::ReviewComment>,
     ) -> Result<Action, Delivery> {
         let stale = || Delivery::Failed("Selection changed. Reopen the PR.".into());
@@ -843,13 +846,13 @@ impl State {
         {
             return Err(stale());
         }
-        let reply = if draft.reply_to.is_some() {
+        let reply = if draft.root_comment_index.is_some() {
             let c = root
-                .filter(|c| c.path == draft.path && !c.thread_id.is_empty())
+                .filter(|c| c.path == draft.path && !c.github_thread_id.is_empty())
                 .ok_or_else(|| {
                     Delivery::Failed("Thread no longer available. Refresh the PR.".into())
                 })?;
-            Some((c.thread_id.clone(), c.database_id))
+            Some((c.github_thread_id.clone(), c.database_id))
         } else if changes.review_ranges.get().is_none() {
             return Err(Delivery::Failed(
                 "Wait for GitHub comment ranges or retry loading them.".into(),
@@ -863,19 +866,19 @@ impl State {
             let source = super::file_comment::Source::new(changes, i, &draft)?;
             return Ok(Action::File(draft, source));
         } else {
-            changes.review_target(i, &mut draft);
+            changes.remap_unchanged_lines_to_after(i, &mut draft);
             None
         };
         Ok(Action::Line(draft, reply))
     }
 
-    pub(super) fn includes_attribution(&self, review: &Review) -> bool {
+    pub(super) fn includes_attribution(&self, review: &PrReviewState) -> bool {
         review.attribution.unwrap_or(
             self.github_review_attribution == crate::settings::GithubReviewAttribution::Include,
         )
     }
 
-    fn submission_body(&self, review: &Review) -> String {
+    fn submission_body(&self, review: &PrReviewState) -> String {
         const FOOTER: &str = concat!(
             "Reviewed with [Reviewable](",
             env!("CARGO_PKG_REPOSITORY"),
@@ -895,8 +898,8 @@ impl State {
         let Some(details) = self.details.as_ref() else {
             return;
         };
-        if !pull.trusted && !self.approved_once
-            || self.pending_review.is_some()
+        if !pull.trusted && !self.one_time_access
+            || self.request_awaiting_trust.is_some()
             || details.review.stale
         {
             return;
@@ -945,17 +948,17 @@ impl State {
         if !action.allowed_on(pull.status) {
             return;
         }
-        let write = Write {
+        let write = ReviewWrite {
             repo: self.repo.clone(),
             number: pull.number,
             head: pull.head_oid.clone(),
             base: pull.base_oid.clone(),
             pull_id: review.pull_id.clone(),
-            pending: review.id.clone(),
+            pending_review_id: review.pending_review_id.clone(),
             snapshot: Arc::clone(&review.snapshot),
             action,
         };
-        self.start_write(ctx, kind, super::Request::Review(Box::new(write)));
+        self.start_write(ctx, kind, super::Request::WriteReview(Box::new(write)));
     }
 
     pub(super) fn sending(&self, kind: Kind) -> bool {
@@ -967,29 +970,29 @@ impl State {
             job.kind == Kind::Verdict
                 || job.comment.as_deref() == Some(id)
                 || job.root.is_some()
-                    && self.viewer.borrow().comment_root(&job.book, id) == job.root
+                    && self.viewer.borrow().comment_root(&job.comparison_key, id) == job.root
         })
     }
 
     pub(super) fn batch_busy(&self) -> bool {
-        self.writes.iter().any(|job| job.pending)
+        self.writes.iter().any(|job| job.blocks_submission)
     }
 
     pub(super) fn start_write(&mut self, ctx: &egui::Context, kind: Kind, request: super::Request) {
         let (Some(pull), Some(details)) = (self.current(), self.details.as_ref()) else {
             return;
         };
-        if !pull.trusted && !self.approved_once || self.sending(kind) {
+        if !pull.trusted && !self.one_time_access || self.sending(kind) {
             return;
         }
         let revisions = &details.changes.revisions;
-        let book = (
+        let comparison_key = (
             pull.number,
             revisions.before_oid.clone(),
             revisions.after_oid.clone(),
         );
-        let (comment, pending) = match &request {
-            super::Request::Review(write) => match &write.action {
+        let (comment, blocks_submission) = match &request {
+            super::Request::WriteReview(write) => match &write.action {
                 Action::Edit { id, state, .. } | Action::Delete { id, state, .. } => {
                     (Some(id.clone()), *state == "PENDING")
                 }
@@ -998,22 +1001,22 @@ impl State {
             },
             _ => (None, false),
         };
-        let creating = matches!(&request, super::Request::Review(write)
-            if write.pending.is_none() && matches!(&write.action, Action::Line(d,_) | Action::File(d,_) if d.delivery == Delivery::Queue));
+        let creating = matches!(&request, super::Request::WriteReview(write)
+            if write.pending_review_id.is_none() && matches!(&write.action, Action::Line(d,_) | Action::File(d,_) if d.delivery == Delivery::AddToPendingReview));
         let root = match kind {
             Kind::Thread(i) => Some(i),
             Kind::Pending(_) => comment
                 .as_ref()
-                .and_then(|id| self.viewer.borrow().comment_root(&book, id)),
+                .and_then(|id| self.viewer.borrow().comment_root(&comparison_key, id)),
             Kind::Line(_) => self
                 .viewer
                 .borrow()
                 .outgoing()
-                .and_then(|(draft, _)| draft.reply_to),
+                .and_then(|(draft, _)| draft.root_comment_index),
             _ => None,
         };
         if (kind == Kind::Verdict && self.batch_busy())
-            || (pending && self.sending(Kind::Verdict))
+            || (blocks_submission && self.sending(Kind::Verdict))
             || (creating && self.writes.iter().any(|job| job.creating))
             || self.writes.iter().any(|job| {
                 (root.is_some() && job.root == root)
@@ -1036,10 +1039,10 @@ impl State {
         });
         let mut job = Job {
             kind,
-            book,
+            comparison_key,
             root,
             comment,
-            pending,
+            blocks_submission,
             creating,
             worker: None,
         };
@@ -1058,9 +1061,11 @@ impl State {
         self.generation += 1;
         self.writing = true;
         if let Some(index) = root {
-            self.viewer
-                .get_mut()
-                .thread_delivery(&job.book, index, Some(Delivery::Sending));
+            self.viewer.get_mut().thread_delivery(
+                &job.comparison_key,
+                index,
+                Some(Delivery::Sending),
+            );
         }
         if let Kind::Line(editor) = kind {
             self.viewer
@@ -1124,7 +1129,7 @@ impl State {
     fn finish_write(&mut self, job: Job, error: Option<String>) {
         if let Some(index) = job.root {
             self.viewer.get_mut().thread_delivery(
-                &job.book,
+                &job.comparison_key,
                 index,
                 error.clone().map(Delivery::Failed),
             );
@@ -1143,7 +1148,7 @@ impl State {
             Kind::Verdict => {
                 if let Some(d) = &mut self.details {
                     if error.is_none() {
-                        d.review = Review::default();
+                        d.review = PrReviewState::default();
                     }
                     d.review.error = error;
                 }

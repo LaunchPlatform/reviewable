@@ -1,6 +1,6 @@
 //! A GitHub thread occupies one inline block, including its reply editor.
-use super::{CommentEditor, EditAction, ReviewComment, ReviewDraft, ReviewUi, thread};
-use crate::shell::ReviewSubject;
+use super::{CommentEditor, EditAction, InlineAnnotationUi, InlineDraft, ReviewComment, thread};
+use crate::shell::CommentSubject;
 use crate::ui::kit::{AnnotationKind, HoverActions, accent};
 use egui::Ui;
 use thread::{Anchor, ReplyTransition};
@@ -21,9 +21,9 @@ fn comment_tools(
     actions: HoverActions,
     index: usize,
     comment: &ReviewComment,
-    state: &mut ReviewUi<'_>,
+    state: &mut InlineAnnotationUi<'_>,
 ) {
-    let root = comment.reply_to.unwrap_or(index);
+    let root = comment.root_comment_index.unwrap_or(index);
     if !state.threads.read_only
         && (comment.submitted || !state.threads.writes.submitting)
         && !state.threads.editors.contains_key(&root)
@@ -49,7 +49,7 @@ fn comment_tools(
     }
 }
 
-fn byline(ui: &mut Ui, comment: &ReviewComment, state: &ReviewUi<'_>) {
+fn byline(ui: &mut Ui, comment: &ReviewComment, state: &InlineAnnotationUi<'_>) {
     identity(
         ui,
         &comment.author,
@@ -62,7 +62,7 @@ fn byline(ui: &mut Ui, comment: &ReviewComment, state: &ReviewUi<'_>) {
 }
 
 pub(in crate::ui) fn anchor(
-    state: &ReviewUi<'_>,
+    state: &InlineAnnotationUi<'_>,
     lines: crate::diff::SourceSide,
     end: u32,
 ) -> Anchor {
@@ -87,10 +87,10 @@ pub(in crate::ui) fn anchor(
     }
 }
 
-pub(super) fn sending(ui: &mut Ui, draft: &ReviewDraft, state: &ReviewUi<'_>) {
+pub(super) fn sending(ui: &mut Ui, draft: &InlineDraft, state: &InlineAnnotationUi<'_>) {
     let actions = HoverActions::for_card(ui);
     ui.horizontal_wrapped(|ui| {
-        if draft.reply_to.is_none() {
+        if draft.root_comment_index.is_none() {
             thread::provider(ui, AnnotationKind::Review, "Review by");
         }
         identity(
@@ -102,7 +102,7 @@ pub(super) fn sending(ui: &mut Ui, draft: &ReviewDraft, state: &ReviewUi<'_>) {
             .on_hover_text("Sending to GitHub…");
     });
     thread::review_text(ui, &draft.body);
-    if draft.reply_to.is_none() {
+    if draft.root_comment_index.is_none() {
         thread::footer(
             ui,
             actions,
@@ -116,23 +116,28 @@ pub(super) fn sending(ui: &mut Ui, draft: &ReviewDraft, state: &ReviewUi<'_>) {
     }
 }
 
-fn location(ui: &mut Ui, c: &ReviewComment, state: &ReviewUi<'_>) -> bool {
+fn location(ui: &mut Ui, c: &ReviewComment, state: &InlineAnnotationUi<'_>) -> bool {
     match c.subject {
-        ReviewSubject::File => {
+        CommentSubject::File => {
             ui.weak("File");
         }
-        ReviewSubject::OutdatedFile => {
+        CommentSubject::OutdatedFile => {
             ui.weak("File · Outdated");
         }
-        ReviewSubject::Lines => {
+        CommentSubject::Lines => {
             return anchor(state, c.source_side, c.end_line).link(ui, c.start_line, c.end_line);
         }
     }
     false
 }
 
-fn body(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi<'_>) -> bool {
-    let root = comment.reply_to.unwrap_or(index);
+fn body(
+    ui: &mut Ui,
+    index: usize,
+    comment: &ReviewComment,
+    state: &mut InlineAnnotationUi<'_>,
+) -> bool {
+    let root = comment.root_comment_index.unwrap_or(index);
     if !state.threads.read_only
         && let Some(editor) = state.threads.editors.get_mut(&root)
         && editor.matches(comment)
@@ -166,26 +171,26 @@ fn body(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi
     true
 }
 
-fn show_reply_controls(index: usize, c: &ReviewComment, state: &ReviewUi<'_>) -> bool {
+fn show_reply_controls(index: usize, c: &ReviewComment, state: &InlineAnnotationUi<'_>) -> bool {
     !state.threads.editors.contains_key(&index)
         && ((!c.resolved && !state.threads.read_only)
             || state
                 .draft
                 .as_ref()
-                .is_some_and(|d| d.reply_to == Some(index)))
+                .is_some_and(|d| d.root_comment_index == Some(index)))
 }
 
 fn replies(
     ui: &mut Ui,
     index: usize,
     c: &ReviewComment,
-    state: &mut ReviewUi<'_>,
+    state: &mut InlineAnnotationUi<'_>,
 ) -> ReplyTransition {
     for (i, reply) in state
         .comments
         .iter()
         .enumerate()
-        .filter(|(_, r)| r.reply_to == Some(index) && r.path == c.path)
+        .filter(|(_, r)| r.root_comment_index == Some(index) && r.path == c.path)
     {
         ui.push_id(i, |ui| {
             ui.set_width(ui.available_width());
@@ -207,9 +212,12 @@ fn replies(
     if !show_reply_controls(index, c, state) {
         return ReplyTransition::Stable;
     }
-    let reply = state.draft.as_ref().filter(|d| d.reply_to == Some(index));
+    let reply = state
+        .draft
+        .as_ref()
+        .filter(|d| d.root_comment_index == Some(index));
     if let Some(draft) = super::visible_drafts(state.draft.as_ref(), state.threads)
-        .find(|d| d.reply_to == Some(index) && d.delivery == super::Delivery::Sending)
+        .find(|d| d.root_comment_index == Some(index) && d.delivery == super::Delivery::Sending)
     {
         sending(ui, draft, state);
         return ReplyTransition::Stable;
@@ -228,7 +236,7 @@ fn replies(
 fn reply_button(
     ui: &mut Ui,
     actions: HoverActions,
-    state: &ReviewUi<'_>,
+    state: &InlineAnnotationUi<'_>,
     index: usize,
     button: thread::ReplyButton,
 ) -> bool {
@@ -237,7 +245,9 @@ fn reply_button(
             if matches!(button, thread::ReplyButton::Close) {
                 matches!(
                     d.delivery,
-                    super::Delivery::Sending | super::Delivery::Queue | super::Delivery::Publish
+                    super::Delivery::Sending
+                        | super::Delivery::AddToPendingReview
+                        | super::Delivery::PublishNow
                 )
             } else {
                 d.has_text() && d.delivery != super::Delivery::Sending
@@ -249,7 +259,11 @@ fn reply_button(
         .clicked()
 }
 
-pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) -> ReplyTransition {
+pub(super) fn show(
+    ui: &mut Ui,
+    index: usize,
+    state: &mut InlineAnnotationUi<'_>,
+) -> ReplyTransition {
     let Some(c) = state.comments.get(index) else {
         return ReplyTransition::Stable;
     };
@@ -262,7 +276,7 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) -> Reply
         && state
             .draft
             .as_ref()
-            .is_none_or(|d| d.reply_to != Some(index))
+            .is_none_or(|d| d.root_comment_index != Some(index))
     {
         thread::Action::Available
     } else {
@@ -276,16 +290,19 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) -> Reply
             || state
                 .comments
                 .iter()
-                .any(|r| r.reply_to == Some(index) && r.path == c.path),
+                .any(|r| r.root_comment_index == Some(index) && r.path == c.path),
     };
 
     // GitHub thread IDs survive a refresh. Local comments only have a session index.
-    let key = if c.thread_id.is_empty() {
+    let key = if c.github_thread_id.is_empty() {
         egui::Id::unique((index, &c.address, &c.author, &c.body))
     } else {
-        egui::Id::unique(&c.thread_id)
+        egui::Id::unique(&c.github_thread_id)
     };
-    let reply = state.draft.as_ref().filter(|d| d.reply_to == Some(index));
+    let reply = state
+        .draft
+        .as_ref()
+        .filter(|d| d.root_comment_index == Some(index));
     let button = thread::ReplyButton::for_thread(
         reply.map(|d| d.body.as_str()),
         state
@@ -326,7 +343,7 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) -> Reply
     });
     // Mount the editor after the footer click so it cannot lose focus to that click.
     if toggle_reply && matches!(button, thread::ReplyButton::Close) {
-        if let Some(draft) = state.draft.take().filter(ReviewDraft::has_text) {
+        if let Some(draft) = state.draft.take().filter(InlineDraft::has_text) {
             state.threads.paused_replies.insert(key, draft.body);
         }
         *state.draft_focus = false;
@@ -336,7 +353,7 @@ pub(super) fn show(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) -> Reply
         }
         ui.ctx().request_repaint();
     } else if toggle_reply {
-        let mut reply = ReviewDraft::reply(index, c);
+        let mut reply = InlineDraft::reply(index, c);
         reply.body = state
             .threads
             .paused_replies

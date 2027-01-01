@@ -2,7 +2,7 @@
 use super::{Center, Changes, Failure};
 use crate::diff::ParsedDiff;
 use crate::diff::SourceSide;
-use crate::shell::{Delivery, ReviewDraft};
+use crate::shell::{Delivery, InlineDraft};
 use reviewable_model::address::encode_path;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -23,7 +23,7 @@ pub(super) struct Source {
 }
 
 impl Source {
-    pub(super) fn new(changes: &Changes, i: usize, draft: &ReviewDraft) -> Result<Self, Delivery> {
+    pub(super) fn new(changes: &Changes, i: usize, draft: &InlineDraft) -> Result<Self, Delivery> {
         let Some(Center::Diff { parsed, .. }) = changes.patches.get(i) else {
             return Err(Delivery::Failed(
                 "Reopen the diff to quote the selected lines.".into(),
@@ -47,7 +47,7 @@ impl Source {
     // Run on the write worker. Indentation keeps source containing Markdown fences literal.
     pub(super) fn body(
         &self,
-        draft: &ReviewDraft,
+        draft: &InlineDraft,
         repo: &str,
         head: &str,
         base: &str,

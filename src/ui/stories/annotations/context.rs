@@ -1,6 +1,6 @@
 //! Context is a local interaction study. The story owns all chats and navigation.
 use super::{
-    AnnotationKind, Collapsed, Conversation, DiffMode, EXPLANATION_MODEL, Mode, REVIEW, SOURCE,
+    AFTER_LINE, AnnotationKind, Collapsed, Conversation, DiffMode, EXPLANATION_MODEL, Mode, SOURCE,
     Story, StoryState, View, accent, code_line, green,
 };
 use crate::ui::{call_path::CallPathView, fixtures};
@@ -8,7 +8,7 @@ use egui::{Align, Color32, Frame, Layout, ScrollArea, Ui, vec2};
 
 mod inspection;
 use crate::ui::context::widgets::{
-    Chat, ChatAnnotation, Sessions, Tab, Transcript, answer, bubble,
+    Chat, ChatAnnotation, ToolTab, ToolTabs, Transcript, answer, bubble,
 };
 use crate::ui::context::{
     dock::{self, Tool},
@@ -26,30 +26,32 @@ pub(in crate::ui::stories) fn stories() -> Vec<Story> {
     };
     vec![
         story("Reference filters", || {
-            Box::new(Preview::new(Tab::References))
+            Box::new(Preview::new(ToolTab::References))
         }),
-        story("Caller navigation", || Box::new(Preview::new(Tab::Paths))),
+        story("Caller navigation", || {
+            Box::new(Preview::new(ToolTab::CallPaths))
+        }),
         story("Thinking", || Box::new(Thinking(2))),
         story("Queued questions", || Box::new(Queue::sample())),
-        story("Linked chat", || Box::new(Preview::new(Tab::Chat(0)))),
+        story("Linked chat", || Box::new(Preview::new(ToolTab::Chat(0)))),
         Story {
             tags: &["navigation", "chat", "hover", "annotation"],
             ..story("Pop-out windows", || {
-                let mut preview = Preview::new(Tab::Chat(0));
+                let mut preview = Preview::new(ToolTab::Chat(0));
                 preview.layout.top = Some(Tool::Ai);
                 preview.layout.dock_ratio = 0.43;
                 Box::new(preview)
             })
         },
         story("Dismissed annotation", || {
-            let mut preview = Preview::new(Tab::Chat(0));
+            let mut preview = Preview::new(ToolTab::Chat(0));
             preview.inline.dismissed = true;
             Box::new(preview)
         }),
         story("Long chat", || {
-            let mut preview = Preview::new(Tab::Chat(0));
+            let mut preview = Preview::new(ToolTab::Chat(0));
             for line in 1..=64 {
-                preview.sessions.submit(Message {
+                preview.tool_tabs.submit(ChatTurn {
                     question: format!("Would editing line {line} invalidate the cache?"),
                     inline: false,
                 });
@@ -57,7 +59,7 @@ pub(in crate::ui::stories) fn stories() -> Vec<Story> {
             Box::new(preview)
         }),
         story("Expanded chat", || {
-            let mut preview = Preview::new(Tab::Chat(0));
+            let mut preview = Preview::new(ToolTab::Chat(0));
             preview.layout.expanded = true;
             Box::new(preview)
         }),
@@ -69,7 +71,7 @@ const THINKING: &str = "Check whether the cached tree is reused after this looku
 struct Thinking(usize);
 
 fn activity(ui: &mut Ui, stage: usize) {
-    use crate::ui::context::{Status, ToolCall, widgets::thinking};
+    use crate::ui::context::{RequestStatus, ToolCall, widgets::thinking};
     use std::sync::OnceLock;
     let calls = [
         OnceLock::from(ToolCall {
@@ -93,9 +95,9 @@ fn activity(ui: &mut Ui, stage: usize) {
         details,
         &calls[..stage.min(2)],
         if stage < 3 {
-            Status::Pending
+            RequestStatus::Pending
         } else {
-            Status::Complete
+            RequestStatus::Complete
         },
     );
 }
@@ -122,7 +124,7 @@ const EXPLANATION: &str = "Cloning gives the caller its own tree while keeping t
 const ANSWER: &str =
     "The key is a blob ID. Editing the file changes its ID, so the old entry won’t match.";
 
-struct Message {
+struct ChatTurn {
     question: String,
     inline: bool,
 }
@@ -165,7 +167,7 @@ impl StoryState for Queue {
 struct Preview {
     queue: Queue,
     transcript: Transcript,
-    sessions: Sessions<Conversation, Message>,
+    tool_tabs: ToolTabs<Conversation, ChatTurn>,
     layout: ContextUiState,
     inline: Conversation,
     view: View,
@@ -175,14 +177,14 @@ struct Preview {
     restore: Option<(Motion, f32)>,
 }
 impl Preview {
-    fn new(selected: Tab) -> Self {
+    fn new(selected: ToolTab) -> Self {
         Self {
             queue: Queue::sample(),
             transcript: Transcript::default(),
-            sessions: Sessions {
-                selected,
-                inspection: Tab::Paths,
-                active: Some(0),
+            tool_tabs: ToolTabs {
+                selected_tool_tab: selected,
+                inspection: ToolTab::CallPaths,
+                active_chat_index: Some(0),
                 chats: vec![
                     Chat::new("Clone tree · Cache lookup".into()),
                     Chat::new("Parser".into()),
@@ -203,25 +205,25 @@ impl Preview {
     }
 
     fn panel(&mut self, ui: &mut Ui) {
-        if let Some(event) = dock::show(ui, self.layout, self.sessions.tool(), |ui, tool| {
+        if let Some(event) = dock::show(ui, self.layout, self.tool_tabs.tool(), |ui, tool| {
             self.pane(ui, tool)
         }) {
-            self.sessions.dock_event(&event);
+            self.tool_tabs.dock_event(&event);
             self.layout.on_event(&event);
         }
     }
 
     fn pane(&mut self, ui: &mut Ui, tool: Tool) -> Option<ContextEvent> {
-        let event = self.sessions.header(ui, self.layout, tool, |i| {
+        let event = self.tool_tabs.header(ui, self.layout, tool, |i| {
             i == 0 && !self.queue.0.is_empty()
         });
-        let Some(tab) = self.sessions.tab(tool) else {
+        let Some(tab) = self.tool_tabs.tab(tool) else {
             return self.layout.top.map(|_| ContextEvent::Hide);
         };
         match tab {
-            Tab::Paths => self.inspection.paths(ui),
-            Tab::References => self.inspection.references(ui),
-            Tab::Chat(i) => {
+            ToolTab::CallPaths => self.inspection.paths(ui),
+            ToolTab::References => self.inspection.references(ui),
+            ToolTab::Chat(i) => {
                 ui.horizontal_top(|ui| {
                     let width = ui.available_width().min(920.);
                     ui.add_space((ui.available_width() - width) * 0.5);
@@ -243,8 +245,8 @@ impl Preview {
     }
 
     fn chat(&mut self, ui: &mut Ui, i: usize) {
-        ui.push_id(("session", i), |ui| {
-            egui::Panel::bottom("message")
+        ui.push_id(("chat", i), |ui| {
+            egui::Panel::bottom("chat-composer")
                 .resizable(false)
                 .frame(Frame::NONE.inner_margin(6))
                 .show(ui, |ui| {
@@ -252,13 +254,13 @@ impl Preview {
                     if i == 0 {
                         self.queue.ui(ui);
                     }
-                    let input = &mut self.sessions.chats[i].input;
-                    if input.agent_input(ui, "Ask a follow-up…").1 {
-                        let message = Message {
+                    let input = &mut self.tool_tabs.chats[i].input;
+                    if input.ai_input(ui, "Ask a follow-up…").1 {
+                        let turn = ChatTurn {
                             question: std::mem::take(&mut input.draft),
                             inline: false,
                         };
-                        self.sessions.submit(message);
+                        self.tool_tabs.submit(turn);
                     }
                 });
             let mut layout = std::mem::take(&mut self.transcript);
@@ -273,15 +275,15 @@ impl Preview {
                     }
                     _ => {}
                 }
-                let chat = &self.sessions.chats[i];
-                if i >= 2 && chat.messages.is_empty() {
+                let chat = &self.tool_tabs.chats[i];
+                if i >= 2 && chat.turns.is_empty() {
                     ui.weak("Ask here or use the inline reply.");
                 }
-                transcript.show(ui, i, &chat.messages, None, |ui, index, message, _| {
+                transcript.show(ui, i, &chat.turns, None, |ui, index, turn, _| {
                     ui.push_id(index, |ui| {
-                        if message.inline {
+                        if turn.inline {
                             let card = ChatAnnotation {
-                                question: &message.question,
+                                question: &turn.question,
                                 source: "src/cache.rs:43",
                                 collapsible: true,
                             };
@@ -294,7 +296,7 @@ impl Preview {
                                 .inner
                                 .is_some();
                         } else {
-                            bubble(ui, &message.question);
+                            bubble(ui, &turn.question);
                             ui.label(ANSWER);
                         }
                     })
@@ -428,8 +430,8 @@ impl Preview {
                 if self.view.split {
                     ui.set_width(ui.available_width().max(640.));
                     ui.columns(2, |cols| {
-                        cols[0].colored_label(super::red(&cols[0]), "− Original");
-                        cols[1].colored_label(green(&cols[1]), "+ Review");
+                        cols[0].colored_label(super::red(&cols[0]), "− Before");
+                        cols[1].colored_label(green(&cols[1]), "+ After");
                     });
                 }
                 for (n, code) in SOURCE {
@@ -495,7 +497,7 @@ impl Preview {
                     .clicked();
             });
             if open_chat {
-                self.sessions.select(Tab::Chat(0));
+                self.tool_tabs.select(ToolTab::Chat(0));
                 self.layout.expanded = false;
                 self.layout.reveal(Tool::Ai);
                 self.reveal_chat = true;
@@ -512,19 +514,19 @@ impl Preview {
                     Some(self.inline.created),
                     |ui| self.inline.reply(ui, actions),
                     |ui| {
-                        self.view.line_label(ui, REVIEW, 43);
+                        self.view.line_label(ui, AFTER_LINE, 43);
                     },
                 );
                 ui.spacing_mut().item_spacing.y = 18.;
                 ui.add_space(9.);
-                self.inline.show_editor(ui, REVIEW, prev);
+                self.inline.show_editor(ui, AFTER_LINE, prev);
             });
             if self.view.reveal.take().is_some() {
                 self.reveal_code = true;
             }
         });
         if let Some(turn) = self.inline.turns.get(turns) {
-            self.sessions.submit(Message {
+            self.tool_tabs.submit(ChatTurn {
                 question: turn.question.clone(),
                 inline: true,
             });
@@ -536,7 +538,7 @@ impl Preview {
 
 #[cfg(test)]
 mod tests {
-    use super::{Message, Preview, Tab, Tool};
+    use super::{ChatTurn, Preview, Tool, ToolTab};
 
     #[test]
     fn test_filter_carries_from_paths_to_reference_groups_and_totals() {
@@ -550,7 +552,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         ctx.global_style_mut(|style| style.animation_time = 0.);
-        let mut panel = Panel(Preview::new(Tab::Paths));
+        let mut panel = Panel(Preview::new(ToolTab::CallPaths));
         let toggle = icon("flask");
         click_in(&ctx, &mut panel, &toggle, &toggle);
         click_in(&ctx, &mut panel, "References", "References");
@@ -591,7 +593,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         ctx.global_style_mut(|style| style.animation_time = 0.);
-        let mut card = Card(Preview::new(Tab::Chat(0)));
+        let mut card = Card(Preview::new(ToolTab::Chat(0)));
         let has_divider = |card: &mut Card| {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| card.0.event(ui));
             out.textures_delta.clear();
@@ -614,7 +616,7 @@ mod tests {
     #[test]
     fn following_a_source_link_does_not_restore_a_dismissed_note() {
         use super::super::tests::click;
-        let mut preview = Preview::new(Tab::Chat(0));
+        let mut preview = Preview::new(ToolTab::Chat(0));
         preview.inline.dismissed = true;
         preview.layout.expanded = true;
         preview.inspection.location = Some(("src/nav.rs".into(), 44));
@@ -641,15 +643,15 @@ mod tests {
                 .drop_without_applying_deltas();
         }
         assert!(preview.restore.is_none(), "card failed to finish expanding");
-        preview.sessions.select(Tab::References);
+        preview.tool_tabs.select(ToolTab::References);
         click(&mut preview, super::EXPLANATION_MODEL);
-        assert_eq!(preview.sessions.selected, Tab::Chat(0));
+        assert_eq!(preview.tool_tabs.selected_tool_tab, ToolTab::Chat(0));
     }
 
     #[test]
     fn switching_diff_modes_preserves_the_inline_draft() {
         use super::super::tests::click;
-        let mut preview = Preview::new(Tab::References);
+        let mut preview = Preview::new(ToolTab::References);
         super::super::tests::click_after_hover(
             &mut preview,
             super::EXPLANATION_MODEL,
@@ -662,11 +664,11 @@ mod tests {
         click(&mut preview, "Unified");
         assert!(!preview.view.split);
         assert_eq!(preview.inline.draft, "What if the file changes?");
-        assert_eq!(preview.sessions.selected, Tab::References);
+        assert_eq!(preview.tool_tabs.selected_tool_tab, ToolTab::References);
     }
 
-    fn reply() -> Message {
-        Message {
+    fn reply() -> ChatTurn {
+        ChatTurn {
             question: "Does this reparse?".into(),
             inline: true,
         }
@@ -674,28 +676,28 @@ mod tests {
 
     #[test]
     fn inspecting_code_preserves_the_inline_destination() {
-        let mut sessions = Preview::new(Tab::References).sessions;
-        sessions.select(Tab::Chat(1));
-        sessions.select(Tab::Paths);
-        sessions.select(Tab::References);
-        sessions.submit(reply());
-        assert_eq!(sessions.selected, Tab::Chat(1));
-        assert_eq!(sessions.chats[1].messages.len(), 1);
-        assert!(sessions.chats[0].messages.is_empty());
+        let mut tool_tabs = Preview::new(ToolTab::References).tool_tabs;
+        tool_tabs.select(ToolTab::Chat(1));
+        tool_tabs.select(ToolTab::CallPaths);
+        tool_tabs.select(ToolTab::References);
+        tool_tabs.submit(reply());
+        assert_eq!(tool_tabs.selected_tool_tab, ToolTab::Chat(1));
+        assert_eq!(tool_tabs.chats[1].turns.len(), 1);
+        assert!(tool_tabs.chats[0].turns.is_empty());
     }
 
     #[test]
     fn closed_chats_keep_drafts_but_do_not_receive_new_questions() {
-        let mut sessions = Preview::new(Tab::Chat(0)).sessions;
-        sessions.chats[0].input.draft = "Unsent".into();
-        sessions.close(0);
-        sessions.submit(reply());
-        assert_eq!(sessions.selected, Tab::Chat(1));
-        sessions.close(1);
-        sessions.submit(reply());
-        assert_eq!(sessions.selected, Tab::Chat(2));
-        sessions.select(Tab::Chat(0));
-        assert_eq!(sessions.chats[0].input.draft, "Unsent");
-        assert!(sessions.chats[0].messages.is_empty());
+        let mut tool_tabs = Preview::new(ToolTab::Chat(0)).tool_tabs;
+        tool_tabs.chats[0].input.draft = "Unsent".into();
+        tool_tabs.close(0);
+        tool_tabs.submit(reply());
+        assert_eq!(tool_tabs.selected_tool_tab, ToolTab::Chat(1));
+        tool_tabs.close(1);
+        tool_tabs.submit(reply());
+        assert_eq!(tool_tabs.selected_tool_tab, ToolTab::Chat(2));
+        tool_tabs.select(ToolTab::Chat(0));
+        assert_eq!(tool_tabs.chats[0].input.draft, "Unsent");
+        assert!(tool_tabs.chats[0].turns.is_empty());
     }
 }

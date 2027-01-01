@@ -26,7 +26,7 @@ impl PartialEq for Diagram {
 }
 
 pub(super) struct Charts<'a> {
-    pub(super) agent: bool,
+    pub(super) ai_reply: bool,
     attempts: usize,
     budget: &'a mut diagrams::Budget,
     fonts: RefCell<Option<Fonts>>,
@@ -36,7 +36,7 @@ impl<'a> Charts<'a> {
     pub(super) fn new(budget: &'a mut diagrams::Budget) -> Self {
         budget.begin_document();
         Self {
-            agent: false,
+            ai_reply: false,
             attempts: 0,
             budget,
             fonts: RefCell::default(),
@@ -45,7 +45,7 @@ impl<'a> Charts<'a> {
 
     pub(super) fn accepts_fence(&self, language: &str) -> bool {
         self.attempts < 8
-            && (language.eq_ignore_ascii_case("mermaid") || self.agent && language.is_empty())
+            && (language.eq_ignore_ascii_case("mermaid") || self.ai_reply && language.is_empty())
     }
 
     pub(super) fn parse(
@@ -62,7 +62,7 @@ impl<'a> Charts<'a> {
             return None;
         }
         let shorthand = source.trim_start().split_once('\n').filter(|(header, _)| {
-            self.agent && header.trim_end().eq_ignore_ascii_case("seqDiagram")
+            self.ai_reply && header.trim_end().eq_ignore_ascii_case("seqDiagram")
         });
         if language.is_empty() {
             if shorthand.is_none() && oxmaid::detect(&source).is_err() {
@@ -87,7 +87,7 @@ impl<'a> Charts<'a> {
             (size.x, size.y)
         };
         let drawing = if let Some((_, body)) = shorthand {
-            let normalized = agent_sequence(body)?;
+            let normalized = ai_sequence(body)?;
             Drawing::Sequence(sequence::prepare(&normalized, &shape, cancelled)?)
         } else if let Some(flow) = flowchart::parse(&source, &measure) {
             Drawing::Flowchart(flow)
@@ -102,7 +102,7 @@ impl<'a> Charts<'a> {
 
 // Some models mix a shortened sequence header with flowchart node aliases.
 // Translate only complete, unambiguous edges. Keep the raw fence for copy/view.
-fn agent_sequence(body: &str) -> Option<String> {
+fn ai_sequence(body: &str) -> Option<String> {
     use std::collections::HashMap;
     use std::fmt::Write as _;
 

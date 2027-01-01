@@ -1106,8 +1106,11 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         with(&ctx, |s| {
-            s.book.models.cli_providers.codex.selected_model_ids =
-                vec!["gpt-6.3-astra".into(), "gpt-6.2-sol".into()];
+            s.chat_and_notes
+                .models
+                .cli_providers
+                .codex
+                .selected_model_ids = vec!["gpt-6.3-astra".into(), "gpt-6.2-sol".into()];
         });
         let mut output = ctx.run_ui(egui::RawInput::default(), models::page);
         output.textures_delta.clear();
@@ -1223,7 +1226,11 @@ mod tests {
                 .join(" ")
         };
         with(&ctx, |s| {
-            s.book.models.cli_providers.codex.selected_model_ids = vec!["gone".into()];
+            s.chat_and_notes
+                .models
+                .cli_providers
+                .codex
+                .selected_model_ids = vec!["gone".into()];
         });
         let offline = labels();
         assert!(offline.contains("Sign in to use"));
@@ -1237,7 +1244,12 @@ mod tests {
         });
         let connected = labels();
         with(&ctx, |s| {
-            s.book.models.cli_providers.codex.selected_model_ids.clear();
+            s.chat_and_notes
+                .models
+                .cli_providers
+                .codex
+                .selected_model_ids
+                .clear();
         });
         let empty = labels();
         assert!(

@@ -31,9 +31,9 @@ pub(super) fn sequences() -> Vec<Story> {
             folder: "Components/Markdown",
             tags: &["diagrams", "markdown", "ai"],
             group: GROUP,
-            name: "Agent sequence reply",
+            name: "AI sequence reply",
             make: || {
-                Box::new(Fixture::Start(Input::AgentReply(
+                Box::new(Fixture::Start(Input::AiReply(
                     "```\nseqDiagram\n    client[Client] --> server[Server]\n    request[request] --> make\n    make[make] --> story\n```",
                 )))
             },
@@ -55,7 +55,7 @@ pub(super) fn missing_header() -> Story {
         group: "Mermaid flows",
         name: "Missing diagram header",
         make: || {
-            Box::new(Fixture::Start(Input::AgentReply(
+            Box::new(Fixture::Start(Input::AiReply(
                 "```mermaid\na[Read] --> b[Check]\n```",
             )))
         },
@@ -108,11 +108,11 @@ pub(super) fn diagrams() -> Vec<Story> {
 #[derive(Clone, Copy)]
 enum Input {
     Mermaid(&'static str),
-    AgentReply(&'static str),
+    AiReply(&'static str),
 }
 
-pub(super) fn agent_reply(source: &'static str) -> Box<dyn StoryState> {
-    Box::new(Fixture::Start(Input::AgentReply(source)))
+pub(super) fn ai_reply(source: &'static str) -> Box<dyn StoryState> {
+    Box::new(Fixture::Start(Input::AiReply(source)))
 }
 
 enum Fixture {
@@ -127,8 +127,8 @@ impl StoryState for Fixture {
         if let Self::Start(input) = *self {
             *self = match Worker::queued(Priority::Visible, ctx.clone(), move |cancel| {
                 let source = match input {
-                    Input::AgentReply(reply) => {
-                        return Markdown::agent_reply(reply, cancel, |_| None);
+                    Input::AiReply(reply) => {
+                        return Markdown::ai_reply(reply, cancel, |_| None);
                     }
                     Input::Mermaid(source) => source,
                 };

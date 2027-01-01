@@ -282,8 +282,8 @@ pub(super) struct State {
     document: document::Load,
     warming: document::Warming,
     preview: preview::Preview,
-    pending_review: Option<Request>,
-    approved_once: bool,
+    request_awaiting_trust: Option<Request>,
+    one_time_access: bool,
     visit_store: Option<Arc<crate::git::review::Store>>,
     visit: visit::Visit,
     repo: String,
@@ -508,7 +508,7 @@ impl State {
         self.list.get(self.selected?)
     }
     fn changes(&self) -> Option<&Changes> {
-        if self.pending_review.is_some() {
+        if self.request_awaiting_trust.is_some() {
             return None;
         }
         if let Some((_, c)) = &self.commit {
@@ -633,8 +633,8 @@ impl State {
         self.viewer.get_mut().reveal = true;
     }
 
-    pub(super) fn pending_author(&self) -> Option<&crate::settings::PrAuthor> {
-        self.pending_review.as_ref()?;
+    pub(super) fn author_awaiting_trust(&self) -> Option<&crate::settings::PrAuthor> {
+        self.request_awaiting_trust.as_ref()?;
         self.current()?.identity.as_ref()
     }
 
@@ -653,8 +653,8 @@ impl State {
             pull.trusted = trusted;
         }
         if self.current().is_some_and(|p| !p.trusted)
-            && !self.approved_once
-            && self.pending_review.is_none()
+            && !self.one_time_access
+            && self.request_awaiting_trust.is_none()
         {
             self.source_index = source_index::PrSourceIndexState::default();
             self.save_draft();
@@ -686,7 +686,7 @@ impl State {
             parent: Arc::default(),
             progress: crate::timing::Progress(Some(tx)),
             root: self.git_root.clone(),
-            retention: if self.approved_once {
+            retention: if self.one_time_access {
                 crate::git::review::Retention::Session
             } else {
                 crate::git::review::Retention::Persistent
@@ -714,9 +714,9 @@ impl State {
         let api = self.repositories.clone();
         self.error = None;
         self.generation += 1;
-        if !metadata && !self.approved_once && !self.current().is_some_and(|p| p.trusted) {
+        if !metadata && !self.one_time_access && !self.current().is_some_and(|p| p.trusted) {
             self.worker = None;
-            self.pending_review = Some(request);
+            self.request_awaiting_trust = Some(request);
             return;
         }
         self.start_preview(ctx, &request);
@@ -728,7 +728,7 @@ impl State {
             Request::DeleteBranch(..)
                 | Request::RetryLocal(..)
                 | Request::Comment(..)
-                | Request::Review(..)
+                | Request::WriteReview(..)
         );
         // Replacing the worker drops its receiver and cancels the old generation.
         let wake = ctx.clone();
@@ -910,7 +910,7 @@ impl State {
     }
 
     fn cleanup_notice(&self, n: u64) -> Option<&CleanupNotice> {
-        if self.number() != Some(n) || self.pending_review.is_some() {
+        if self.number() != Some(n) || self.request_awaiting_trust.is_some() {
             return None;
         }
         let choice = self.choices.get(&n)?;
@@ -995,7 +995,7 @@ impl State {
                 self.sync_trust(grants);
                 if let Some(i) = self.selected
                     && self.worker.is_none()
-                    && self.pending_review.is_none()
+                    && self.request_awaiting_trust.is_none()
                     && self.commit.is_none()
                 {
                     self.start(ctx, self.details_request(i));
@@ -1010,7 +1010,7 @@ impl State {
             Ok(Response::Details(pull, details)) => self.install_details(ctx, *pull, details),
             Ok(Response::Commit(changes)) => {
                 if let Some((_, c)) = &mut self.commit {
-                    if self.approved_once {
+                    if self.one_time_access {
                         self.visit_store.clone_from(&changes.revisions.store);
                     }
                     *c = changes;
@@ -1194,21 +1194,21 @@ impl State {
 
     fn end_visit(&mut self) {
         self.end_image_access();
-        if self.approved_once {
+        if self.one_time_access {
             self.source_index = source_index::PrSourceIndexState::default();
             if let Some(n) = self.number() {
                 self.viewer.get_mut().forget_reviews(n);
             }
             self.viewer.get_mut().clear_cached_review();
             self.visit_store = None;
-            self.approved_once = false;
+            self.one_time_access = false;
             self.details = None;
             self.pictures.stop();
         }
     }
 
     fn park_details(&mut self) {
-        self.pending_review = None;
+        self.request_awaiting_trust = None;
         self.end_visit();
         if !self.current().is_some_and(|p| p.trusted) {
             self.details = None;
@@ -1339,7 +1339,7 @@ impl State {
         self.expanded.insert(n);
         self.tab = Tab::Commits;
         self.anchor = None;
-        // Commit and range endpoints are immutable. Cache only approved reviews.
+        // Commit and range endpoints are immutable. Cache only comparisons from trusted authors.
         if self.list[index].trusted
             && let Some(slot) = self
                 .commit_cache
@@ -1349,7 +1349,7 @@ impl State {
         {
             self.worker = None;
             self.error = None;
-            self.pending_review = None;
+            self.request_awaiting_trust = None;
             self.commit = Some((selection, changes));
             self.select_file(0);
             self.visit.changed = true;
@@ -1466,7 +1466,7 @@ impl State {
         {
             return true;
         }
-        self.pending_review.is_some()
+        self.request_awaiting_trust.is_some()
             && !matches!(
                 event,
                 Event::TrustAuthor
@@ -1581,7 +1581,7 @@ impl State {
 
     fn needs_changes(&self) -> bool {
         self.current().is_some()
-            && self.pending_review.is_none()
+            && self.request_awaiting_trust.is_none()
             && !self.loading_list()
             && !self.writing
             && self
@@ -1667,7 +1667,7 @@ impl State {
         }
         match event {
             Event::AllowImages => self.images.once = true,
-            Event::TrustAuthor | Event::ReviewOnce => self.start_pending_review(ctx),
+            Event::TrustAuthor | Event::ReviewOnce => self.start_approved_request(ctx),
             Event::RetryRanges => self.start_ranges(ctx),
             Event::RetryReview => self.retry_review(ctx),
             Event::ReloadReview => self.refresh_after_review(ctx),
@@ -1687,7 +1687,7 @@ impl State {
             Event::OpenReview(i, false)
                 if self.selected == Some(i)
                     && self.details.is_some()
-                    && self.pending_review.is_none() =>
+                    && self.request_awaiting_trust.is_none() =>
             {
                 self.switch_view(Tab::Review, ctx);
             }
@@ -1779,9 +1779,9 @@ impl State {
         }
     }
 
-    fn start_pending_review(&mut self, ctx: &egui::Context) {
-        if let Some(request) = self.pending_review.take() {
-            self.approved_once = !self.current().is_some_and(|p| p.trusted);
+    fn start_approved_request(&mut self, ctx: &egui::Context) {
+        if let Some(request) = self.request_awaiting_trust.take() {
+            self.one_time_access = !self.current().is_some_and(|p| p.trusted);
             self.start(ctx, request);
         }
     }
@@ -2140,7 +2140,7 @@ impl State {
         state.tab = Tab::Review;
         state.list[0].pending_count = 2;
         if let Some(d) = &mut state.details {
-            d.review.id = Some("pending".into());
+            d.review.pending_review_id = Some("pending".into());
             let mut inline = Vec::new();
             for (path, line, label, body) in [
                 (
@@ -2156,7 +2156,7 @@ impl State {
                     "The new test covers this case.",
                 ),
             ] {
-                d.review.comments.push(reviews::PendingComment {
+                d.review.pending_comments.push(reviews::PendingComment {
                     id: path.into(),
                     path: path.into(),
                     label: label.into(),
@@ -2373,7 +2373,7 @@ impl State {
         s
     }
 
-    pub(super) fn pending_sample() -> Self {
+    pub(super) fn pr_access_sample() -> Self {
         let mut s = Self::sample();
         s.list[0].identity = Some(s.sample_identity());
         s.list[0].author = "maya".into();
@@ -2866,8 +2866,8 @@ mod tests {
     }
     #[test]
     fn pr_author_grant_requires_the_same_platform_repository_and_account() {
-        let mut s = State::pending_sample();
-        let key = s.pending_author().unwrap().clone();
+        let mut s = State::pr_access_sample();
+        let key = s.author_awaiting_trust().unwrap().clone();
         for wrong in [
             crate::settings::PrAuthor {
                 platform: "gitlab.com".into(),
@@ -2903,26 +2903,26 @@ mod tests {
         assert!(app.pulls.worker.is_none());
         app.pulls.handle(Event::Open(0), &ctx, Path::new("."));
         assert_eq!(app.pulls.draft, "unsent");
-        assert!(app.pulls.pending_review.is_some());
+        assert!(app.pulls.request_awaiting_trust.is_some());
     }
 
     #[test]
     fn pr_author_prompt_gates_commits_and_restored_pages_before_download() {
         let ctx = egui::Context::default();
         let root = Path::new(".");
-        let mut s = State::pending_sample();
-        assert!(s.worker.is_none() && s.pending_review.is_some());
+        let mut s = State::pr_access_sample();
+        assert!(s.worker.is_none() && s.request_awaiting_trust.is_some());
         s.handle(Event::Commit(0, 1, super::CommitClick::Single), &ctx, root);
         assert!(s.worker.is_none() && s.changes().is_none());
         let visit = s.snapshot().unwrap();
         s.remember(2);
         s.handle(Event::ReviewOnce, &ctx, root);
-        assert!(s.worker.is_some() && s.pending_review.is_none());
+        assert!(s.worker.is_some() && s.request_awaiting_trust.is_none());
         s.handle(Event::OpenTab(0), &ctx, root);
-        assert!(s.worker.is_none() && s.pending_review.is_some());
+        assert!(s.worker.is_none() && s.request_awaiting_trust.is_some());
         s.handle(Event::Close, &ctx, root);
         s.restore(2, 248, &visit, &ctx, root);
-        assert!(s.worker.is_none() && s.pending_review.is_some());
+        assert!(s.worker.is_none() && s.request_awaiting_trust.is_some());
         assert!(s.zen(NavKey::L).is_none());
         assert_eq!(s.zen(NavKey::Escape), Some(Event::Back));
     }
@@ -2958,7 +2958,7 @@ mod tests {
         let view = s.snapshot().unwrap();
         let ctx = egui::Context::default();
         let root = Path::new(".");
-        let mut pending = State::pending_sample();
+        let mut pending = State::pr_access_sample();
         pending.restore(8, 248, &view, &ctx, root);
         pending.handle(Event::ReviewOnce, &ctx, root);
         assert_eq!(pending.snapshot().unwrap().path, "src/diff.rs");
@@ -2988,7 +2988,7 @@ mod tests {
         let first = app.tabs.active().view.clone();
         // History inside a one-time review keeps the approval until we leave it.
         app.pulls.list[0].trusted = false;
-        app.pulls.approved_once = true;
+        app.pulls.one_time_access = true;
         assert_eq!(first.path, "src/nav.rs");
         assert!(first.address.contains("/pull/248/files/src/nav.rs"));
         assert_eq!(crate::shell::tab_label(&first), "#248 · nav.rs diff");
@@ -3004,7 +3004,7 @@ mod tests {
             app.poll_background(&ctx);
             app.pulls.worker = None;
             assert_eq!(app.pulls.file, file);
-            assert!(app.pulls.pending_review.is_none());
+            assert!(app.pulls.request_awaiting_trust.is_none());
         }
     }
 
@@ -3186,7 +3186,10 @@ mod tests {
         });
         state.handle(Event::Open(1), &egui::Context::default(), Path::new("."));
         assert_eq!(state.number(), Some(249));
-        assert!(state.pending_review.is_some(), "new author needs approval");
+        assert!(
+            state.request_awaiting_trust.is_some(),
+            "new author needs approval"
+        );
     }
 
     #[test]
@@ -3326,7 +3329,7 @@ mod tests {
         frame(&mut app);
         let viewer = app.pulls.viewer.get_mut();
         let first = viewer.draft_for_path("src/nav.rs").unwrap();
-        assert_eq!(first.mode, ComposerMode::Review);
+        assert_eq!(first.mode, ComposerMode::ReviewComment);
         assert_eq!(first.start_line, 1);
         let editor = first.editor;
         viewer.delivery(editor, Some(Delivery::Sending));
@@ -3434,7 +3437,7 @@ mod tests {
         assert_eq!(viewer.nav.visual_line_range(), Some((1, 2)));
         assert_eq!(
             viewer.compose_selection.map(|(mode, _)| mode),
-            Some(crate::shell::ComposerMode::Ask)
+            Some(crate::shell::ComposerMode::AskAi)
         );
     }
 
@@ -3448,7 +3451,7 @@ mod tests {
         assert_eq!(viewer.nav.visual_line_range(), Some((3, 3)));
         assert_eq!(
             viewer.compose_selection.map(|(mode, _)| mode),
-            Some(crate::shell::ComposerMode::Ask)
+            Some(crate::shell::ComposerMode::AskAi)
         );
     }
 

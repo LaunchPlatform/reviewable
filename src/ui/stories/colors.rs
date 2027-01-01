@@ -1,7 +1,7 @@
 //! Live swatches from the same visual roles as the application.
 use super::{Story, StoryState};
 use crate::ui::kit::AnnotationKind;
-use crate::ui::{appearance, context::widgets, minimap, review::thread, text_view};
+use crate::ui::{appearance, context::widgets, inline_annotations::thread, minimap, text_view};
 use crate::{diff::LineKind, highlight::TokenKind};
 use egui::{Color32, RichText, Ui, vec2};
 
@@ -41,7 +41,7 @@ impl StoryState for Colors {
                 let v = ui.visuals();
                 let colors = [
                     ("Panel", v.panel_fill),
-                    ("Agent card", v.window_fill()),
+                    ("AI annotation card", v.window_fill()),
                     ("Message", v.widgets.inactive.bg_fill),
                     ("Text", v.text_color()),
                     ("Active tab", crate::ui::kit::accent(ui)),

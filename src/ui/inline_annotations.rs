@@ -1,7 +1,7 @@
 //! Inline annotations shared by local files, PRs and the input stories.
 use super::kit::{self, AnnotationKind};
 use super::viewer::{DRAFT_KEY, LineAttachment, comment_text_rows};
-use crate::shell::{ComposerMode, Delivery, ReviewComment, ReviewDraft};
+use crate::shell::{ComposerMode, Delivery, InlineDraft, ReviewComment};
 use egui::{Frame, Key, Modifiers, Ui};
 
 pub(super) mod saved;
@@ -20,16 +20,16 @@ pub(super) enum RangeStatus {
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Posting {
     #[default]
-    ReviewOrDirect,
-    DirectOnly,
+    PendingOrImmediate,
+    ImmediateOnly,
 }
 
 impl Posting {
     fn hint(self, ui: &mut Ui) {
         let command = super::shortcut::CommandKey::current(ui.ctx()).name();
         let prefix = match self {
-            Self::ReviewOrDirect => "Shift+Enter adds to review · ",
-            Self::DirectOnly => "",
+            Self::PendingOrImmediate => "Shift+Enter adds to review · ",
+            Self::ImmediateOnly => "",
         };
         ui.weak(format!("{prefix}{command}+Enter posts now"));
     }
@@ -58,14 +58,14 @@ pub(super) struct Threads {
 
 #[derive(Default)]
 pub(super) struct ThreadWrites {
-    pub displaced: Vec<ReviewDraft>,
+    pub displaced: Vec<InlineDraft>,
     pub submitting: bool,
     pub busy: std::collections::HashSet<usize>,
     pub errors: std::collections::HashMap<usize, String>,
 }
 
 impl ThreadWrites {
-    pub(super) fn park_sending(&mut self, slot: &mut Option<ReviewDraft>) {
+    pub(super) fn park_sending(&mut self, slot: &mut Option<InlineDraft>) {
         if let Some(draft) = slot.take_if(|d| d.delivery == Delivery::Sending) {
             self.displaced.push(draft);
         }
@@ -182,12 +182,12 @@ pub(super) fn confirm_delete(ui: &mut Ui, actions: kit::HoverActions, id: &str) 
     confirmed
 }
 
-pub(super) struct ReviewUi<'a> {
+pub(super) struct InlineAnnotationUi<'a> {
     pub(super) threads: &'a mut Threads,
     pub(super) mapped: Option<&'a super::viewer::MappedRows>,
     pub(super) avatar: &'a dyn Fn(&str) -> Option<egui::TextureId>,
     pub(super) comments: &'a [ReviewComment],
-    pub(super) draft: &'a mut Option<ReviewDraft>,
+    pub(super) draft: &'a mut Option<InlineDraft>,
     pub(super) edit_id: &'a mut Option<egui::Id>,
     pub(super) draft_scroll: &'a mut bool,
     pub(super) draft_focus: &'a mut bool,
@@ -198,9 +198,9 @@ pub(super) struct ReviewUi<'a> {
 const FIRST_SEND: u64 = super::context::FIRST / 2;
 
 fn visible_drafts<'a>(
-    draft: Option<&'a ReviewDraft>,
+    draft: Option<&'a InlineDraft>,
     threads: &'a Threads,
-) -> impl Iterator<Item = &'a ReviewDraft> {
+) -> impl Iterator<Item = &'a InlineDraft> {
     threads
         .writes
         .displaced
@@ -212,20 +212,20 @@ fn visible_drafts<'a>(
 pub(super) fn inline_attachments(
     path: &str,
     comments: &[ReviewComment],
-    draft: Option<&ReviewDraft>,
+    draft: Option<&InlineDraft>,
     threads: &Threads,
 ) -> Vec<LineAttachment> {
     let mut blocks = Vec::new();
     let mut replies = std::collections::HashMap::<usize, usize>::new();
     for c in comments.iter().filter(|c| c.path == path) {
-        if let Some(root) = c.reply_to {
+        if let Some(root) = c.root_comment_index {
             *replies.entry(root).or_default() += 3 + comment_text_rows(&c.body);
         }
     }
     for (index, comment) in comments
         .iter()
         .enumerate()
-        .filter(|(_, c)| c.path == path && c.reply_to.is_none())
+        .filter(|(_, c)| c.path == path && c.root_comment_index.is_none())
     {
         blocks.push(LineAttachment {
             end_line: comment.end_line,
@@ -233,7 +233,7 @@ pub(super) fn inline_attachments(
             order: u32::try_from(index).unwrap_or(u32::MAX),
             key: u64::try_from(index).unwrap_or(0),
             collapsed: threads.collapsed.contains(&index),
-            editing: draft.is_some_and(|d| d.path == path && d.reply_to == Some(index)),
+            editing: draft.is_some_and(|d| d.path == path && d.root_comment_index == Some(index)),
             measured_height_bits: None,
             body_lines: comment_text_rows(&comment.body)
                 + replies.get(&index).copied().unwrap_or_default(),
@@ -242,7 +242,7 @@ pub(super) fn inline_attachments(
     for d in visible_drafts(draft, threads).filter(|d| {
         d.path == path
             && d.mode != ComposerMode::Idle
-            && d.reply_to
+            && d.root_comment_index
                 .and_then(|i| comments.get(i))
                 .is_none_or(|c| c.path != path)
     }) {
@@ -250,7 +250,7 @@ pub(super) fn inline_attachments(
             end_line: d.end_line,
             source_side: d.source_side,
             order: d
-                .reply_to
+                .root_comment_index
                 .and_then(|i| u32::try_from(i).ok())
                 .unwrap_or(u32::MAX),
             key: if d.delivery == Delivery::Sending {
@@ -279,8 +279,8 @@ fn range(start: u32, end: u32) -> String {
 pub(super) enum Action {
     Asked,
     Discard,
-    Pending,
-    Direct,
+    AddToPendingReview,
+    PublishNow,
 }
 
 const LAST_MODE: &str = "last-annotation-mode";
@@ -288,26 +288,26 @@ const LAST_MODE: &str = "last-annotation-mode";
 pub(super) fn initial_mode(ctx: &egui::Context) -> ComposerMode {
     if super::context::has_available_model(ctx) {
         ctx.data(|d| d.get_temp(egui::Id::unique(LAST_MODE)))
-            .unwrap_or(ComposerMode::Ask)
+            .unwrap_or(ComposerMode::AskAi)
     } else {
-        ComposerMode::Review
+        ComposerMode::ReviewComment
     }
 }
 
 pub(in crate::ui) fn draft_kind(mode: ComposerMode) -> AnnotationKind {
     match mode {
-        ComposerMode::Ask => AnnotationKind::Ai,
-        ComposerMode::Idle | ComposerMode::Review => AnnotationKind::Review,
+        ComposerMode::AskAi => AnnotationKind::Ai,
+        ComposerMode::Idle | ComposerMode::ReviewComment => AnnotationKind::Review,
     }
 }
 
-fn mode_header(ui: &mut Ui, draft: &mut ReviewDraft) -> bool {
+fn mode_header(ui: &mut Ui, draft: &mut InlineDraft) -> bool {
     let mut selected = false;
     ui.horizontal_wrapped(|ui| {
-        if draft.reply_to.is_some() {
+        if draft.root_comment_index.is_some() {
             AnnotationKind::Review.heading(ui, "Reply");
         } else {
-            for mode in [ComposerMode::Ask, ComposerMode::Review] {
+            for mode in [ComposerMode::AskAi, ComposerMode::ReviewComment] {
                 let label = draft_kind(mode).marker(ui, mode.label());
                 if kit::choice::toggle(ui, (draft.mode == mode).into(), label)
                     .accessible_name(mode.label())
@@ -355,11 +355,11 @@ fn take_submission(ui: &Ui, mode: ComposerMode) -> Option<Action> {
             };
             let command = modifiers.command_only() && !(modifiers.mac_cmd && modifiers.ctrl);
             let submission = match mode {
-                ComposerMode::Ask if modifiers.is_none() || command => Action::Asked,
-                ComposerMode::Review if modifiers.matches_exact(Modifiers::SHIFT) => {
-                    Action::Pending
+                ComposerMode::AskAi if modifiers.is_none() || command => Action::Asked,
+                ComposerMode::ReviewComment if modifiers.matches_exact(Modifiers::SHIFT) => {
+                    Action::AddToPendingReview
                 }
-                ComposerMode::Review if command => Action::Direct,
+                ComposerMode::ReviewComment if command => Action::PublishNow,
                 _ => return true,
             };
             if !repeat && action.is_none() {
@@ -373,13 +373,13 @@ fn take_submission(ui: &Ui, mode: ComposerMode) -> Option<Action> {
 
 pub(super) fn composer(
     ui: &mut Ui,
-    draft: &mut ReviewDraft,
+    draft: &mut InlineDraft,
     focus: &mut bool,
     edit_id: &mut Option<egui::Id>,
     status: RangeStatus,
     posting: Posting,
 ) -> Option<Action> {
-    let reply = draft.reply_to.is_some();
+    let reply = draft.root_comment_index.is_some();
     let id = egui::Id::unique(("annotation", draft.editor));
     let opening = std::mem::take(focus);
     if opening {
@@ -392,13 +392,15 @@ pub(super) fn composer(
     let submit = focused
         .then(|| take_submission(ui, initial_mode))
         .flatten()
-        .filter(|action| posting == Posting::ReviewOrDirect || !matches!(action, Action::Pending));
+        .filter(|action| {
+            posting == Posting::PendingOrImmediate || !matches!(action, Action::AddToPendingReview)
+        });
     let tab = key(Modifiers::SHIFT, Key::Tab) || key(Modifiers::NONE, Key::Tab);
     if tab && !reply && !draft.confirming {
-        draft.mode = if draft.mode == ComposerMode::Ask {
-            ComposerMode::Review
+        draft.mode = if draft.mode == ComposerMode::AskAi {
+            ComposerMode::ReviewComment
         } else {
-            ComposerMode::Ask
+            ComposerMode::AskAi
         };
     }
     // Reserve the top-right corner before the mode labels wrap in narrow panes.
@@ -410,7 +412,7 @@ pub(super) fn composer(
             (selected, discard)
         })
         .inner;
-    let ask = draft.mode == ComposerMode::Ask;
+    let ask = draft.mode == ComposerMode::AskAi;
     let submit = submit.filter(|_| draft.mode == initial_mode);
     *edit_id = Some(id);
     if tab {
@@ -488,7 +490,7 @@ pub(super) fn composer(
             || draft.mode != initial_mode
             || matches!(
                 action,
-                Some(Action::Asked | Action::Pending | Action::Direct)
+                Some(Action::Asked | Action::AddToPendingReview | Action::PublishNow)
             )
             || (opening
                 && draft.source == crate::shell::DraftSource::Zen
@@ -508,7 +510,7 @@ pub(super) fn paint_inline_block(
     ui: &mut Ui,
     rect: egui::Rect,
     key: u64,
-    state: &mut ReviewUi<'_>,
+    state: &mut InlineAnnotationUi<'_>,
 ) -> InlineMeasurement {
     if rect.width() < 10. || rect.height() < 10. {
         return InlineMeasurement {
@@ -555,10 +557,10 @@ pub(super) fn paint_inline_block(
 }
 
 impl Threads {
-    fn editor_status(&self, draft: &ReviewDraft) -> RangeStatus {
+    fn editor_status(&self, draft: &InlineDraft) -> RangeStatus {
         if self.writes.submitting
             || draft
-                .reply_to
+                .root_comment_index
                 .is_some_and(|i| self.writes.busy.contains(&i))
         {
             RangeStatus::Loading
@@ -568,7 +570,7 @@ impl Threads {
     }
 }
 
-fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
+fn edit(ui: &mut Ui, state: &mut InlineAnnotationUi<'_>) {
     let Some(draft) = state.draft.as_mut() else {
         return;
     };
@@ -581,7 +583,7 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
         status,
         state.threads.posting,
     );
-    if draft.mode == ComposerMode::Review
+    if draft.mode == ComposerMode::ReviewComment
         && !draft.confirming
         && matches!(draft.delivery, Delivery::Ready | Delivery::Failed(_))
     {
@@ -609,7 +611,7 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
             _ => {}
         }
     }
-    if draft.mode == ComposerMode::Review
+    if draft.mode == ComposerMode::ReviewComment
         && !draft.confirming
         && let Some((editor, start, end)) = state.threads.suggestion
         && editor == draft.editor
@@ -642,7 +644,7 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
         ));
     } else if state.threads.range_status == RangeStatus::Inline
         && state.threads.suggestion.is_none()
-        && draft.mode == ComposerMode::Review
+        && draft.mode == ComposerMode::ReviewComment
         && draft.delivery != Delivery::Unavailable
     {
         state.threads.posting.hint(ui);
@@ -654,8 +656,8 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
             *state.draft_scroll = false;
         }
         Some(Action::Discard) => *state.draft = None,
-        Some(Action::Pending) => draft.delivery = Delivery::Queue,
-        Some(Action::Direct) => draft.delivery = Delivery::Publish,
+        Some(Action::AddToPendingReview) => draft.delivery = Delivery::AddToPendingReview,
+        Some(Action::PublishNow) => draft.delivery = Delivery::PublishNow,
         None => return,
     }
     if let Some(id) = *state.edit_id {
@@ -664,7 +666,7 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
     }
 }
 
-fn text_field(ui: &mut Ui, draft: &mut ReviewDraft, id: egui::Id, hint: &str) {
+fn text_field(ui: &mut Ui, draft: &mut InlineDraft, id: egui::Id, hint: &str) {
     egui::ScrollArea::vertical()
         .id_salt(("body", id))
         .max_height(52.)
@@ -688,7 +690,7 @@ fn text_field(ui: &mut Ui, draft: &mut ReviewDraft, id: egui::Id, hint: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReviewDraft, ReviewUi, inline_attachments, paint_inline_block};
+    use super::{InlineAnnotationUi, InlineDraft, inline_attachments, paint_inline_block};
     use crate::diff::SourceSide;
     use egui::{Event, Key, Modifiers, Pos2};
 
@@ -707,7 +709,7 @@ mod tests {
 
     fn frame(
         ctx: &egui::Context,
-        state: &mut ReviewUi<'_>,
+        state: &mut InlineAnnotationUi<'_>,
         events: Vec<Event>,
     ) -> egui::FullOutput {
         let mut out = ctx.run_ui(
@@ -720,7 +722,7 @@ mod tests {
                 for block in
                     inline_attachments("f", state.comments, state.draft.as_ref(), state.threads)
                 {
-                    let h = crate::ui::viewer::review_block_height(&block);
+                    let h = crate::ui::viewer::annotation_block_height(&block);
                     paint_inline_block(
                         ui,
                         egui::Rect::from_min_size(egui::pos2(0., top), egui::vec2(640., h)),
@@ -739,7 +741,7 @@ mod tests {
         crate::ui::kit::phosphor_icon(name).unwrap().0.to_string()
     }
 
-    fn hover(ctx: &egui::Context, state: &mut ReviewUi<'_>, label: &str) -> Pos2 {
+    fn hover(ctx: &egui::Context, state: &mut InlineAnnotationUi<'_>, label: &str) -> Pos2 {
         let out = frame(ctx, state, vec![]);
         let pos = out
             .shapes
@@ -759,7 +761,7 @@ mod tests {
         pos
     }
 
-    fn click(ctx: &egui::Context, state: &mut ReviewUi<'_>, label: &str) {
+    fn click(ctx: &egui::Context, state: &mut InlineAnnotationUi<'_>, label: &str) {
         let pos = hover(ctx, state, label);
         for pressed in [true, false] {
             frame(
@@ -776,7 +778,7 @@ mod tests {
         frame(ctx, state, vec![Event::PointerMoved(Pos2::ZERO)]);
     }
 
-    fn settle_motion(ctx: &egui::Context, state: &mut ReviewUi<'_>) {
+    fn settle_motion(ctx: &egui::Context, state: &mut InlineAnnotationUi<'_>) {
         let end = ctx.input(|i| i.time) + f64::from(ctx.global_style().animation_time);
         while ctx.input(|i| i.time) < end {
             frame(ctx, state, vec![]);
@@ -800,7 +802,7 @@ mod tests {
         let mut root = crate::ui::fixtures::note("f", 73, 82, "One comment");
         root.submitted = true;
         root.edit_id = Some("root".into());
-        let mut state = ReviewUi {
+        let mut state = InlineAnnotationUi {
             threads: &mut super::Threads::default(),
             mapped: None,
             avatar: &|_| None,
@@ -873,7 +875,7 @@ mod tests {
         let mut root = crate::ui::fixtures::note("f", 73, 82, "One comment");
         root.submitted = true;
         root.edit_id = Some("root".into());
-        let mut state = ReviewUi {
+        let mut state = InlineAnnotationUi {
             threads: &mut super::Threads::default(),
             mapped: None,
             avatar: &|_| None,
@@ -905,21 +907,21 @@ mod tests {
         crate::ui::kit::install_fonts(&ctx);
         // The code viewport stacks source rows without vertical spacing.
         ctx.global_style_mut(|style| style.spacing.item_spacing.y = 0.);
-        let mut state = ReviewUi {
+        let mut state = InlineAnnotationUi {
             threads: &mut super::Threads::default(),
             mapped: None,
             avatar: &|_| None,
             comments: &[],
-            draft: &mut Some(ReviewDraft::from_lines("f", 73, 82, SourceSide::After)),
+            draft: &mut Some(InlineDraft::from_lines("f", 73, 82, SourceSide::After)),
             edit_id: &mut None,
             draft_scroll: &mut false,
             draft_focus: &mut false,
         };
         let visuals = &ctx.global_style().visuals;
         for (mode, delivery) in [
-            (ComposerMode::Review, Delivery::Unavailable),
-            (ComposerMode::Ask, Delivery::Unavailable),
-            (ComposerMode::Review, Delivery::Ready),
+            (ComposerMode::ReviewComment, Delivery::Unavailable),
+            (ComposerMode::AskAi, Delivery::Unavailable),
+            (ComposerMode::ReviewComment, Delivery::Ready),
         ] {
             let draft = state.draft.as_mut().unwrap();
             draft.mode = mode;
@@ -963,8 +965,8 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let comments = [crate::ui::fixtures::note("f", 0, 0, "File question")];
-        let mut state = ReviewUi {
-            threads: &mut crate::ui::review::Threads::default(),
+        let mut state = InlineAnnotationUi {
+            threads: &mut crate::ui::inline_annotations::Threads::default(),
             mapped: None,
             avatar: &|_| None,
             comments: &comments,
@@ -1027,9 +1029,9 @@ mod tests {
         root.edit_id = Some("root".into());
         root.delete_id = Some("root".into());
         let mut reply = crate::ui::fixtures::note("f", 633, 637, "Follow-up");
-        reply.reply_to = Some(0);
+        reply.root_comment_index = Some(0);
         reply.edit_id = Some("reply".into());
-        let mut state = ReviewUi {
+        let mut state = InlineAnnotationUi {
             threads: &mut super::Threads::default(),
             mapped: None,
             avatar: &|_| None,
@@ -1087,7 +1089,7 @@ mod tests {
         assert_eq!(state.draft.as_ref().unwrap().body, "Draft");
     }
 
-    fn assert_github_thread_header(ctx: &egui::Context, state: &mut ReviewUi<'_>) {
+    fn assert_github_thread_header(ctx: &egui::Context, state: &mut InlineAnnotationUi<'_>) {
         let idle = frame(ctx, state, vec![]);
         for label in [
             "After lines 120–129",
@@ -1178,13 +1180,13 @@ mod tests {
         root.submitted = true;
         root.can_toggle = true;
         let mut reply = crate::ui::fixtures::note("f", 120, 129, "follow up");
-        reply.reply_to = Some(0);
+        reply.root_comment_index = Some(0);
         reply.last_edited_at = Some("2026-01-01T00:00:00Z".into());
         reply.edit_id = Some("pending-reply".into());
         reply.delete_id = Some("pending-reply".into());
         let comments = [root, reply];
-        let mut state = ReviewUi {
-            threads: &mut crate::ui::review::Threads::default(),
+        let mut state = InlineAnnotationUi {
+            threads: &mut crate::ui::inline_annotations::Threads::default(),
             mapped: None,
             avatar: &|_| None,
             comments: &comments,
@@ -1248,7 +1250,7 @@ mod tests {
         check_thread_animation(&ctx, &mut state);
     }
 
-    fn check_thread_animation(ctx: &egui::Context, state: &mut ReviewUi<'_>) {
+    fn check_thread_animation(ctx: &egui::Context, state: &mut InlineAnnotationUi<'_>) {
         let collapse = crate::ui::kit::phosphor_icon("caret-down")
             .unwrap()
             .0
@@ -1279,7 +1281,7 @@ mod tests {
     #[test]
     fn range_hint_requires_a_click_and_does_not_submit() {
         let ctx = egui::Context::default();
-        let mut draft = ReviewDraft::from_lines("f", 1943, 1955, SourceSide::After);
+        let mut draft = InlineDraft::from_lines("f", 1943, 1955, SourceSide::After);
         draft.body = "abc".into();
         draft.delivery = crate::shell::Delivery::Failed("could not be resolved".into());
         let mut threads = super::Threads {
@@ -1287,7 +1289,7 @@ mod tests {
             range_status: super::RangeStatus::Outside,
             ..Default::default()
         };
-        let mut state = ReviewUi {
+        let mut state = InlineAnnotationUi {
             threads: &mut threads,
             mapped: None,
             avatar: &|_| None,
@@ -1311,11 +1313,11 @@ mod tests {
     fn sending_review_keeps_annotation_header_and_body() {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
-        let mut draft = ReviewDraft::from_lines("f", 8, 5, SourceSide::Before);
+        let mut draft = InlineDraft::from_lines("f", 8, 5, SourceSide::Before);
         draft.delivery = crate::shell::Delivery::Ready;
         draft.body = "Check the return value".into();
-        let mut state = ReviewUi {
-            threads: &mut crate::ui::review::Threads::default(),
+        let mut state = InlineAnnotationUi {
+            threads: &mut crate::ui::inline_annotations::Threads::default(),
             mapped: None,
             avatar: &|_| None,
             comments: &[],
@@ -1374,10 +1376,10 @@ mod tests {
 
         let ctx = egui::Context::default();
         crate::ui::context::select_fixture_model(&ctx);
-        let mut draft = ReviewDraft::from_lines("f", 8, 5, SourceSide::Before);
+        let mut draft = InlineDraft::from_lines("f", 8, 5, SourceSide::Before);
         draft.delivery = Delivery::Ready;
         draft.body = "A question".into();
-        let mut state = ReviewUi {
+        let mut state = InlineAnnotationUi {
             threads: &mut super::Threads::default(),
             mapped: None,
             avatar: &|_| None,
@@ -1403,18 +1405,21 @@ mod tests {
             );
             assert_eq!(state.draft.as_ref().unwrap().delivery, Delivery::Ready);
         }
-        state.threads.posting = super::Posting::DirectOnly;
+        state.threads.posting = super::Posting::ImmediateOnly;
         let out = frame(&ctx, &mut state, enter(Modifiers::SHIFT));
         assert_eq!(state.draft.as_ref().unwrap().delivery, Delivery::Ready);
         assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("Add to review"))));
         frame(&ctx, &mut state, enter(Modifiers::NONE));
         assert_eq!(state.draft.as_ref().unwrap().body, "A question\n");
         // A restored comment may differ from the mode last used in another file.
-        assert_eq!(super::initial_mode(&ctx), super::ComposerMode::Ask);
+        assert_eq!(super::initial_mode(&ctx), super::ComposerMode::AskAi);
         frame(&ctx, &mut state, submit());
-        assert_eq!(super::initial_mode(&ctx), super::ComposerMode::Review);
+        assert_eq!(
+            super::initial_mode(&ctx),
+            super::ComposerMode::ReviewComment
+        );
         let draft = state.draft.as_ref().unwrap();
-        assert_eq!(draft.delivery, Delivery::Publish);
+        assert_eq!(draft.delivery, Delivery::PublishNow);
         assert_eq!(draft.body, "A question\n");
     }
 
@@ -1433,7 +1438,7 @@ mod tests {
                     ui,
                     "Comment now",
                     super::kit::Readiness::Ready,
-                    super::Posting::ReviewOrDirect,
+                    super::Posting::PendingOrImmediate,
                 );
             });
             out.textures_delta.clear();
@@ -1466,12 +1471,12 @@ mod tests {
     #[test]
     fn keyboard_submission_keeps_replies_on_their_root() {
         let ctx = egui::Context::default();
-        let mut state = ReviewUi {
-            threads: &mut crate::ui::review::Threads::default(),
+        let mut state = InlineAnnotationUi {
+            threads: &mut crate::ui::inline_annotations::Threads::default(),
             mapped: None,
             avatar: &|_| None,
             comments: &[],
-            draft: &mut Some(ReviewDraft::from_lines("f", 8, 5, SourceSide::Before)),
+            draft: &mut Some(InlineDraft::from_lines("f", 8, 5, SourceSide::Before)),
             edit_id: &mut None,
             draft_scroll: &mut false,
             draft_focus: &mut true,
@@ -1481,9 +1486,9 @@ mod tests {
         frame(&ctx, &mut state, vec![Event::Text("A question".into())]);
         frame(&ctx, &mut state, enter(Modifiers::SHIFT));
         let mut draft = state.draft.take().unwrap();
-        assert_eq!(draft.delivery, crate::shell::Delivery::Queue);
+        assert_eq!(draft.delivery, crate::shell::Delivery::AddToPendingReview);
         assert_eq!(state.comments.len(), 0);
-        let mut saved = draft.pending();
+        let mut saved = draft.take_comment();
         saved.submitted = true;
         let upstream = [saved];
         state.comments = &upstream;
@@ -1501,8 +1506,8 @@ mod tests {
             enter(Modifiers::MAC_CMD | Modifiers::COMMAND),
         );
         let reply = state.draft.as_ref().unwrap();
-        assert_eq!(reply.delivery, crate::shell::Delivery::Publish);
-        assert_eq!(reply.reply_to, Some(0));
+        assert_eq!(reply.delivery, crate::shell::Delivery::PublishNow);
+        assert_eq!(reply.root_comment_index, Some(0));
         assert_eq!(reply.address, state.comments[0].address);
         assert_eq!(reply.body, "An answer");
         assert_eq!(state.comments.len(), 1);
@@ -1521,7 +1526,7 @@ mod tests {
         settle_motion(&ctx, &mut state);
         click(&ctx, &mut state, "Reply now");
         let retry = state.draft.as_ref().unwrap();
-        assert_eq!(retry.delivery, crate::shell::Delivery::Publish);
+        assert_eq!(retry.delivery, crate::shell::Delivery::PublishNow);
         assert_eq!(retry.body, "An answer");
     }
 }
@@ -1529,8 +1534,8 @@ mod tests {
 #[test]
 fn undo_history_follows_the_draft_across_modes_but_not_reopening() {
     let ctx = egui::Context::default();
-    let mut draft = ReviewDraft::from_lines("f", 2, 2, crate::diff::SourceSide::After);
-    let field = |draft: &mut ReviewDraft| {
+    let mut draft = InlineDraft::from_lines("f", 2, 2, crate::diff::SourceSide::After);
+    let field = |draft: &mut InlineDraft| {
         let mut id = None;
         ctx.run_ui(egui::RawInput::default(), |ui| {
             composer(
@@ -1539,16 +1544,16 @@ fn undo_history_follows_the_draft_across_modes_but_not_reopening() {
                 &mut true,
                 &mut id,
                 RangeStatus::Inline,
-                crate::ui::review::Posting::ReviewOrDirect,
+                crate::ui::inline_annotations::Posting::PendingOrImmediate,
             );
         })
         .drop_without_applying_deltas();
         id.unwrap()
     };
     let review = field(&mut draft);
-    draft.mode = ComposerMode::Ask;
+    draft.mode = ComposerMode::AskAi;
     assert_eq!(review, field(&mut draft));
-    let mut reopened = ReviewDraft::from_lines("f", 2, 2, crate::diff::SourceSide::After);
+    let mut reopened = InlineDraft::from_lines("f", 2, 2, crate::diff::SourceSide::After);
     assert_ne!(review, field(&mut reopened));
 }
 
@@ -1558,7 +1563,7 @@ fn discard_stays_at_the_top_right_when_the_header_wraps() {
     super::kit::install_fonts(&ctx);
     let close = super::kit::phosphor_icon("x").unwrap().0.to_string();
     for width in [190., 640.] {
-        let mut draft = ReviewDraft::from_lines("f", 100, 120, crate::diff::SourceSide::After);
+        let mut draft = InlineDraft::from_lines("f", 100, 120, crate::diff::SourceSide::After);
         let mut corner = egui::Pos2::ZERO;
         let mut paint = |ui: &mut egui::Ui| {
             ui.set_width(width);
@@ -1569,7 +1574,7 @@ fn discard_stays_at_the_top_right_when_the_header_wraps() {
                 &mut false,
                 &mut None,
                 RangeStatus::Inline,
-                crate::ui::review::Posting::ReviewOrDirect,
+                crate::ui::inline_annotations::Posting::PendingOrImmediate,
             );
         };
         ctx.run_ui(egui::RawInput::default(), &mut paint)
@@ -1718,7 +1723,7 @@ fn dated_thread_keeps_reply_and_metadata_below_short_text() {
         created: "2020-01-02T03:04:05Z".parse().unwrap(),
         url: "https://github.com/o/r/pull/1#discussion_r1".into(),
     });
-    let mut state = ReviewUi {
+    let mut state = InlineAnnotationUi {
         threads: &mut Threads::default(),
         mapped: None,
         avatar: &|_| None,

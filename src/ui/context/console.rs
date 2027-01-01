@@ -3,7 +3,7 @@ mod export;
 #[cfg(any(test, feature = "storybook"))]
 use super::models::ApiModelConfig;
 use super::{
-    Status,
+    RequestStatus,
     models::{ModelProvider, ModelRegistry, ProviderKind},
 };
 use crate::ui::kit;
@@ -42,7 +42,7 @@ struct Trace {
     start: Instant,
     first: Option<Duration>,
     duration: Option<Duration>,
-    status: Status,
+    status: RequestStatus,
     system: Arc<str>,
     prompt: Arc<str>,
     body: Arc<OnceLock<String>>,
@@ -139,7 +139,10 @@ impl Console {
         prompt: &str,
     ) -> Arc<OnceLock<String>> {
         if self.traces.len() >= KEEP
-            && let Some(index) = self.traces.iter().position(|t| t.status != Status::Pending)
+            && let Some(index) = self
+                .traces
+                .iter()
+                .position(|t| t.status != RequestStatus::Pending)
         {
             let finished = self.traces.remove(index);
             self.archived.push(finished.snapshot());
@@ -180,7 +183,7 @@ impl Console {
             start: Instant::now(),
             first: None,
             duration: None,
-            status: Status::Pending,
+            status: RequestStatus::Pending,
             system: system.into(),
             prompt: prompt.into(),
             body: Arc::clone(&body),
@@ -207,27 +210,27 @@ impl Console {
     fn pending(&mut self, id: u64) -> Option<&mut Trace> {
         self.traces
             .iter_mut()
-            .find(|t| t.id == id && t.status == Status::Pending)
+            .find(|t| t.id == id && t.status == RequestStatus::Pending)
     }
     pub(super) fn record_reply(&mut self, id: u64, text: String) {
         if let Some(trace) = self.pending(id) {
             trace.answer = Arc::new(text);
         }
     }
-    pub(super) fn finish(&mut self, id: u64, status: Status, result: &str) {
+    pub(super) fn finish(&mut self, id: u64, status: RequestStatus, result: &str) {
         if let Some(t) = self.pending(id) {
             t.status = status;
             t.duration = Some(t.start.elapsed());
             match status {
-                Status::Complete => result.clone_into(Arc::make_mut(&mut t.answer)),
-                Status::Failed => result.clone_into(&mut t.error),
+                RequestStatus::Complete => result.clone_into(Arc::make_mut(&mut t.answer)),
+                RequestStatus::Failed => result.clone_into(&mut t.error),
                 _ => {}
             }
         }
     }
 }
 
-// History allocates message IDs from FIRST. A single raw slot has no Book entry.
+// Chat turn IDs start at FIRST. Raw requests have no associated chat turn.
 const RAW: u64 = 0;
 enum Action {
     Send,
@@ -352,7 +355,7 @@ impl Console {
 
     fn clear_finished(&mut self) {
         self.archived.clear();
-        self.traces.retain(|t| t.status == Status::Pending);
+        self.traces.retain(|t| t.status == RequestStatus::Pending);
         self.export.notice.clear();
     }
 
@@ -364,9 +367,9 @@ impl Console {
             ui.strong(format!("Recent · {}", self.traces.len()));
             ui.label(format!(
                 "{} completed · {} failed · {} cancelled",
-                count(Status::Complete),
-                count(Status::Failed),
-                count(Status::Cancelled)
+                count(RequestStatus::Complete),
+                count(RequestStatus::Failed),
+                count(RequestStatus::Cancelled)
             ));
             self.export_menu(ui);
             if ui
@@ -399,7 +402,8 @@ impl Console {
                     self.copy_menu(ui, t);
                     ui.label(&t.model);
                     ui.label(format!("{:?}", t.status));
-                    if t.status == Status::Pending && ui.add(kit::button("Cancel")).clicked() {
+                    if t.status == RequestStatus::Pending && ui.add(kit::button("Cancel")).clicked()
+                    {
                         action = Some(Action::Cancel(t.id));
                     }
                 });
@@ -519,10 +523,10 @@ fn panel(ui: &mut Ui, open: &mut bool, contents: impl FnOnce(&mut Ui)) {
 pub(in crate::ui) fn drawer(ui: &mut Ui, open: &mut bool) {
     panel(ui, open, |ui| {
         super::with(&ui.ctx().clone(), |s| {
-            match s.console.show(ui, &s.book.models, &s.live) {
+            match s.console.show(ui, &s.chat_and_notes.models, &s.live) {
                 Some(Action::Send) => {
                     if let Some(target) = s
-                        .book
+                        .chat_and_notes
                         .models
                         .find(s.console.model)
                         .filter(|t| matches!(t, ModelProvider::Api(_)))
@@ -569,9 +573,13 @@ impl Console {
                 provider::SYSTEM,
                 "Explain this check.",
             );
-            self.finish(super::FIRST + 1, Status::Failed, "Connection failed.");
+            self.finish(
+                super::FIRST + 1,
+                RequestStatus::Failed,
+                "Connection failed.",
+            );
             self.begin(RAW, None, target, "", "Hello");
-            self.finish(RAW, Status::Cancelled, "");
+            self.finish(RAW, RequestStatus::Cancelled, "");
             let selected = "if items.is_empty() { return; }";
             let prompt = format!("Why is this check needed?\n\nSource excerpt:\n{selected}");
             let actions = super::actions::Actions {
@@ -593,7 +601,7 @@ impl Console {
             self.attach_tools(super::FIRST, log);
             self.finish(
                 super::FIRST,
-                Status::Complete,
+                RequestStatus::Complete,
                 "It prevents an empty list from being indexed.",
             );
         }
@@ -664,8 +672,8 @@ mod tests {
         });
         let (ctx, id) = ask_selection(root, server, "Find and annotate the selected call");
         super::super::with(&ctx, |s| {
-            let message = s.book.message(id).unwrap();
-            assert_eq!(message.status, Status::Complete);
+            let message = s.chat_and_notes.turn(id).unwrap();
+            assert_eq!(message.status, RequestStatus::Complete);
             if !prefix.starts_with("<think>") {
                 assert_eq!(message.answer, prefix);
             } else if prefix.ends_with("</think>") {
@@ -685,7 +693,7 @@ mod tests {
                     .get("activity")
                     .is_none()
             );
-            assert_eq!(s.book.notes.len(), 1);
+            assert_eq!(s.chat_and_notes.notes.len(), 1);
             let trace = &s.console.traces[0];
             assert_eq!(trace.tools[0].get().unwrap().result, "1: take()\n");
             let snapshot = serde_json::to_value(trace.snapshot()).unwrap();
@@ -703,16 +711,16 @@ mod tests {
                     && !report.contains("Consumes")
             );
             s.pin(id, 0);
-            assert_eq!(s.book.notes.len(), 2);
+            assert_eq!(s.chat_and_notes.notes.len(), 2);
         });
     }
     #[test]
     fn launch_tracks_the_owning_chat_after_a_tab_switch() {
         let mut state = super::super::State::default();
         let id = state
-            .book
+            .chat_and_notes
             .submit(None, super::super::ComposerDraft::default());
-        state.book.sessions.create();
+        state.chat_and_notes.tool_tabs.create();
         // An unconfigured target fails validation locally.
         state.launch(
             &egui::Context::default(),
@@ -739,11 +747,11 @@ mod tests {
         let body = console.begin(1, Some(0), &target, "private-system", "private-question");
         body.set("private-body".into()).unwrap();
         console.chunk(1, "private-partial");
-        console.finish(1, Status::Failed, "Connection failed.");
+        console.finish(1, RequestStatus::Failed, "Connection failed.");
         console.begin(2, Some(1), &target, "", "");
-        console.finish(2, Status::Failed, "wrong chat");
+        console.finish(2, RequestStatus::Failed, "wrong chat");
         console.begin(RAW, None, &target, "", "");
-        console.finish(RAW, Status::Failed, "raw error");
+        console.finish(RAW, RequestStatus::Failed, "raw error");
         console.begin(3, Some(0), &target, "", "retry");
 
         let report = console.report(Scope::Chat(0));
@@ -762,11 +770,11 @@ mod tests {
         let mut console = Console::default();
         let target = ModelProvider::Api(ApiModelConfig::default());
         console.begin(RAW, None, &target, "", "earlier");
-        console.finish(RAW, Status::Complete, "previous");
+        console.finish(RAW, RequestStatus::Complete, "previous");
         console.begin(RAW, None, &target, "instructions", "question");
         let answer = "例".repeat(2000);
         console.chunk(RAW, &answer);
-        console.finish(RAW, Status::Cancelled, "");
+        console.finish(RAW, RequestStatus::Cancelled, "");
 
         let trace = &console.traces[1];
         let log = console.report(Scope::Request(trace));
@@ -786,7 +794,7 @@ mod tests {
         let target = ModelProvider::Api(ApiModelConfig::default());
         for id in 1..10 {
             console.begin(id, Some(0), &target, "", "question");
-            console.finish(id, Status::Complete, "answer");
+            console.finish(id, RequestStatus::Complete, "answer");
         }
         let mut scroll_id = None;
         let mut frame = |console: &mut Console, offset: Option<f32>| {
@@ -832,7 +840,7 @@ mod tests {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mut s = super::super::State::default();
-        s.book.models.insert(
+        s.chat_and_notes.models.insert(
             ApiModelConfig {
                 display_name: "Local".into(),
                 provider_model_id: "fixture".into(),
@@ -841,7 +849,7 @@ mod tests {
             },
             None,
         );
-        let target = ModelProvider::Api(s.book.models.api_models[0].clone());
+        let target = ModelProvider::Api(s.chat_and_notes.models.api_models[0].clone());
         let server = std::thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             let mut request = Vec::new();
@@ -889,9 +897,9 @@ mod tests {
         );
         assert_eq!(t.answer.as_str(), "received");
         assert_eq!(t.body.get().unwrap(), &server.join().unwrap());
-        assert!(s.book.sessions.chats.is_empty());
+        assert!(s.chat_and_notes.tool_tabs.chats.is_empty());
         assert!(
-            !serde_json::to_string(&s.book)
+            !serde_json::to_string(&s.chat_and_notes)
                 .unwrap()
                 .contains("only this")
         );
@@ -904,7 +912,7 @@ mod tests {
         c.begin(42, Some(0), &target, "", "active");
         for _ in 0..KEEP {
             c.begin(RAW, None, &target, "", "attempt");
-            c.finish(RAW, Status::Cancelled, "");
+            c.finish(RAW, RequestStatus::Cancelled, "");
             c.chunk(RAW, "late");
         }
         c.chunk(42, "still here");

@@ -102,7 +102,7 @@ impl State {
                 old.status,
                 super::PullStatus::Merged | super::PullStatus::Closed
             )
-            && (self.approved_once || old.identity.as_ref().is_some_and(|id| grants.contains(id)))
+            && (self.one_time_access || old.identity.as_ref().is_some_and(|id| grants.contains(id)))
             && !list.iter().any(|p| p.number == old.number)
         {
             list.push(old.clone());
@@ -122,7 +122,7 @@ impl State {
             })
         });
         let once = selected
-            .filter(|_| self.approved_once)
+            .filter(|_| self.one_time_access)
             .map(|i| list[i].number);
         self.viewer.get_mut().retain_reviews(|n| {
             if once == Some(n) {
@@ -361,7 +361,7 @@ mod tests {
     fn ready_for_review_keeps_unsent_summary_but_clears_confirmation() {
         let ctx = egui::Context::default();
         let mut state = State::sample();
-        state.approved_once = true;
+        state.one_time_access = true;
         state.list[0].status = super::super::PullStatus::Draft;
         state.confirm = Some(crate::github::MergeRules::Enforce);
         state.handle(Event::Summary("Still typing".into()), &ctx, Path::new("."));

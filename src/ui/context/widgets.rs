@@ -7,8 +7,8 @@ use crate::symbols::TestVisibility;
 use crate::ui::{
     DiffMode,
     context::panel::ContextEvent,
+    inline_annotations::thread::{Collapsed, ReplyButton, collapse_button, green},
     kit::{self, AnnotationKind, HoverActions, accent, action_label},
-    review::thread::{Collapsed, ReplyButton, collapse_button, green},
 };
 use egui::{Align, Frame, Layout, RichText, ScrollArea, Stroke, Ui, vec2};
 pub(in crate::ui) use queue::{QueueAction, Row, queued};
@@ -46,9 +46,10 @@ pub(in crate::ui) fn test_filter(ui: &mut Ui) {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, serde::Deserialize, serde::Serialize, Default)]
-pub(in crate::ui) enum Tab {
+#[serde(rename_all = "snake_case")]
+pub(in crate::ui) enum ToolTab {
     #[default]
-    Paths,
+    CallPaths,
     References,
     Chat(usize),
 }
@@ -60,7 +61,7 @@ pub(in crate::ui) struct Chat<I, M> {
     pub(super) title_changed: bool,
     pub(in crate::ui) open: bool,
     pub(in crate::ui) input: I,
-    pub(in crate::ui) messages: Vec<M>,
+    pub(in crate::ui) turns: Vec<M>,
 }
 impl<I: Default, M> Chat<I, M> {
     pub(super) fn rename(&mut self, title: &str) {
@@ -115,45 +116,45 @@ impl<I: Default, M> Chat<I, M> {
             title_changed: false,
             open: true,
             input: I::default(),
-            messages: Vec::new(),
+            turns: Vec::new(),
         }
     }
 }
 
-// Indices remain stable when tabs close so links can reopen the original session.
+// Indices remain stable when tabs close so links can reopen the original chat.
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
-pub(in crate::ui) struct Sessions<I, M> {
+pub(in crate::ui) struct ToolTabs<I, M> {
     pub(in crate::ui) chats: Vec<Chat<I, M>>,
-    pub(in crate::ui) selected: Tab,
+    pub(in crate::ui) selected_tool_tab: ToolTab,
     /// Last inspection while a chat has focus. Inspection results are window-local.
     #[serde(skip)]
-    pub(in crate::ui) inspection: Tab,
-    pub(in crate::ui) active: Option<usize>,
+    pub(in crate::ui) inspection: ToolTab,
+    pub(in crate::ui) active_chat_index: Option<usize>,
 }
-impl<I: Default, M> Sessions<I, M> {
-    pub(in crate::ui) fn select(&mut self, tab: Tab) {
-        if !matches!(self.selected, Tab::Chat(_)) {
-            self.inspection = self.selected;
+impl<I: Default, M> ToolTabs<I, M> {
+    pub(in crate::ui) fn select(&mut self, tab: ToolTab) {
+        if !matches!(self.selected_tool_tab, ToolTab::Chat(_)) {
+            self.inspection = self.selected_tool_tab;
         }
-        self.selected = tab;
-        if let Tab::Chat(i) = tab {
-            self.active = Some(i);
+        self.selected_tool_tab = tab;
+        if let ToolTab::Chat(i) = tab {
+            self.active_chat_index = Some(i);
             self.chats[i].open = true;
         }
     }
 
     pub(in crate::ui) fn tool(&self) -> Tool {
-        match self.selected {
-            Tab::Chat(_) => Tool::Ai,
+        match self.selected_tool_tab {
+            ToolTab::Chat(_) => Tool::Ai,
             _ => Tool::Context,
         }
     }
 
-    pub(in crate::ui) fn tab(&self, tool: Tool) -> Option<Tab> {
+    pub(in crate::ui) fn tab(&self, tool: Tool) -> Option<ToolTab> {
         match tool {
-            Tool::Ai => self.active.map(Tab::Chat),
+            Tool::Ai => self.active_chat_index.map(ToolTab::Chat),
             Tool::Context if self.tool() == Tool::Ai => Some(self.inspection),
-            Tool::Context => Some(self.selected),
+            Tool::Context => Some(self.selected_tool_tab),
         }
     }
 
@@ -163,8 +164,8 @@ impl<I: Default, M> Sessions<I, M> {
             | ContextEvent::Show(Tool::Ai)
             | ContextEvent::DockBack(Tool::Ai)
             | ContextEvent::Stack(_) => {
-                if let Some(i) = self.active {
-                    self.select(Tab::Chat(i));
+                if let Some(i) = self.active_chat_index {
+                    self.select(ToolTab::Chat(i));
                 } else {
                     self.create();
                 }
@@ -172,7 +173,7 @@ impl<I: Default, M> Sessions<I, M> {
             ContextEvent::Expand(Tool::Context)
             | ContextEvent::Show(Tool::Context)
             | ContextEvent::DockBack(Tool::Context) => {
-                if let Tab::Chat(_) = self.selected {
+                if let ToolTab::Chat(_) = self.selected_tool_tab {
                     self.select(self.inspection);
                 }
             }
@@ -183,24 +184,26 @@ impl<I: Default, M> Sessions<I, M> {
     pub(in crate::ui) fn create(&mut self) -> usize {
         let i = self.chats.len();
         self.chats.push(Chat::new(format!("Chat {}", i + 1)));
-        self.select(Tab::Chat(i));
+        self.select(ToolTab::Chat(i));
         i
     }
 
     pub(in crate::ui) fn close(&mut self, i: usize) {
         self.chats[i].open = false;
-        if self.active == Some(i) {
-            self.active = self.chats.iter().rposition(|c| c.open);
+        if self.active_chat_index == Some(i) {
+            self.active_chat_index = self.chats.iter().rposition(|c| c.open);
         }
-        if self.selected == Tab::Chat(i) {
-            self.selected = self.active.map_or(self.inspection, Tab::Chat);
+        if self.selected_tool_tab == ToolTab::Chat(i) {
+            self.selected_tool_tab = self
+                .active_chat_index
+                .map_or(self.inspection, ToolTab::Chat);
         }
     }
 
-    pub(in crate::ui) fn submit(&mut self, message: M) {
-        let i = self.active.unwrap_or_else(|| self.create());
-        self.chats[i].messages.push(message);
-        self.select(Tab::Chat(i));
+    pub(in crate::ui) fn submit(&mut self, turn: M) {
+        let i = self.active_chat_index.unwrap_or_else(|| self.create());
+        self.chats[i].turns.push(turn);
+        self.select(ToolTab::Chat(i));
     }
 }
 
@@ -272,7 +275,7 @@ impl Rows {
 impl Transcript {
     pub(in crate::ui) fn scroll(&mut self, ui: &mut Ui, draw: impl FnOnce(&mut Ui, &mut Self)) {
         let area = ScrollArea::vertical()
-            .id_salt("messages")
+            .id_salt("turns")
             .stick_to_bottom(true)
             .animated(!self.dragging)
             .show(ui, |ui| draw(ui, self));
@@ -284,7 +287,7 @@ impl Transcript {
         &mut self,
         ui: &mut Ui,
         chat: usize,
-        messages: &[M],
+        turns: &[M],
         reveal: Option<u64>,
         mut turn: impl FnMut(&mut Ui, usize, &M, (&mut Rows, Reflow)) -> egui::Response,
     ) {
@@ -312,9 +315,9 @@ impl Transcript {
         self.dragging = phase == Reflow::Drag;
         self.chat = chat;
         self.width = width;
-        self.answers.resize_with(messages.len(), Rows::default);
+        self.answers.resize_with(turns.len(), Rows::default);
         self.turns
-            .show(ui, messages, phase, |ui, index, message, child| {
+            .show(ui, turns, phase, |ui, index, message, child| {
                 turn(ui, index, message, (&mut self.answers[index], child))
             });
     }
@@ -459,9 +462,9 @@ pub(in crate::ui) fn answer(
 pub(super) fn approval(
     ui: &mut Ui,
     calls: &[std::sync::OnceLock<super::ToolCall>],
-    status: super::Status,
+    status: super::RequestStatus,
 ) {
-    if status == super::Status::Pending
+    if status == super::RequestStatus::Pending
         && let Some(call) = calls.iter().rev().find_map(std::sync::OnceLock::get)
         && call.status.get().is_none()
         && let Some(approval) = call.approval.get()
@@ -485,9 +488,9 @@ pub(in crate::ui) fn thinking(
     ui: &mut Ui,
     details: &str,
     calls: &[std::sync::OnceLock<super::ToolCall>],
-    status: super::Status,
+    status: super::RequestStatus,
 ) {
-    let pending = status == super::Status::Pending;
+    let pending = status == super::RequestStatus::Pending;
     let calls = &calls[..calls.partition_point(|slot| slot.get().is_some())];
     if calls.is_empty() && details.is_empty() {
         if pending {
@@ -664,7 +667,7 @@ fn panel_buttons(
     event
 }
 
-impl<I: Default, M> Sessions<I, M> {
+impl<I: Default, M> ToolTabs<I, M> {
     pub(in crate::ui) fn header(
         &mut self,
         ui: &mut Ui,
@@ -672,7 +675,7 @@ impl<I: Default, M> Sessions<I, M> {
         tool: Tool,
         queued: impl Fn(usize) -> bool,
     ) -> Option<ContextEvent> {
-        if tool == Tool::Ai && self.active.is_none() {
+        if tool == Tool::Ai && self.active_chat_index.is_none() {
             self.create();
         }
         let event = title_bar(ui, state, tool);
@@ -689,8 +692,8 @@ impl<I: Default, M> Sessions<I, M> {
             ui.spacing_mut().item_spacing.x = if narrow { 6. } else { 14. };
             if tool == Tool::Context {
                 for (tab, title, short) in [
-                    (Tab::Paths, "Call paths", "Paths"),
-                    (Tab::References, "References", "Refs"),
+                    (ToolTab::CallPaths, "Call paths", "Paths"),
+                    (ToolTab::References, "References", "Refs"),
                 ] {
                     let label = if icons_only {
                         ""
@@ -719,9 +722,9 @@ impl<I: Default, M> Sessions<I, M> {
                 let changed = ui.data_mut(|d| {
                     std::mem::replace(
                         d.get_temp_mut_or_default::<Option<usize>>(previous),
-                        self.active,
+                        self.active_chat_index,
                     )
-                }) != self.active;
+                }) != self.active_chat_index;
                 let width = ui.available_width();
                 ui.allocate_ui_with_layout(
                     vec2(width, 36.),
@@ -736,16 +739,16 @@ impl<I: Default, M> Sessions<I, M> {
                                     if !self.chats[i].open {
                                         continue;
                                     }
-                                    let r = self.tab_button(ui, &self.chats[i].title, Tab::Chat(i));
+                                    let r = self.tab_button(ui, &self.chats[i].title, ToolTab::Chat(i));
                                     self.chats[i].rename_menu(&r, i);
                                     if r.clicked() {
-                                        self.select(Tab::Chat(i));
+                                        self.select(ToolTab::Chat(i));
                                     }
                                     let close = ui
                                         .add_enabled(!queued(i),egui::Button::new("×").frame(false))
                                         .on_disabled_hover_text("Wait for queued questions or cancel them before closing this chat.")
                                         .on_hover_text("Close chat");
-                                    if (created || changed) && self.active == Some(i) {
+                                    if (created || changed) && self.active_chat_index == Some(i) {
                                         close.scroll_to_me(None);
                                     }
                                     if close.clicked() {
@@ -759,18 +762,18 @@ impl<I: Default, M> Sessions<I, M> {
             });
         });
     }
-    fn tab_button(&self, ui: &mut Ui, title: &str, tab: Tab) -> egui::Response {
+    fn tab_button(&self, ui: &mut Ui, title: &str, tab: ToolTab) -> egui::Response {
         let selected = self.tab(Tool::Context) == Some(tab) || self.tab(Tool::Ai) == Some(tab);
-        let active = matches!(tab,Tab::Chat(i) if self.active==Some(i));
+        let active = matches!(tab,ToolTab::Chat(i) if self.active_chat_index==Some(i));
         let color = if selected {
             ui.visuals().strong_text_color()
         } else {
             ui.visuals().text_color()
         };
         let title: egui::WidgetText = match tab {
-            Tab::Paths => action_label(ui, "path", title, color).into(),
-            Tab::References => action_label(ui, "list-magnifying-glass", title, color).into(),
-            Tab::Chat(_) => RichText::new(title).size(14.).color(color).into(),
+            ToolTab::CallPaths => action_label(ui, "path", title, color).into(),
+            ToolTab::References => action_label(ui, "list-magnifying-glass", title, color).into(),
+            ToolTab::Chat(_) => RichText::new(title).size(14.).color(color).into(),
         };
         let button = egui::Button::new(title)
             .frame(false)
@@ -804,7 +807,7 @@ pub(in crate::ui) struct Title<'a> {
 
 fn change_label(ui: &Ui, props: &Title<'_>) -> (egui::text::LayoutJob, String) {
     use crate::git::FileListMark;
-    use crate::ui::review::thread::red;
+    use crate::ui::inline_annotations::thread::red;
     let path = props.path;
     let mut suffix = egui::text::LayoutJob::default();
     let mut detail = path.to_owned();
@@ -1146,7 +1149,7 @@ pub(in crate::ui) fn style(ui: &mut Ui) {
     }
 }
 
-pub(in crate::ui) fn agent_actions(
+pub(in crate::ui) fn ai_actions(
     ui: &mut Ui,
     actions: HoverActions,
     collapsed: &mut bool,
@@ -1156,7 +1159,7 @@ pub(in crate::ui) fn agent_actions(
     *dismissed |= actions.discard(ui, "Dismiss annotation");
 }
 
-pub(in crate::ui) fn agent_reply(
+pub(in crate::ui) fn ai_reply(
     ui: &mut Ui,
     actions: HoverActions,
     label: ReplyButton,

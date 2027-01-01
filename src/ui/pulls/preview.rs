@@ -16,7 +16,7 @@ impl State {
             return;
         };
         let Some(pull) = self.current() else { return };
-        if self.approved_once
+        if self.one_time_access
             || self.details.is_some()
             || self.commit.is_some()
             || !pull.trusted

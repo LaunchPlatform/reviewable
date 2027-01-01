@@ -1,11 +1,11 @@
-//! Review shell state that does not draw: tab history, local reviews, how a
+//! Review shell state that does not draw: tab history, inline drafts and review comments, how a
 //! click activates a symbol, and the graph-to-editor highlight.
 //!
 //! Nothing here talks to a language model, a review host, or a browser.
 
 mod history;
+mod inline;
 pub(crate) mod markdown;
-mod review;
 
 pub(crate) use history::DiffEndpoints;
 pub(crate) use history::InternalPage;
@@ -17,8 +17,8 @@ pub(crate) use history::history_label;
 pub(crate) use history::tab_label;
 pub(crate) use history::{PullFile, PullVisit};
 pub(crate) use history::{TabState, TabStrip};
-pub(crate) use review::{
-    ComposerMode, Delivery, DraftSource, Excerpt, ReviewComment, ReviewDraft, ReviewSubject,
+pub(crate) use inline::{
+    CommentSubject, ComposerMode, Delivery, DraftSource, Excerpt, InlineDraft, ReviewComment,
     ReviewTime, ordered_lines,
 };
 
@@ -129,7 +129,7 @@ fn is_ident_char(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::EditorRange;
-    use super::ReviewDraft;
+    use super::InlineDraft;
     use super::TabStrip;
     use super::ViewKind;
     use super::ViewSnapshot;
@@ -335,9 +335,9 @@ mod tests {
 
     #[test]
     fn a_reverse_line_drag_creates_an_ordered_pending_note() {
-        let mut draft = ReviewDraft::from_lines("src/ui.rs", 14, 10, SourceSide::After);
+        let mut draft = InlineDraft::from_lines("src/ui.rs", 14, 10, SourceSide::After);
         draft.body = "why this range".to_owned();
-        let note = draft.pending();
+        let note = draft.take_comment();
         assert_eq!(note.path, "src/ui.rs");
         assert_eq!(note.start_line, 10);
         assert_eq!(note.end_line, 14);

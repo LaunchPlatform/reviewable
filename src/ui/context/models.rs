@@ -1250,10 +1250,13 @@ impl Settings {
 pub(in crate::ui) fn page(ui: &mut Ui) {
     super::with(&ui.ctx().clone(), |s| {
         s.settings.durable = s.store.is_some();
-        if s.store.as_ref().is_some_and(super::history::Store::failed) {
+        if s.store
+            .as_ref()
+            .is_some_and(super::chat_store::ChatAndNoteWriter::failed)
+        {
             ui.label("Changes could not be saved. If another window edited model settings, reopen this window.");
         }
-        s.dirty |= s.settings.show(ui, &mut s.book.models);
+        s.dirty |= s.settings.show(ui, &mut s.chat_and_notes.models);
     });
 }
 

@@ -27,12 +27,12 @@ struct Continuation {
 }
 impl StoryState for Continuation {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.strong("Partial review · parts 1–8");
-        if crate::ui::context::continue_review(ui) {
+        ui.strong("Partial AI review · parts 1–8");
+        if crate::ui::context::continue_ai_review(ui) {
             self.continued = true;
         }
         if self.continued {
-            ui.label("Simulated review resumed at part 9.");
+            ui.label("Simulated AI review resumed at part 9.");
         }
     }
 }
@@ -135,7 +135,7 @@ pub(super) fn stories() -> Vec<Story> {
             folder: "Components/Review",
             tags: &["ai", "diff"],
             group: "Code annotations",
-            name: "Continue review",
+            name: "Continue AI review",
             make: || Box::new(Continuation::default()),
         },
         Story {
@@ -258,7 +258,7 @@ struct QuoteExample {
 
 impl StoryState for QuoteExample {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        use crate::ui::{context::quotes, review::thread};
+        use crate::ui::{context::quotes, inline_annotations::thread};
         ui.set_max_width(440.);
         if ui.button("Restore quotes").clicked() {
             self.quotes = quotes::samples();
@@ -267,7 +267,7 @@ impl StoryState for QuoteExample {
         thread::composer_with_header(
             ui,
             &mut self.draft,
-            thread::InputMode::Agent("Ask about these quotes…"),
+            thread::InputMode::Ai("Ask about these quotes…"),
             |ui| {
                 quotes::pills(ui, &mut self.quotes);
             },
@@ -285,7 +285,7 @@ struct Lookup {
 
 impl StoryState for Lookup {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        use crate::ui::context::{Approval, Status, ToolCall, widgets};
+        use crate::ui::context::{Approval, RequestStatus, ToolCall, widgets};
         use std::sync::OnceLock;
         ui.set_max_width(360.);
         ui.weak("Offline example · No network request");
@@ -305,7 +305,12 @@ impl StoryState for Lookup {
                 self.call.take();
             }
         } else {
-            widgets::thinking(ui, "", std::slice::from_ref(&self.call), Status::Pending);
+            widgets::thinking(
+                ui,
+                "",
+                std::slice::from_ref(&self.call),
+                RequestStatus::Pending,
+            );
         }
     }
 }
@@ -423,7 +428,7 @@ impl StoryState for Handoff {
 > Separate note for the reviewer.";
                 (
                     text.to_owned(),
-                    std::sync::Arc::new(crate::shell::markdown::Markdown::agent_reply(
+                    std::sync::Arc::new(crate::shell::markdown::Markdown::ai_reply(
                         text,
                         cancel,
                         |_| None,

@@ -38,7 +38,7 @@ pub(super) struct Analysis {
 impl State {
     pub(super) fn trusted_review(&self, trust: TrustChoice) -> bool {
         trust == TrustChoice::Trusted
-            && !self.approved_once
+            && !self.one_time_access
             && self.current().is_some_and(|p| {
                 p.trusted
                     && p.identity
@@ -431,7 +431,7 @@ mod tests {
         ));
         assert!(s.can_analyze(TrustChoice::Trusted));
         s.commit = None;
-        s.approved_once = true;
+        s.one_time_access = true;
         s.sync_trust(&[]);
         assert!(s.snapshot_oid().is_some());
         assert!(!s.can_analyze(TrustChoice::Trusted));

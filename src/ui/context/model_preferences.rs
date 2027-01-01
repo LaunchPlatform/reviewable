@@ -1,7 +1,7 @@
 //! Per-user model preferences. Chat history has a separate, long-lived lock.
 //! Use a short write lock and compare with the window's last saved version
 //! so closing an older window cannot undo another window's edits.
-use super::super::models::ModelRegistry;
+use super::models::ModelRegistry;
 use std::{
     fs, io,
     path::{Path, PathBuf},
@@ -33,7 +33,8 @@ impl ModelPreferencesStore {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 // Publish the reservation before another window can allocate an ID.
                 // A crash or failed chat write can leave the old references on disk.
-                let registry = ModelRegistry::fresh(super::last_saved_api_id(history)?)?;
+                let registry =
+                    ModelRegistry::fresh(super::chat_store::last_saved_api_id(history)?)?;
                 let bytes = serde_json::to_vec(&registry)?;
                 Self::replace(&path, &bytes)?;
                 bytes

@@ -18,10 +18,10 @@ pub(super) use deletions::DeletionPosition;
 use deletions::deletion_gutter_extra;
 use deletions::paint_deletion_marks;
 use deletions::show_deletion_frame;
+use document::annotation_layout;
+use document::annotation_scroll_target;
 use document::code_row_fraction_at_y;
 use document::paint_block_strip;
-use document::review_layout;
-use document::review_target;
 
 use document::remember_scroll;
 use document::scroll_document;
@@ -182,7 +182,7 @@ pub(super) struct PaintEnv<'a> {
     gutter_extra: f32,
     open_deletion: &'a mut Option<usize>,
     deletion_popup: &'a mut Option<egui::Rect>,
-    review: super::review::ReviewUi<'a>,
+    annotations: super::inline_annotations::InlineAnnotationUi<'a>,
     /// Hover toolbar from the previous frame. A wheel over it still scrolls the code.
     hover_bar: Option<egui::Rect>,
     /// Find bar painted this frame. Pins start below it.
@@ -236,7 +236,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) find_active: Option<usize>,
     pub(super) open_deletion: &'a mut Option<usize>,
     pub(super) deletion_popup: &'a mut Option<egui::Rect>,
-    pub(super) review: super::review::ReviewUi<'a>,
+    pub(super) annotations: super::inline_annotations::InlineAnnotationUi<'a>,
     /// Hover toolbar rect. The wheel over it belongs to the code scroll.
     pub(super) hover_bar: Option<egui::Rect>,
     pub(super) chrome: CenterChrome,
@@ -536,7 +536,7 @@ fn paint_document(
         search,
         open_deletion,
         deletion_popup,
-        review,
+        annotations,
         chrome,
         ..
     } = view;
@@ -549,7 +549,7 @@ fn paint_document(
         code.deletion_selection = None;
         code.deletion_position = DeletionPosition::default();
     }
-    *review.edit_id = None;
+    *annotations.edit_id = None;
     *deletion_popup = None;
     search.find_frame = None;
     let side = matches!(center, Center::Diff { .. })
@@ -629,7 +629,7 @@ fn paint_document(
         gutter_extra: 0.0,
         open_deletion,
         deletion_popup,
-        review,
+        annotations,
         hover_bar: view.hover_bar,
         find_bar: search.find.bar_rect(),
         prior_viewport,
@@ -1163,9 +1163,9 @@ pub(super) fn show_diff(
     let salt = format!("diff:{}:{path}:{split}", env.tab_id);
     let (full_rect, code_rect, map_rect, lines) =
         diff_code_rects(ui, env, diff_layout, parsed, cache);
-    let layout = review_layout(center_id, layout_kind, path, mapped, lines, env);
+    let layout = annotation_layout(center_id, layout_kind, path, mapped, lines, env);
     let scroll = env.scroll;
-    let scroll_target = review_target(&layout, env);
+    let scroll_target = annotation_scroll_target(&layout, env);
     let minimap_scroll = env.code.pending_minimap_scroll.take();
     let mut code_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -1409,7 +1409,7 @@ pub(super) fn show_file(
         split_code_and_minimap(available, map_w)
     };
     env.wrap = file_wrap(ui, env.line_wrap, code_rect.width());
-    let layout = review_layout(
+    let layout = annotation_layout(
         center_id,
         super::LayoutKind::File,
         path,
@@ -1418,7 +1418,7 @@ pub(super) fn show_file(
         env,
     );
     let scroll = env.scroll;
-    let scroll_target = review_target(&layout, env);
+    let scroll_target = annotation_scroll_target(&layout, env);
     let minimap_scroll = env.code.pending_minimap_scroll.take();
     let mut code_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -1553,10 +1553,10 @@ fn paint_minimap_rail(
             geom.total_rows,
             scroll_y + vp.height().max(1.0),
         );
-        let comment_extent =
-            [scroll_y, scroll_y + vp.height()].map(|y| geom.layout.comment_extent(y));
+        let annotation_extent =
+            [scroll_y, scroll_y + vp.height()].map(|y| geom.layout.annotation_extent(y));
         let current = super::minimap::MinimapViewport {
-            comment_extent,
+            annotation_extent,
             top_frac,
             bottom_frac,
         };
@@ -1582,7 +1582,7 @@ fn paint_minimap_rail(
                 (dest.y + scroll_y - src.y).clamp(0., (other.layout.height - vp.height()).max(0.));
             let fraction = |pos| code_row_fraction_at_y(&other.layout, rows.len(), pos);
             return super::minimap::MinimapViewport {
-                comment_extent,
+                annotation_extent,
                 top_frac: egui::lerp(fraction(y)..=top_frac, geom.reveal),
                 bottom_frac: egui::lerp(fraction(y + vp.height())..=bottom_frac, geom.reveal),
             };
@@ -1590,13 +1590,13 @@ fn paint_minimap_rail(
         let span = ((bottom_frac - top_frac) * count / unified).min(1.);
         let start = ((crate::count_f32(anchor) + top.fract()) / unified).min(1. - span);
         super::minimap::MinimapViewport {
-            comment_extent,
+            annotation_extent,
             top_frac: egui::lerp(start..=top_frac, geom.reveal),
             bottom_frac: egui::lerp((start + span)..=bottom_frac, geom.reveal),
         }
     });
     let props = super::minimap::MinimapProps {
-        comments: &geom.layout.review_anchors,
+        annotations: &geom.layout.annotation_anchors,
         reveal: geom.reveal,
         data: env.code.minimap.data.as_ref(),
         alternate: env.code.minimap.alternate.as_ref(),

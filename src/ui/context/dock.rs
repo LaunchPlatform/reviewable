@@ -168,7 +168,7 @@ fn rail(ui: &mut Ui, state: ContextUiState, selected: Tool) -> Option<ContextEve
         ui.spacing_mut().button_padding = egui::vec2(4., 4.);
         for (tool, icon, hint) in [
             (Tool::Context, "path", "Context · Call paths and references"),
-            (Tool::Ai, "sparkle", "AI · Chat sessions"),
+            (Tool::Ai, "sparkle", "AI · Conversations"),
         ] {
             let detached = state.windows.contains(tool);
             let active = detached
@@ -561,8 +561,8 @@ mod tests {
         }]);
         assert!(state.open && state.top.is_none());
         super::super::with(&ctx, |s| {
-            assert!(s.book.sessions.chats.is_empty());
-            assert_eq!(s.book.sessions.tool(), Tool::Context);
+            assert!(s.chat_and_notes.tool_tabs.chats.is_empty());
+            assert_eq!(s.chat_and_notes.tool_tabs.tool(), Tool::Context);
         });
     }
 
@@ -641,8 +641,10 @@ mod tests {
         let mut app = crate::ui::ReviewApp::new(None);
         app.tabs.active_mut().view = crate::shell::InternalPage::Settings.snapshot();
         super::super::with(&ctx, |s| {
-            s.book.sessions.create();
-            s.book.sessions.select(super::super::Tab::References);
+            s.chat_and_notes.tool_tabs.create();
+            s.chat_and_notes
+                .tool_tabs
+                .select(super::super::ToolTab::References);
         });
         app.context_ui.top = Some(Tool::Context);
         for _ in 0..2 {
@@ -692,12 +694,14 @@ mod tests {
             frame(vec![])
         };
         super::super::with(&ctx, |s| {
-            s.book.sessions.select(super::super::Tab::References);
+            s.chat_and_notes
+                .tool_tabs
+                .select(super::super::ToolTab::References);
         });
         let ai = pos2(380., 60.);
         assert_eq!(drag(ai, pos2(150., 150.)).top, Some(Tool::Ai));
         super::super::with(&ctx, |s| {
-            s.book.sessions.chats[0].input.text = "unfinished".into();
+            s.chat_and_notes.tool_tabs.chats[0].input.text = "unfinished".into();
         });
         assert_eq!(drag(ai, pos2(150., 640.)).top, Some(Tool::Context));
         let resized = drag(pos2(180., 400.), pos2(180., 540.));
@@ -706,7 +710,10 @@ mod tests {
         assert_eq!(drag(ai, pos2(150., 480.)).top, Some(Tool::Ai));
         assert_eq!(drag(ai, ai).top, None);
         super::super::with(&ctx, |s| {
-            assert_eq!(s.book.sessions.selected, super::super::Tab::References);
+            assert_eq!(
+                s.chat_and_notes.tool_tabs.selected_tool_tab,
+                super::super::ToolTab::References
+            );
         });
         let context = pos2(380., 22.);
         assert_eq!(drag(context, pos2(160., 670.)).top, None);
@@ -716,9 +723,9 @@ mod tests {
         assert!(!drag(ai, ai).open);
         assert!(drag(ai, ai).open);
         super::super::with(&ctx, |s| {
-            assert_eq!(s.book.sessions.chats.len(), 1);
-            assert_eq!(s.book.sessions.chats[0].input.text, "unfinished");
-            assert_eq!(s.book.sessions.tool(), Tool::Ai);
+            assert_eq!(s.chat_and_notes.tool_tabs.chats.len(), 1);
+            assert_eq!(s.chat_and_notes.tool_tabs.chats[0].input.text, "unfinished");
+            assert_eq!(s.chat_and_notes.tool_tabs.tool(), Tool::Ai);
         });
     }
 }

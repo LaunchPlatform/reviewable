@@ -91,7 +91,7 @@ impl Session {
 impl crate::ui::ReviewApp {
     /// Keep the current path as the UI key for a rename. The address uses
     /// the path as it was spelled in the tree that supplied the lines.
-    pub(in crate::ui) fn pin_review_address(&self, draft: &mut crate::shell::ReviewDraft) {
+    pub(in crate::ui) fn pin_review_address(&self, draft: &mut crate::shell::InlineDraft) {
         let Some(session) = &self.session else {
             return;
         };

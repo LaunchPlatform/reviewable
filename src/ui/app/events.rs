@@ -76,7 +76,7 @@ pub(in crate::ui) fn minimap(
             side: None,
             index: Some(index),
         },
-        MinimapEvent::JumpToComment { row, key } => Cmd::ScrollToComment { row, key },
+        MinimapEvent::JumpToAnnotation { row, key } => Cmd::ScrollToAnnotation { row, key },
         MinimapEvent::ScrollToRow(row) => Cmd::ScrollToRow(row),
         MinimapEvent::ScrubFraction(fraction) => Cmd::ScrubMinimap(fraction),
         MinimapEvent::Cancel => Cmd::CancelMinimap,

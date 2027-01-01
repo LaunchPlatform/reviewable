@@ -1,5 +1,5 @@
 //! A quote owns the selected text. Only its human-readable citation goes to a model.
-use super::{ComposerDraft, Context, Intent, Location, Range, State, Tab, ViewKind, with};
+use super::{ComposerDraft, Context, Intent, Location, Range, State, ToolTab, ViewKind, with};
 use crate::ui::kit;
 use egui::{Id, Ui};
 use serde::{Deserialize, Serialize};
@@ -208,7 +208,7 @@ pub(in crate::ui) fn code(
 
 impl State {
     fn add_quote(&mut self, ctx: &Context, quote: Quote, action: Action) {
-        let model = self.book.model();
+        let model = self.chat_and_notes.model();
         match action {
             Action::Explain => self.send_with_excerpt(
                 ctx,
@@ -222,10 +222,12 @@ impl State {
                 Intent::Explain(super::HoverContext { definition: None }),
             ),
             Action::Add => {
-                let sessions = &mut self.book.sessions;
-                let i = sessions.active.unwrap_or_else(|| sessions.create());
-                sessions.select(Tab::Chat(i));
-                let input = &mut sessions.chats[i].input;
+                let tool_tabs = &mut self.chat_and_notes.tool_tabs;
+                let i = tool_tabs
+                    .active_chat_index
+                    .unwrap_or_else(|| tool_tabs.create());
+                tool_tabs.select(ToolTab::Chat(i));
+                let input = &mut tool_tabs.chats[i].input;
                 input.model = model;
                 input.quotes.push(quote);
                 self.focus_chat = Some(i);
@@ -249,7 +251,9 @@ impl State {
 }
 
 pub(in crate::ui) fn chat_open(ctx: &Context) -> bool {
-    with(ctx, |s| s.book.sessions.active.is_some())
+    with(ctx, |s| {
+        s.chat_and_notes.tool_tabs.active_chat_index.is_some()
+    })
 }
 
 pub(in crate::ui) fn preview_position(ctx: &Context, y: f32) {
@@ -362,15 +366,15 @@ pub(in crate::ui) fn explain_block(ui: &mut Ui, question: &str, quote: &Quote) -
     clicked
 }
 
-pub(super) fn sent(ui: &mut Ui, message: &super::Message) -> Option<Quote> {
-    if message.hover.is_some()
-        && let [quote] = message.quotes.as_slice()
+pub(super) fn sent(ui: &mut Ui, turn: &super::ChatTurn) -> Option<Quote> {
+    if turn.hover.is_some()
+        && let [quote] = turn.quotes.as_slice()
     {
-        return explain_block(ui, &message.question, quote).then(|| quote.clone());
+        return explain_block(ui, &turn.question, quote).then(|| quote.clone());
     }
 
     let mut jump = None;
-    for quote in &message.quotes {
+    for quote in &turn.quotes {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.;
             if quote.show(ui) {
@@ -378,7 +382,7 @@ pub(super) fn sent(ui: &mut Ui, message: &super::Message) -> Option<Quote> {
             }
         });
     }
-    super::widgets::bubble(ui, &message.question);
+    super::widgets::bubble(ui, &turn.question);
     jump
 }
 
@@ -484,7 +488,7 @@ mod tests {
         app.tabs.active_mut().view = InternalPage::Cli.snapshot();
         app.prepare_context(&ctx);
         with(&ctx, |s| {
-            let q = s.book.sessions.chats[0].input.quotes[0].clone();
+            let q = s.chat_and_notes.tool_tabs.chats[0].input.quotes[0].clone();
             assert_eq!(q.source, "User Settings");
             s.visit_quote(q);
         });
@@ -543,7 +547,7 @@ mod tests {
         app.tabs.active_mut().view = crate::shell::InternalPage::Settings.snapshot();
         app.prepare_context(&ctx);
         with(&ctx, |s| {
-            let q = s.book.sessions.chats[0].input.quotes[0].clone();
+            let q = s.chat_and_notes.tool_tabs.chats[0].input.quotes[0].clone();
             assert!(
                 q.source.contains("acme/reviewable") && q.source.contains("#248"),
                 "{}",
@@ -579,7 +583,7 @@ mod tests {
         });
         finish(&ctx);
         with(&ctx, |s| {
-            let q = s.book.sessions.chats[0].messages[0].quotes[0].clone();
+            let q = s.chat_and_notes.tool_tabs.chats[0].turns[0].quotes[0].clone();
             assert_eq!(q.source, "README.md · Markdown preview");
             s.visit_quote(q);
             s.document.as_mut().unwrap().view.path = "other.md".into();

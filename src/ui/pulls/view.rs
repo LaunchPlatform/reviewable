@@ -481,8 +481,8 @@ pub(in crate::ui) fn review_git(ui: &mut Ui, s: &State, ratio: f32) -> Option<Si
 }
 
 pub(in crate::ui) fn review_files(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
-    if s.pending_review.is_some() {
-        ui.weak("Approve this review to browse the repository.");
+    if s.request_awaiting_trust.is_some() {
+        ui.weak("Choose Review once or trust the PR author to browse these files.");
         return None;
     }
     if let Some(error) = s.source_index.error {
@@ -665,7 +665,7 @@ fn message_card(
                 ui.horizontal_wrapped(|ui| {
                     profile(ui, s, user);
                     if let Some(time) = when {
-                        crate::ui::review::timestamp(ui, time);
+                        crate::ui::inline_annotations::timestamp(ui, time);
                     }
                     if let Some(role) = role {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1273,17 +1273,17 @@ fn labels(ui: &mut Ui, d: &Details) {
 fn pending_comments(
     ui: &mut Ui,
     s: &State,
-    review: &super::reviews::Review,
+    review: &super::reviews::PrReviewState,
     event: &mut Option<Event>,
 ) {
-    use crate::ui::review::{CommentEditor, EditAction};
+    use crate::ui::inline_annotations::{CommentEditor, EditAction};
     let mut editing = review.editors.borrow_mut();
-    if !review.comments.is_empty() {
+    if !review.pending_comments.is_empty() {
         ScrollArea::vertical()
             .id_salt(("pending-review", s.number()))
             .max_height(220.)
             .show(ui, |ui| {
-                for (index, comment) in review.comments.iter().enumerate() {
+                for (index, comment) in review.pending_comments.iter().enumerate() {
                     let body = &comment.body;
                     ui.separator();
                     ui.push_id(&comment.id, |ui| {
@@ -1314,7 +1314,9 @@ fn pending_comments(
                                     editing.insert(comment.id.clone(), editor);
                                 }
                                 if let Some(id) = review.delete_id(index)
-                                    && crate::ui::review::confirm_delete(ui, actions, id)
+                                    && crate::ui::inline_annotations::confirm_delete(
+                                        ui, actions, id,
+                                    )
                                 {
                                     *event = Some(Event::DeletePending(index));
                                 }
@@ -1352,7 +1354,7 @@ fn comment_link(
     ui: &mut Ui,
     s: &State,
     label: &str,
-    location: &super::reviews::Location,
+    location: &super::reviews::CommentLocation,
     event: &mut Option<Event>,
 ) {
     let response = ui
@@ -1405,7 +1407,7 @@ fn review_page(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option
 fn review_content(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
     if p.status.is_open() {
         review_panel(ui, s, d, event);
-    } else if !d.review.comments.is_empty() {
+    } else if !d.review.pending_comments.is_empty() {
         pending_comments(ui, s, &d.review, event);
     }
     ui.strong("Review comments");
@@ -1422,7 +1424,7 @@ fn review_content(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
 fn review_summary(
     ui: &mut Ui,
     s: &State,
-    review: &super::reviews::Review,
+    review: &super::reviews::PrReviewState,
     event: &mut Option<Event>,
 ) {
     let mut field = Frame::new()
@@ -1477,7 +1479,7 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
             ui.strong("Your review");
             badge(
                 ui,
-                &format!("{} pending", review.comments.len()),
+                &format!("{} pending", review.pending_comments.len()),
                 kit::AnnotationKind::Review.color(ui),
             );
         });
@@ -1828,7 +1830,7 @@ fn page_tabs(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
     ui.add_space(10.);
 }
 
-fn review_prompt(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
+fn pr_access_prompt(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
     let mut event = None;
     let width = ui.available_width().min(500.);
     ui.vertical_centered(|ui| {
@@ -1838,7 +1840,7 @@ fn review_prompt(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
                 let size = egui::TextStyle::Body.resolve(ui.style()).size;
-                let question = if s.pending_author().is_some() {
+                let question = if s.author_awaiting_trust().is_some() {
                     "Trust this PR author?"
                 } else {
                     "Review this PR once?"
@@ -1858,7 +1860,7 @@ fn review_prompt(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
                 ui.add_space(16.);
                 ui.spacing_mut().button_padding = egui::vec2(10., 7.);
                 ui.spacing_mut().item_spacing.y = 8.;
-                if let Some(author) = s.pending_author() {
+                if let Some(author) = s.author_awaiting_trust() {
                     let label = format!("Trust PRs from @{} in this repository", author.handle);
                     if ui.add(egui::Button::new(icon_label(ui, "shield-check", &label)).wrap()).clicked() {
                         event = Some(Event::TrustAuthor);
@@ -1988,9 +1990,9 @@ fn file_page(ui: &mut Ui, s: &State, i: usize, history: &mut HistoryControls<'_>
             None | Some(PullStatus::Unavailable) => ReviewAccess::ReadOnly,
             _ if s.current_operation().is_some() => ReviewAccess::ReadOnly,
             _ if s.commit.is_some() || stale || s.details.is_none() => ReviewAccess::ReadOnly,
-            Some(PullStatus::Merged | PullStatus::Closed) => ReviewAccess::DirectOnly,
+            Some(PullStatus::Merged | PullStatus::Closed) => ReviewAccess::ImmediateOnly,
             _ if s.sending(super::reviews::Kind::Verdict) => ReviewAccess::Submitting,
-            _ => ReviewAccess::Pull,
+            _ => ReviewAccess::PendingOrImmediate,
         };
 
         if let Some(target) = viewer.show_with_history(
@@ -2015,7 +2017,7 @@ fn file_page(ui: &mut Ui, s: &State, i: usize, history: &mut HistoryControls<'_>
             &changes.files[i].path,
             changes.files[i].old_path.as_deref(),
             |draft| {
-                use crate::ui::review::RangeStatus;
+                use crate::ui::inline_annotations::RangeStatus;
                 if changes.review_ranges.get().is_none() {
                     if s.details
                         .as_ref()
@@ -2106,10 +2108,10 @@ pub(in crate::ui) fn page_with_history(
         history.page(ui);
         return None;
     };
-    if s.pending_review.is_some() {
+    if s.request_awaiting_trust.is_some() {
         history.page(ui);
         return ScrollArea::vertical()
-            .show(ui, |ui| review_prompt(ui, s, p))
+            .show(ui, |ui| pr_access_prompt(ui, s, p))
             .inner;
     }
     if let Some(target) = &s.browser.target {
@@ -2261,7 +2263,7 @@ mod tests {
     }
     #[test]
     fn trust_prompt_emphasizes_the_question_and_fits_narrow_pages() {
-        let state = State::pending_sample();
+        let state = State::pr_access_sample();
         let rows = shapes(|ui| {
             page(ui, &state);
         });
@@ -3323,7 +3325,7 @@ mod tests {
     fn review_status_does_not_shrink_scroll_areas_in_wide_layout() {
         let mut state = State::review_sample();
         let review = &mut state.details.as_mut().unwrap().review;
-        review.comments[0].body = "Long comment line\n".repeat(30);
+        review.pending_comments[0].body = "Long comment line\n".repeat(30);
         review.summary = "Long summary line\n".repeat(30);
         for width in [819., 820., 960.] {
             let output = shapes_at_width(width, 0., |ui| {

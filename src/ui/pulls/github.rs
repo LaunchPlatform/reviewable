@@ -244,7 +244,7 @@ pub(super) enum Request {
     DeleteBranch(String, u64, Cleanup),
     RetryLocal(String, u64, Branch, std::path::PathBuf, Retry),
     Comment(String, u64, String, String),
-    Review(Box<super::reviews::Write>),
+    WriteReview(Box<super::reviews::ReviewWrite>),
 }
 
 pub(super) enum Response {
@@ -299,7 +299,7 @@ pub(super) struct Details {
     pub methods: Vec<MergeMethod>,
     pub source: Option<Branch>,
     pub deletable: Option<Branch>,
-    pub review: super::reviews::Review,
+    pub review: super::reviews::PrReviewState,
     pub discussion_error: Option<String>,
     pub viewer_handle: Option<String>,
     pub comment_index: super::reviews::CommentIndex,
@@ -332,7 +332,7 @@ impl Details {
         self.comment_index = super::reviews::CommentIndex::build(
             &self.changes.files,
             &inline,
-            &self.review.comments,
+            &self.review.pending_comments,
         );
         for (path, total) in comment_counts(pr, &self.changes) {
             let count = self.comment_index.counts.entry(path).or_default();
@@ -545,7 +545,7 @@ pub(super) fn execute_with(
         Request::ChangeStatus(..) => "change_status",
         Request::Merge(..) => "merge",
         Request::Comment(..) => "comment",
-        Request::Review(_) => "review",
+        Request::WriteReview(_) => "review",
     };
     event(Level::Info, "pulls", name);
     let result = execute_request(api, req, checkout, cancel);
@@ -711,7 +711,7 @@ fn execute_request(
             });
             Ok(Response::Merged(report))
         }
-        Request::Review(write) => {
+        Request::WriteReview(write) => {
             write.send(api, cancel)?;
             Ok(Response::Reviewed)
         }
@@ -1213,7 +1213,7 @@ pub(super) fn inline_comments(
     budget: &mut DiagramBudget,
 ) -> Vec<(String, crate::shell::ReviewComment)> {
     use crate::diff::SourceSide;
-    use crate::shell::ReviewDraft;
+    use crate::shell::InlineDraft;
     let mut comments = Vec::new();
     let line = |v: &Value| {
         v.as_u64()
@@ -1261,7 +1261,7 @@ pub(super) fn inline_comments(
         } else {
             &pr["headRefOid"]
         };
-        let mut draft = ReviewDraft::from_lines(path, start, end, origin);
+        let mut draft = InlineDraft::from_lines(path, start, end, origin);
         draft.address = crate::symbols::line_note_address(oid.as_str(), path, start, end);
         let root = comments.len();
         for node in items(&thread["comments"]["nodes"]) {
@@ -1271,17 +1271,17 @@ pub(super) fn inline_comments(
             let Some(id) = node["id"].as_str() else {
                 continue;
             };
-            let mut comment = draft.pending();
+            let mut comment = draft.take_comment();
             comment.edit_id = (node["viewerCanUpdate"] == true).then(|| id.to_owned());
             comment.last_edited_at = node["lastEditedAt"].as_str().map(str::to_owned);
             if end == 0 && (anchor.is_some() || thread["isOutdated"] == true) {
-                comment.subject = crate::shell::ReviewSubject::OutdatedFile;
+                comment.subject = crate::shell::CommentSubject::OutdatedFile;
             }
             comment.delete_id = (node["viewerCanDelete"] == true).then(|| id.to_owned());
             comment.time = review_time(&node["createdAt"], &node["url"]);
             comment.author = format!("@{}", node["author"]["login"].as_str().unwrap_or("ghost"));
             comment.body = string(&node["body"]);
-            if draft.reply_to.is_none()
+            if draft.root_comment_index.is_none()
                 && end != 0
                 && let Some(a) = &anchor
             {
@@ -1290,7 +1290,7 @@ pub(super) fn inline_comments(
             comment.markdown = Some(Arc::new(
                 crate::shell::markdown::Markdown::parse_cancelable(&comment.body, cancel, budget),
             ));
-            comment.thread_id = string(&thread["id"]);
+            comment.github_thread_id = string(&thread["id"]);
             comment.resolved = thread["isResolved"] == true;
             comment.can_toggle = thread[if comment.resolved {
                 "viewerCanUnresolve"
@@ -1303,7 +1303,7 @@ pub(super) fn inline_comments(
                 .or_else(|| database.as_str()?.parse().ok());
             comment.submitted = node["state"] != "PENDING";
             comments.push((id.to_owned(), comment));
-            draft.reply_to = Some(root);
+            draft.root_comment_index = Some(root);
         }
     }
     comments
@@ -2515,29 +2515,29 @@ mod tests {
             );
             assert_eq!(root.body, "test");
             assert_eq!(root.github_body.as_ref(), Some(&body));
-            assert_eq!(comments[1].1.reply_to, Some(0));
+            assert_eq!(comments[1].1.root_comment_index, Some(0));
             assert_eq!(comments[1].1.end_line, 3);
             let mut edited = pr.clone();
             for (replacement, expected) in [
                 (
                     body.replace("reviewable-range-v2", "reviewable-range-v1"),
-                    crate::shell::ReviewSubject::File,
+                    crate::shell::CommentSubject::File,
                 ),
                 (
                     body.replace(&format!("[{side} L1"), "[Original L1"),
-                    crate::shell::ReviewSubject::File,
+                    crate::shell::CommentSubject::File,
                 ),
                 (
                     body.replace(code, "missing"),
-                    crate::shell::ReviewSubject::OutdatedFile,
+                    crate::shell::CommentSubject::OutdatedFile,
                 ),
                 (
                     body.replace("https://github.com/org", "https://example.org/org"),
-                    crate::shell::ReviewSubject::File,
+                    crate::shell::CommentSubject::File,
                 ),
                 (
                     body.replace("    context", "context"),
-                    crate::shell::ReviewSubject::File,
+                    crate::shell::CommentSubject::File,
                 ),
             ] {
                 edited["reviewThreads"]["nodes"][0]["comments"]["nodes"][0]["body"] =
@@ -2552,7 +2552,7 @@ mod tests {
                 assert_eq!(comments[0].1.subject, expected);
                 assert_eq!(comments[0].1.body, replacement);
                 assert_eq!(comments[0].1.end_line, 0);
-                assert_eq!(comments[1].1.reply_to, Some(0));
+                assert_eq!(comments[1].1.root_comment_index, Some(0));
             }
             // GitHub can retain the old thread path after a rename.
             let mut renamed = pr;
@@ -2682,7 +2682,7 @@ mod tests {
         state.restore(1, 120, &view, &ctx, root);
         assert_eq!(state.number(), Some(120));
         assert!(matches!(
-            state.pending_review,
+            state.request_awaiting_trust,
             Some(Request::Details(_, 120, ..))
         ));
         assert!(state.details.is_none());
@@ -2930,7 +2930,7 @@ mod tests {
         let cancel = super::AtomicBool::default();
         let ranges =
             super::validate_ranges(&api, "org/main", &(&pull).into(), None, &cancel).unwrap();
-        let draft = crate::shell::ReviewDraft::from_lines(
+        let draft = crate::shell::InlineDraft::from_lines(
             "changed.rs",
             2,
             4,
@@ -3299,9 +3299,9 @@ fn inline_threads_keep_the_root_and_skip_outdated_ranges() {
     );
     assert_eq!(comments.len(), 2);
     let reply = &comments[1].1;
-    assert_eq!(reply.reply_to, Some(0));
+    assert_eq!(reply.root_comment_index, Some(0));
     assert!(comments[0].1.can_toggle);
-    assert_eq!(comments[0].1.thread_id, "thread");
+    assert_eq!(comments[0].1.github_thread_id, "thread");
     assert_eq!(reply.author, "@alex");
     assert!(comments[0].1.time.is_none());
     let time = reply.time.as_ref().unwrap();
@@ -3397,8 +3397,8 @@ fn inline_thread_renders_markdown_and_preserves_github_source() {
                 ..Default::default()
             },
             |ui| {
-                let mut state = crate::ui::review::ReviewUi {
-                    threads: &mut crate::ui::review::Threads::default(),
+                let mut state = crate::ui::inline_annotations::InlineAnnotationUi {
+                    threads: &mut crate::ui::inline_annotations::Threads::default(),
                     mapped: None,
                     avatar: &|_| None,
                     comments: &comments,
@@ -3407,7 +3407,7 @@ fn inline_thread_renders_markdown_and_preserves_github_source() {
                     draft_scroll: &mut false,
                     draft_focus: &mut false,
                 };
-                crate::ui::review::paint_inline_block(
+                crate::ui::inline_annotations::paint_inline_block(
                     ui,
                     egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600., 450.)),
                     0,
@@ -3475,7 +3475,7 @@ fn file_discussions_ignore_placeholder_lines_and_keep_replies() {
         assert_eq!(comments.len(), 3);
         assert_eq!(comments[0].1.end_line, 0);
         assert_eq!(comments[0].1.body, "**note**");
-        assert_eq!(comments[1].1.reply_to, Some(0));
+        assert_eq!(comments[1].1.root_comment_index, Some(0));
         assert_eq!(comments[2].1.end_line, 1);
     }
 }

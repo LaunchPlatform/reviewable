@@ -219,14 +219,14 @@ impl Markdown {
         Self::parse_blocks(source, image, cancel, charts, |_| None, &mut Vec::new())
     }
 
-    pub(crate) fn agent_reply(
+    pub(crate) fn ai_reply(
         source: &str,
         cancel: &AtomicBool,
         cite: impl FnMut(&str) -> Option<Arc<crate::exploration::LineLink>>,
     ) -> Self {
         let mut budget = DiagramBudget::default();
         let mut charts = mermaid::Charts::new(&mut budget);
-        charts.agent = true;
+        charts.ai_reply = true;
         let source = fenced_answer(source).unwrap_or(source);
         Self::parse_blocks(source, |_| None, cancel, charts, cite, &mut Vec::new())
     }
@@ -474,13 +474,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn agent_review_renders_a_fenced_document_as_markdown() {
+    fn ai_reply_renders_a_fenced_document_as_markdown() {
         let review = "### Code Review\n\n1. **Parsing** uses `Markdown`.\n2. Add tests.";
         let expected = Markdown::parse(review);
         for language in ["markdown", "MD", ""] {
             let reply = format!("```{language}\n\n{review}\n```");
             assert_eq!(
-                Markdown::agent_reply(&reply, &AtomicBool::new(false), |_| None),
+                Markdown::ai_reply(&reply, &AtomicBool::new(false), |_| None),
                 expected,
                 "review inside {language:?} fence"
             );
@@ -488,17 +488,17 @@ mod tests {
     }
 
     #[test]
-    fn agent_review_preserves_nested_code_in_a_longer_fence() {
+    fn ai_reply_preserves_nested_code_in_a_longer_fence() {
         let review = "### Example\n\n```rust\nlet x = 1;\n```";
         let reply = format!("````markdown\n{review}\n   ````");
         assert_eq!(
-            Markdown::agent_reply(&reply, &AtomicBool::new(false), |_| None),
+            Markdown::ai_reply(&reply, &AtomicBool::new(false), |_| None),
             Markdown::parse(review)
         );
     }
 
     #[test]
-    fn agent_review_keeps_code_examples_and_incomplete_fences() {
+    fn ai_reply_keeps_code_examples_and_incomplete_fences() {
         for reply in [
             "```rust\n### Code Review\n```",
             "```\n# comment\necho hello\n```",
@@ -510,7 +510,7 @@ mod tests {
             "```\n# Build\ncargo build\n# Test\ncargo test\n```",
         ] {
             assert_eq!(
-                Markdown::agent_reply(reply, &AtomicBool::new(false), |_| None),
+                Markdown::ai_reply(reply, &AtomicBool::new(false), |_| None),
                 Markdown::parse(reply),
                 "{reply}"
             );

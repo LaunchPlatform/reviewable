@@ -50,7 +50,7 @@ fn rust_review_navigation() {
         ("repeat", [0, 1, 2, 1].repeat(5), 250),
     ] {
         let mut state = State {
-            approved_once: true,
+            one_time_access: true,
             commit: Some((
                 CommitSelection::One {
                     oid: rev.after_oid.clone(),

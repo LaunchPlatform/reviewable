@@ -3,16 +3,16 @@
 pub(crate) enum ComposerMode {
     #[default]
     Idle,
-    Ask,
-    Review,
+    AskAi,
+    ReviewComment,
 }
 
 impl ComposerMode {
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Idle => "Select lines",
-            Self::Ask => "Ask AI",
-            Self::Review => "Review comment",
+            Self::AskAi => "Ask AI",
+            Self::ReviewComment => "Review comment",
         }
     }
 }
@@ -33,7 +33,7 @@ pub(crate) struct ReviewTime {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReviewSubject {
+pub(crate) enum CommentSubject {
     Lines,
     File,
     OutdatedFile,
@@ -47,7 +47,7 @@ pub(crate) struct ReviewComment {
     pub(crate) end_line: u32,
     pub(crate) body: String,
     pub(crate) markdown: Option<std::sync::Arc<super::markdown::Markdown>>,
-    pub(crate) subject: ReviewSubject,
+    pub(crate) subject: CommentSubject,
     pub(crate) github_body: Option<String>,
     pub(crate) author: String,
     pub(crate) resolved: bool,
@@ -55,9 +55,9 @@ pub(crate) struct ReviewComment {
     pub(crate) edit_id: Option<String>,
     pub(crate) last_edited_at: Option<String>,
     pub(crate) delete_id: Option<String>,
-    pub(crate) thread_id: String,
+    pub(crate) github_thread_id: String,
     pub(crate) database_id: Option<u64>,
-    pub(crate) reply_to: Option<usize>,
+    pub(crate) root_comment_index: Option<usize>,
     pub(crate) submitted: bool,
     pub(crate) address: String,
     pub(crate) source_side: SourceSide,
@@ -67,8 +67,8 @@ pub(crate) struct ReviewComment {
 pub(crate) enum Delivery {
     Unavailable,
     Ready,
-    Queue,
-    Publish,
+    AddToPendingReview,
+    PublishNow,
     Sending,
     Failed(String),
 }
@@ -81,7 +81,7 @@ pub(crate) struct Excerpt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ReviewDraft {
+pub(crate) struct InlineDraft {
     pub(crate) excerpt: Option<Excerpt>,
     pub(crate) delivery: Delivery,
     /// Reopening a discarded range must never restore its editor undo stack.
@@ -94,11 +94,11 @@ pub(crate) struct ReviewDraft {
     pub(crate) source: DraftSource,
     pub(crate) address: String,
     pub(crate) source_side: SourceSide,
-    pub(crate) reply_to: Option<usize>,
+    pub(crate) root_comment_index: Option<usize>,
     pub(crate) confirming: bool,
 }
 
-impl ReviewDraft {
+impl InlineDraft {
     pub(crate) fn from_lines(path: &str, anchor: u32, head: u32, source_side: SourceSide) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT_EDITOR: AtomicU64 = AtomicU64::new(1);
@@ -111,11 +111,11 @@ impl ReviewDraft {
             start_line,
             end_line,
             body: String::new(),
-            mode: ComposerMode::Review,
+            mode: ComposerMode::ReviewComment,
             source: DraftSource::Pointer,
             address: crate::symbols::line_note_address(None, path, start_line, end_line),
             source_side,
-            reply_to: None,
+            root_comment_index: None,
             confirming: false,
         }
     }
@@ -128,7 +128,7 @@ impl ReviewDraft {
             comment.source_side,
         );
         draft.address.clone_from(&comment.address);
-        draft.reply_to = Some(comment.reply_to.unwrap_or(index));
+        draft.root_comment_index = Some(comment.root_comment_index.unwrap_or(index));
         draft
     }
 
@@ -136,7 +136,7 @@ impl ReviewDraft {
         !self.body.is_empty()
     }
 
-    pub(crate) fn pending(&mut self) -> ReviewComment {
+    pub(crate) fn take_comment(&mut self) -> ReviewComment {
         ReviewComment {
             path: self.path.clone(),
             start_line: self.start_line,
@@ -144,9 +144,9 @@ impl ReviewDraft {
             body: std::mem::take(&mut self.body),
             markdown: None,
             subject: if self.end_line == 0 {
-                ReviewSubject::File
+                CommentSubject::File
             } else {
-                ReviewSubject::Lines
+                CommentSubject::Lines
             },
             github_body: None,
             author: "You".into(),
@@ -156,10 +156,10 @@ impl ReviewDraft {
             delete_id: None,
             edit_id: None,
             last_edited_at: None,
-            thread_id: String::new(),
+            github_thread_id: String::new(),
             database_id: None,
             submitted: false,
-            reply_to: self.reply_to,
+            root_comment_index: self.root_comment_index,
             address: self.address.clone(),
             source_side: self.source_side,
         }

@@ -121,7 +121,10 @@ impl State {
     }
 
     pub(in crate::ui) fn zen_list(&self) -> Option<ZenList> {
-        if self.unavailable() || self.pending_review.is_some() || self.browser.target.is_some() {
+        if self.unavailable()
+            || self.request_awaiting_trust.is_some()
+            || self.browser.target.is_some()
+        {
             return None;
         }
         if let Some(controls) = self.diff_controls() {
@@ -190,7 +193,7 @@ impl State {
         use NavKey::{Bottom, Enter, Escape, H, J, K, L, ShiftTab, Top, V};
         if self.file.is_some()
             && !self.unavailable()
-            && self.pending_review.is_none()
+            && self.request_awaiting_trust.is_none()
             && self.browser.target.is_none()
         {
             return self.diff_key(pressed, now);
@@ -205,7 +208,7 @@ impl State {
                 },
             );
         }
-        if self.pending_review.is_some() {
+        if self.request_awaiting_trust.is_some() {
             return match key {
                 H | Escape => Some(Event::Back),
                 _ => self.open_neighbor(key),
@@ -308,7 +311,7 @@ impl State {
     }
 
     fn list_map(&self, anchor: egui::Rect, opacity: f32, now: f64) -> Option<NavMapModel<'static>> {
-        if self.pending_review.is_some() || opacity <= 0. || self.list.is_empty() {
+        if self.request_awaiting_trust.is_some() || opacity <= 0. || self.list.is_empty() {
             return None;
         }
         let (_, p) = self.map_rows().nth(self.map_index())?;

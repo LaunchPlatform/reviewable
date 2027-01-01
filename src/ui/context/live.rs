@@ -7,7 +7,7 @@ mod queue;
 pub(in crate::ui) mod stream;
 use super::actions::Actions;
 use super::{
-    Context, Location, Range, State, Status, Worker,
+    Context, Location, Range, RequestStatus, State, Worker,
     models::{ModelProvider, ProviderKind},
 };
 use crate::{diff::SourceSide, ui::Center};
@@ -574,7 +574,7 @@ impl Review {
             combined.summary.insert_str(
                 0,
                 &format!(
-                    "**Partial review · parts {}–{}**\n\n",
+                    "**Partial AI review · parts {}–{}**\n\n",
                     completed + 1,
                     completed + answers.len()
                 ),
@@ -677,55 +677,60 @@ impl State {
     }
 
     pub(super) fn retry(&mut self, ctx: &Context, id: u64) {
-        let Some((chat, message)) =
-            self.book
-                .sessions
-                .chats
-                .iter()
-                .enumerate()
-                .find_map(|(i, c)| {
-                    c.messages
-                        .iter()
-                        .find(|m| {
-                            m.id == id
-                                && (matches!(m.status, Status::Failed | Status::Cancelled)
-                                    || m.status == Status::Complete && m.next.is_some())
-                        })
-                        .map(|m| (i, m))
-                })
+        let Some((chat, turn)) = self
+            .chat_and_notes
+            .tool_tabs
+            .chats
+            .iter()
+            .enumerate()
+            .find_map(|(i, c)| {
+                c.turns
+                    .iter()
+                    .find(|m| {
+                        m.id == id
+                            && (matches!(
+                                m.status,
+                                RequestStatus::Failed | RequestStatus::Cancelled
+                            ) || m.status == RequestStatus::Complete && m.next.is_some())
+                    })
+                    .map(|m| (i, m))
+            })
         else {
             return;
         };
-        if self.book.sessions.chats[chat]
-            .messages
+        if self.chat_and_notes.tool_tabs.chats[chat]
+            .turns
             .iter()
-            .any(|m| m.retry_of == Some(id) && matches!(m.status, Status::Pending | Status::Queued))
+            .any(|m| {
+                m.retry_of == Some(id)
+                    && matches!(m.status, RequestStatus::Pending | RequestStatus::Queued)
+            })
         {
             return;
         }
-        let resume = if message.status == Status::Complete {
-            message.next
+        let resume = if turn.status == RequestStatus::Complete {
+            turn.next
         } else {
-            message.resume
+            turn.resume
         };
-        let thread = message.thread;
-        let excerpt = message.excerpt;
-        let intent = if let Some(hover) = message.hover {
+        let note_key = turn.note_key;
+        let excerpt = turn.excerpt;
+        let intent = if let Some(hover) = turn.hover {
             super::Intent::Explain(hover)
-        } else if let Some(revision) = &message.revision {
+        } else if let Some(revision) = &turn.revision {
             super::Intent::Revise(revision.version)
         } else {
             super::Intent::Question
         };
         let input = super::ComposerDraft {
-            quotes: message.quotes.clone(),
-            text: message.question.clone(),
-            model: self.book.models.selection(message.model),
+            quotes: turn.quotes.clone(),
+            text: turn.question.clone(),
+            model: self.chat_and_notes.models.selection(turn.model),
         };
         let unavailable = input.model.is_none();
-        let wrong_repo = message.repo.as_ref() != self.request_repo();
+        let wrong_repo = turn.repo.as_ref() != self.request_repo();
         if unavailable || wrong_repo {
-            if let Some(m) = self.book.message(id) {
+            if let Some(m) = self.chat_and_notes.turn(id) {
                 m.retry_notice = Some(if unavailable {
                     TARGET
                 } else {
@@ -734,44 +739,51 @@ impl State {
             }
             return;
         }
-        if let Some(m) = self.book.message(id) {
+        if let Some(m) = self.chat_and_notes.turn(id) {
             m.retry_notice = None;
-            // The next message owns the continuation, including retries.
+            // The next turn owns the continuation, including retries.
             m.next = None;
         }
         // Keep unsent work intact even when retrying from another tab.
-        let selected = self.book.sessions.chats[chat].input.model.take();
-        self.book.sessions.select(super::Tab::Chat(chat));
-        self.send_at(ctx, thread, input, excerpt, intent, resume);
-        let session = &mut self.book.sessions.chats[chat];
-        if let Some(attempt) = session.messages.last_mut() {
+        let selected = self.chat_and_notes.tool_tabs.chats[chat].input.model.take();
+        self.chat_and_notes
+            .tool_tabs
+            .select(super::ToolTab::Chat(chat));
+        self.send_at(ctx, note_key, input, excerpt, intent, resume);
+        let conversation = &mut self.chat_and_notes.tool_tabs.chats[chat];
+        if let Some(attempt) = conversation.turns.last_mut() {
             attempt.retry_of = Some(id);
         }
-        session.input.model = selected;
+        conversation.input.model = selected;
     }
     fn fail_live(&mut self, id: u64, reason: &str) {
-        self.console.finish(id, Status::Failed, reason);
-        if let Some(m) = self.book.message(id) {
+        self.console.finish(id, RequestStatus::Failed, reason);
+        if let Some(m) = self.chat_and_notes.turn(id) {
             m.error = reason.into();
         }
         self.complete(id, None);
     }
     fn request_source(
         &self,
-        thread: Option<u64>,
+        note_key: Option<u64>,
         version: Option<usize>,
         document: Option<&super::Document>,
     ) -> Result<(Option<Location>, Option<super::annotations::Proposal>)> {
-        let Some(key) = thread else {
+        let Some(key) = note_key else {
             return Ok((None, None));
         };
-        let n = self.book.notes.iter().find(|n| n.key == key).ok_or(STALE)?;
+        let n = self
+            .chat_and_notes
+            .notes
+            .iter()
+            .find(|n| n.key == key)
+            .ok_or(STALE)?;
         if !document.is_some_and(|d| d.matches(&n.location.document)) {
             return Err(STALE);
         }
         let current = if let Some(v) = version {
             if n.versions.len() != v || n.dismissed {
-                return Err("Note changed. Start a new revision from the current note.");
+                return Err("Local note changed. Start a new revision from the current note.");
             }
             Some(n.annotation.clone().ok_or(STALE)?)
         } else {
@@ -790,29 +802,30 @@ impl State {
             tree,
         } = waiting;
         let history = self.history_for(chat, id);
-        let Some(message) = self.book.message(id) else {
+        let Some(turn) = self.chat_and_notes.turn(id) else {
             return;
         };
-        message.status = Status::Pending;
-        let model = message.model;
-        let thread = message.thread;
-        let question = message.question.clone();
-        let resume = message.resume;
-        let hover = message.hover;
-        let quotes = message.quotes.clone();
-        let excerpt = message.excerpt;
-        let version = message.revision.as_ref().map(|r| r.version);
+        turn.status = RequestStatus::Pending;
+        let model = turn.model;
+        let note_key = turn.note_key;
+        let question = turn.question.clone();
+        let resume = turn.resume;
+        let hover = turn.hover;
+        let quotes = turn.quotes.clone();
+        let excerpt = turn.excerpt;
+        let version = turn.revision.as_ref().map(|r| r.version);
         if model == super::NO_MODEL {
             return self.fail_live(
                 id,
                 "Select a model in the composer. Use Manage AI models to connect a provider.",
             );
         }
-        let Some(target) = self.book.models.find(model) else {
+        let Some(target) = self.chat_and_notes.models.find(model) else {
             return self.fail_live(id, TARGET);
         };
         let provider_kind = target.kind();
-        let (location, current_note) = match self.request_source(thread, version, active.as_ref()) {
+        let (location, current_note) = match self.request_source(note_key, version, active.as_ref())
+        {
             Ok(pair) => pair,
             Err(STALE) if version.is_none() => (None, None),
             Err(reason) => return self.fail_live(id, reason),
@@ -878,7 +891,7 @@ impl State {
             prepared.attach_quotes(quotes, cancel)?;
             {
                 let valid = same_document
-                    && (thread.is_none() || (location.is_some() && prepared.source.is_some()));
+                    && (note_key.is_none() || (location.is_some() && prepared.source.is_some()));
                 let files = active
                     .zip(source)
                     .filter(|_| valid && access.files != provider::Permission::Off)
@@ -940,17 +953,17 @@ impl State {
             source: shared,
             ..
         } = prepared;
-        let Some(message) = self.book.message(id) else {
+        let Some(turn) = self.chat_and_notes.turn(id) else {
             return;
         };
         if parts.prompts.len() == 1 {
-            message.prompt = Some(Arc::from(parts.prompts[0].as_str()));
+            turn.prompt = Some(Arc::from(parts.prompts[0].as_str()));
         }
-        let thread = message.thread;
-        let version = message.revision.as_ref().map(|r| r.version);
+        let note_key = turn.note_key;
+        let version = turn.revision.as_ref().map(|r| r.version);
         let location = if version.is_some() {
             // A restore or dismissal can race with the preparation worker.
-            match self.request_source(thread, version, self.document.as_ref()) {
+            match self.request_source(note_key, version, self.document.as_ref()) {
                 Ok((location, note)) if note.as_ref().map(|n| &n.note) == current_note.as_ref() => {
                     location
                 }
@@ -958,21 +971,21 @@ impl State {
                 Err(reason) => return self.fail_live(id, reason),
             }
         } else {
-            self.book
+            self.chat_and_notes
                 .notes
                 .iter()
-                .find(|n| Some(n.key) == thread)
+                .find(|n| Some(n.key) == note_key)
                 .map(|n| n.location.clone())
         };
-        if let Some(m) = self.book.message(id) {
+        if let Some(m) = self.chat_and_notes.turn(id) {
             m.source_scope = match (&shared, &prepared.patch) {
-                (None, None) if thread.is_some() => Some(super::SourceScope::QuestionOnly),
+                (None, None) if note_key.is_some() => Some(super::SourceScope::QuestionOnly),
                 (None, Some(_)) => Some(super::SourceScope::VisiblePatchOnly),
                 _ => side.map(super::SourceScope::Side),
             };
         }
         if self
-            .book
+            .chat_and_notes
             .models
             .find(target.id())
             .is_none_or(|m| m.access() != target.access())
@@ -1010,11 +1023,11 @@ impl State {
     ) {
         // The user can switch tabs while the preview worker prepares this request.
         let chat = self
-            .book
-            .sessions
+            .chat_and_notes
+            .tool_tabs
             .chats
             .iter()
-            .position(|chat| chat.messages.iter().any(|message| message.id == id));
+            .position(|chat| chat.turns.iter().any(|turn| turn.id == id));
         let connection = if matches!(target, ModelProvider::Cli(_)) {
             let Some(cli) = self.settings.cli_providers.connection(target.id()) else {
                 return self.fail_live(id, "Reconnect the CLI provider in AI models.");
@@ -1023,13 +1036,13 @@ impl State {
         } else {
             None
         };
-        let effort = super::surface::effort(ctx, target.id(), &self.book.models);
+        let effort = super::surface::effort(ctx, target.id(), &self.chat_and_notes.models);
         let prompt = parts.prompts.join("\n\n--- Next request ---\n\n");
         let body = self.console.begin(id, chat, &target, &system, &prompt);
         if let Some(actions) = &actions {
             self.console.attach_tools(id, Arc::clone(&actions.log));
-            if let Some(message) = self.book.message(id) {
-                message.activity = Some(Arc::clone(&actions.activity));
+            if let Some(turn) = self.chat_and_notes.turn(id) {
+                turn.activity = Some(Arc::clone(&actions.activity));
             }
         }
         let session = match &target {
@@ -1166,7 +1179,7 @@ impl State {
         }
         for mut job in std::mem::take(&mut self.live.jobs) {
             if self
-                .book
+                .chat_and_notes
                 .models
                 .find(job.target)
                 .is_none_or(|m| m.access() != job.access)
@@ -1175,11 +1188,11 @@ impl State {
                 continue;
             }
             if let Ok(mut delta) = job.delta.try_lock() {
-                if self.book.models.is_cli_model(job.target)
-                    && let Some(message) = self.book.message(job.id)
+                if self.chat_and_notes.models.is_cli_model(job.target)
+                    && let Some(turn) = self.chat_and_notes.turn(job.id)
                     && let Some(body) = delta.ready.take()
                 {
-                    message.streaming = Some(body);
+                    turn.streaming = Some(body);
                 }
                 self.console.chunk(job.id, &delta.raw);
                 delta.raw.clear();
@@ -1191,9 +1204,9 @@ impl State {
                         self.fail_live(job.id, "The model returned structured data instead of an explanation. See AI request console for the reply. Try a more specific question.");
                     }
                     Ok((text, rendered)) => {
-                        self.console.finish(job.id, Status::Complete, &text);
+                        self.console.finish(job.id, RequestStatus::Complete, &text);
                         if let Response::Review(rendered) = rendered {
-                            if let Some(m) = self.book.message(job.id) {
+                            if let Some(m) = self.chat_and_notes.turn(job.id) {
                                 m.next = rendered.next;
                                 m.thinking = rendered.thinking;
                                 m.proposals = rendered.proposals;
@@ -1255,7 +1268,7 @@ pub(super) fn render_answer(
         (&endpoints.after_oid, &doc.view.path, Side::After)
     };
     let mut remaining = 64usize;
-    Arc::new(Markdown::agent_reply(text, cancel, |url| {
+    Arc::new(Markdown::ai_reply(text, cancel, |url| {
         remaining = remaining.checked_sub(1)?;
         crate::exploration::LineLink::resolve(url, oid, path, side, lines.clone()).map(Arc::new)
     }))
@@ -1295,12 +1308,12 @@ mod tests {
             );
         }
         with(&ctx, |s| {
-            let mut input = std::mem::take(&mut s.book.sessions.chats[0].input);
+            let mut input = std::mem::take(&mut s.chat_and_notes.tool_tabs.chats[0].input);
             let id = s
-                .book
+                .chat_and_notes
                 .models
                 .connect(reviewable_ai::CliProvider::Codex, "example");
-            input.model = s.book.models.selection(id);
+            input.model = s.chat_and_notes.models.selection(id);
             input.text = "Compare".into();
             s.send(&ctx, None, input);
         });
@@ -1329,15 +1342,15 @@ mod tests {
         crate::ui::kit::install_fonts(&ctx);
         let delta = Arc::new(super::Mutex::new(super::stream::Delta::default()));
         with(&ctx, |s| {
-            s.book
+            s.chat_and_notes
                 .models
                 .insert(reviewable_ai::provider::ApiModelConfig::default(), None);
-            let model = s.book.models.api_models[0].id;
-            let id = s.book.submit(
+            let model = s.chat_and_notes.models.api_models[0].id;
+            let id = s.chat_and_notes.submit(
                 None,
                 ComposerDraft {
                     quotes: vec![],
-                    model: s.book.models.selection(model),
+                    model: s.chat_and_notes.models.selection(model),
                     text: "Summarize this PR".into(),
                 },
             );

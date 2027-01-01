@@ -343,8 +343,8 @@ fn reviews() -> Vec<Story> {
             INTEGRATION,
             &["review", "page"],
             GROUP,
-            "Author approval",
-            || Box::new(Fixture(State::pending_sample(), Layout::Page)),
+            "PR access prompt",
+            || Box::new(Fixture(State::pr_access_sample(), Layout::Page)),
         ),
         pull_story(
             INTEGRATION,

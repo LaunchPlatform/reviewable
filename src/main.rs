@@ -88,14 +88,19 @@ fn run_gui(path: Option<String>) -> ExitCode {
         viewport,
         ..Default::default()
     };
-    let mut history = reviewable::ui::History::start()
+    let mut chat_store = reviewable::ui::ChatAndNoteStore::start()
         .inspect_err(|_| {
-            write_stderr("Context history unavailable. Chats will only last until exit.");
+            write_stderr(
+                "Chat and note history unavailable. Chats and notes will only last until exit.",
+            );
         })
         .ok();
-    if history.as_ref().is_some_and(|store| !store.saves_chats()) {
+    if chat_store
+        .as_ref()
+        .is_some_and(|store| !store.saves_chats_and_notes())
+    {
         write_stderr(
-            "Another window owns chat history. AI model preferences are shared. Chats in this window last until exit.",
+            "Another window owns chat and note history. AI model preferences are shared. Chats and notes in this window last until exit.",
         );
     }
     let mut context = None;
@@ -103,7 +108,7 @@ fn run_gui(path: Option<String>) -> ExitCode {
         "Reviewable",
         native_options,
         Box::new(|cc| {
-            if let Some(store) = &mut history {
+            if let Some(store) = &mut chat_store {
                 store.install(&cc.egui_ctx);
             }
             context = Some(cc.egui_ctx.clone());
@@ -114,7 +119,7 @@ fn run_gui(path: Option<String>) -> ExitCode {
         }),
     );
     if let Some(ctx) = context {
-        if let Some(store) = history {
+        if let Some(store) = chat_store {
             store.finish(&ctx);
         }
         reviewable::ui::shutdown_cli_providers(&ctx);

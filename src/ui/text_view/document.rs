@@ -7,7 +7,7 @@ use crate::ui::IdentHit;
 use crate::ui::JUMP_SECS;
 use crate::ui::context::motion;
 
-pub(super) fn review_layout(
+pub(super) fn annotation_layout(
     center_id: u64,
     kind: crate::ui::LayoutKind,
     path: &str,
@@ -21,30 +21,33 @@ pub(super) fn review_layout(
         .as_ref()
         .is_none_or(|cached| cached.key.center_id != center_id)
     {
-        env.code.review_heights.clear();
+        env.code.annotation_heights.clear();
         env.code.measuring_jump = None;
     }
     if let Some(target) = env.code.pending_minimap_scroll {
         env.code.measuring_jump = match target {
             crate::ui::PendingMinimapScroll::Comment(key)
-                if !env.code.review_heights.contains_key(&key) =>
+                if !env.code.annotation_heights.contains_key(&key) =>
             {
                 Some(key)
             }
             _ => None,
         };
     }
-    let mut attachments = crate::ui::review::inline_attachments(
+    let mut attachments = crate::ui::inline_annotations::inline_attachments(
         path,
-        env.review.comments,
-        env.review.draft.as_ref(),
-        env.review.threads,
+        env.annotations.comments,
+        env.annotations.draft.as_ref(),
+        env.annotations.threads,
     );
-    attachments.extend_from_slice(&env.code.agent_blocks);
+    attachments.extend_from_slice(&env.code.ai_annotations);
     for block in &mut attachments {
-        block.measured_height_bits = block
-            .measured_height_bits
-            .or_else(|| env.code.review_heights.get(&block.key).map(|h| h.to_bits()));
+        block.measured_height_bits = block.measured_height_bits.or_else(|| {
+            env.code
+                .annotation_heights
+                .get(&block.key)
+                .map(|h| h.to_bits())
+        });
     }
     let wrap_key = env.wrap.key();
     let key = crate::ui::ViewerLayoutKey {
@@ -96,7 +99,7 @@ pub(super) fn review_layout(
         mapped,
         &key.attachments,
         lines.heights(plan),
-        crate::ui::viewer::review_block_height,
+        crate::ui::viewer::annotation_block_height,
     ));
     env.code.viewer_layout = Some(crate::ui::CachedViewerLayout {
         key,
@@ -105,23 +108,23 @@ pub(super) fn review_layout(
     layout
 }
 
-pub(super) fn review_target(
+pub(super) fn annotation_scroll_target(
     layout: &crate::ui::viewer::ViewerLayout,
     env: &mut PaintEnv<'_>,
 ) -> Option<(f32, f32)> {
-    if let Some(index) = env.review.threads.reveal.take()
+    if let Some(index) = env.annotations.threads.reveal.take()
         && let Some(strip) = layout.strip_for_key(u64::try_from(index).ok()?)
     {
         return Some((strip.y, strip.height));
     }
-    if !*env.review.draft_scroll {
+    if !*env.annotations.draft_scroll {
         return None;
     }
     let found = env
-        .review
+        .annotations
         .draft
         .as_ref()
-        .and_then(|d| d.reply_to)
+        .and_then(|d| d.root_comment_index)
         .and_then(|i| layout.strip_for_key(u64::try_from(i).ok()?))
         .or_else(|| layout.strip_for_key(crate::ui::viewer::DRAFT_KEY))
         .map(|strip| {
@@ -130,7 +133,7 @@ pub(super) fn review_target(
             (strip.y + strip.height - height, height)
         });
     if found.is_some() {
-        *env.review.draft_scroll = false;
+        *env.annotations.draft_scroll = false;
     }
     found
 }
@@ -169,14 +172,14 @@ pub(super) fn paint_block_strip(
     );
     let opacity = ui.opacity();
     ui.multiply_opacity(motion::opacity(ui.ctx(), env.code, key));
-    let focusing_reply = key != crate::ui::viewer::DRAFT_KEY && *env.review.draft_focus;
-    let crate::ui::review::InlineMeasurement { height, animating } =
-        crate::ui::review::paint_inline_block(ui, visual, key, &mut env.review);
+    let focusing_reply = key != crate::ui::viewer::DRAFT_KEY && *env.annotations.draft_focus;
+    let crate::ui::inline_annotations::InlineMeasurement { height, animating } =
+        crate::ui::inline_annotations::paint_inline_block(ui, visual, key, &mut env.annotations);
     ui.set_opacity(opacity);
     let natural = height + rect.height() - visual.height();
     let measured = env
         .code
-        .review_heights
+        .annotation_heights
         .get(&key)
         .copied()
         .unwrap_or(placed.height);
@@ -190,19 +193,19 @@ pub(super) fn paint_block_strip(
     if resized {
         // The first scroll targeted the compact thread. Once this editor takes
         // focus, use its measured height on the next layout pass.
-        if focusing_reply && !*env.review.draft_focus {
-            *env.review.draft_scroll = true;
+        if focusing_reply && !*env.annotations.draft_focus {
+            *env.annotations.draft_scroll = true;
         }
         if !animating && crate::ui::context::is_note(key) {
             motion::resize(ui.ctx(), env.code, key, placed.height);
         }
-        env.code.review_heights.insert(key, natural);
+        env.code.annotation_heights.insert(key, natural);
         if animating {
             // Intermediate heights change every frame. Reuse the measurement
             // on the next tick instead of laying out the whole diff twice.
             ui.ctx().request_repaint();
         } else {
-            ui.ctx().request_discard("inline review changed height");
+            ui.ctx().request_discard("inline annotation changed height");
         }
     }
 }
@@ -215,7 +218,7 @@ fn block_rect(row: egui::Rect, viewport: egui::Rect, gutter: f32) -> egui::Rect 
     ));
     // A large deletion gutter can consume a narrow pane. Keep the editor usable.
     let latest_start = (rect.right() - 200.).max(rect.left());
-    let inset = crate::ui::review::thread::annotation_inset(gutter);
+    let inset = crate::ui::inline_annotations::thread::annotation_inset(gutter);
     rect.min.x = (viewport.left() + inset).clamp(rect.left(), latest_start);
     rect
 }
@@ -410,7 +413,7 @@ pub(super) fn find_code_strip(
 }
 
 /// Maps a document Y pixel coordinate into fractional code-row space (`0.0..=1.0`),
-/// ignoring the height of interleaved inline review comment blocks.
+/// ignoring the height of interleaved inline annotation blocks.
 pub(super) fn code_row_fraction_at_y(
     layout: &crate::ui::viewer::ViewerLayout,
     total_rows: usize,
@@ -441,7 +444,7 @@ pub(super) fn code_row_fraction_at_y(
 }
 
 /// Maps a fractional code-row position (`0.0..=1.0`) back to its document Y pixel offset,
-/// accounting for any interleaved inline review comment blocks above that row.
+/// accounting for any interleaved inline annotation blocks above that row.
 pub(super) fn document_y_for_fraction(
     layout: &crate::ui::viewer::ViewerLayout,
     total_rows: usize,
@@ -673,18 +676,18 @@ pub(super) fn scrolled_row(row: u32, rows: usize) -> Option<usize> {
     Some(crate::idx(row.saturating_sub(1)).min(rows - 1))
 }
 
-/// Review-note highlight for one code row.
+/// Annotation highlight for one code row.
 ///
 /// `text_x` is where the source glyphs start. The band does not stop there.
 /// It runs from the left edge of the pane to the right edge, and it is exactly
 /// one row tall so the next selected line meets it with no gap.
-pub(super) fn review_line_band(row: egui::Rect, text_x: f32) -> egui::Rect {
+pub(super) fn annotation_line_band(row: egui::Rect, text_x: f32) -> egui::Rect {
     let right = row.right().max(text_x);
     egui::Rect::from_min_max(row.left_top(), egui::pos2(right, row.bottom()))
 }
 
 #[test]
-fn long_lines_keep_review_blocks_at_the_code_column_while_scrolling() {
+fn long_lines_keep_annotation_blocks_at_the_code_column_while_scrolling() {
     use egui::Rect;
     let viewport = Rect::from_x_y_ranges(56.0..=1870.0, 0.0..=600.0);
     for offset in [0.0, 1030.0, 4186.0] {

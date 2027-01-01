@@ -1,6 +1,6 @@
 //! Document layout that can insert a block between source lines.
 //!
-//! The code painter draws one row per source line. A review note is not a
+//! The code painter draws one row per source line. An inline annotation is not a
 //! window on top of that list. It is a block in the same flow, under the end
 //! line of the range, and the following lines continue after it.
 //!
@@ -39,7 +39,7 @@ pub(super) struct MappedRows {
     pub(super) columns: u8,
 }
 
-/// A review note to place. The block sits under `end_line`, or before all rows for file focus (0).
+/// An inline annotation to place. The block sits under `end_line`, or before all rows for file focus (0).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct LineAttachment {
     pub(super) end_line: u32,
@@ -98,9 +98,9 @@ pub(super) struct LineSlots {
     pub(super) fold: Option<u64>,
 }
 
-/// Position of an inline thread in code-row coordinates, independent of wrapping.
+/// Position of an inline annotation in code-row coordinates, independent of wrapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ReviewAnchor {
+pub(super) struct AnnotationAnchor {
     pub(super) strip_index: usize,
     pub(super) key: u64,
     pub(super) rows_before: usize,
@@ -108,10 +108,10 @@ pub(super) struct ReviewAnchor {
 }
 
 pub(super) struct ViewerLayout {
-    pub(super) review_anchors: Vec<ReviewAnchor>,
+    pub(super) annotation_anchors: Vec<AnnotationAnchor>,
     pub(super) strips: Vec<PlacedStrip>,
     pub(super) height: f32,
-    /// Per-row attachments. Review blocks are copied into `strips`. Tests and a
+    /// Per-row attachments. Annotation blocks are copied into `strips`. Tests and a
     /// later bookmark or fold read the slot itself.
     #[cfg_attr(
         not(test),
@@ -121,13 +121,13 @@ pub(super) struct ViewerLayout {
 }
 
 impl ViewerLayout {
-    /// Number of thread slots above a viewport edge, including a partial card.
-    pub(super) fn comment_extent(&self, y: f32) -> f32 {
-        let i = self.review_anchors.partition_point(|a| {
+    /// Number of annotation slots above a viewport edge, including a partial card.
+    pub(super) fn annotation_extent(&self, y: f32) -> f32 {
+        let i = self.annotation_anchors.partition_point(|a| {
             let card = &self.strips[a.strip_index];
             card.y + card.height <= y
         });
-        let partial = self.review_anchors.get(i).map_or(0., |a| {
+        let partial = self.annotation_anchors.get(i).map_or(0., |a| {
             let card = &self.strips[a.strip_index];
             ((y - card.y) / card.height.max(1.)).clamp(0., 1.)
         });
@@ -136,7 +136,7 @@ impl ViewerLayout {
 
     pub(super) fn strip_for_key(&self, key: u64) -> Option<&PlacedStrip> {
         if key != DRAFT_KEY {
-            let anchor = self.review_anchors.iter().find(|a| a.key == key)?;
+            let anchor = self.annotation_anchors.iter().find(|a| a.key == key)?;
             return self.strips.get(anchor.strip_index);
         }
         self.strips
@@ -220,7 +220,7 @@ pub(super) fn comment_text_rows(body: &str) -> usize {
 
 /// Reserve space before the first paint. Once visible, use the measured card
 /// height, including wrapped text, Markdown, replies and controls.
-pub(super) fn review_block_height(block: &LineAttachment) -> f32 {
+pub(super) fn annotation_block_height(block: &LineAttachment) -> f32 {
     if let Some(bits) = block.measured_height_bits {
         return f32::from_bits(bits);
     }
@@ -269,7 +269,7 @@ pub(super) fn layout_rows(
         });
     }
     let mut strips = Vec::with_capacity(mapped.rows.len() + attachments.len());
-    let mut review_anchors = Vec::with_capacity(attachments.len());
+    let mut annotation_anchors = Vec::with_capacity(attachments.len());
     let mut y = 0.0;
     let mut annotated = slots.iter_mut().peekable();
     for rows_before in 0..=mapped.rows.len() {
@@ -297,7 +297,7 @@ pub(super) fn layout_rows(
         blocks.sort_by_key(|block| block.order);
         for block in blocks {
             if block.key != DRAFT_KEY {
-                review_anchors.push(ReviewAnchor {
+                annotation_anchors.push(AnnotationAnchor {
                     strip_index: strips.len(),
                     key: block.key,
                     rows_before,
@@ -308,7 +308,7 @@ pub(super) fn layout_rows(
         }
     }
     ViewerLayout {
-        review_anchors,
+        annotation_anchors,
         strips,
         height: y,
         slots,
@@ -383,10 +383,10 @@ mod tests {
     use super::PlacedStrip;
     use super::Strip;
     use super::ViewerLayout;
+    use super::annotation_block_height;
     use super::layout_document;
     use super::map_file;
     use super::map_unified;
-    use super::review_block_height;
     use crate::diff::LineKind;
     use crate::diff::parse_unified;
 
@@ -440,7 +440,7 @@ mod tests {
             ));
             assert!(matches!(layout.strips[1].strip, Strip::Code { row: 0, .. }));
             assert_eq!(layout.strips[1].y, 900.);
-            assert_eq!(layout.review_anchors[0].strip_index, 0);
+            assert_eq!(layout.annotation_anchors[0].strip_index, 0);
         }
     }
 
@@ -586,8 +586,8 @@ mod tests {
         let layout = layout_document(&mapped, &notes, 18.0, |_| 40.0);
         assert_eq!(block_keys(&layout), vec![1, 2, 3]);
         assert_eq!(
-            layout.review_anchors[1],
-            super::ReviewAnchor {
+            layout.annotation_anchors[1],
+            super::AnnotationAnchor {
                 strip_index: new_41 + 2,
                 key: 2,
                 rows_before: new_41 + 1,
@@ -629,14 +629,14 @@ mod tests {
     }
 
     #[test]
-    fn draft_and_unmapped_notes_have_no_review_marker() {
+    fn draft_and_unmapped_notes_have_no_annotation_marker() {
         let notes = [
             note(super::DRAFT_KEY, 1, 0, crate::diff::SourceSide::After),
             note(1, 2, 1, crate::diff::SourceSide::After),
         ];
         let layout = layout_document(&map_file(1), &notes, 18., |_| 40.);
         assert_eq!(block_keys(&layout), [super::DRAFT_KEY]);
-        assert_eq!(layout.review_anchors, Vec::new());
+        assert_eq!(layout.annotation_anchors, Vec::new());
     }
 
     #[test]
@@ -672,8 +672,8 @@ mod tests {
             layout.strip_for_key(2).expect("right").strip,
             Strip::Block { rows_before: 2, .. }
         ));
-        assert_eq!(layout.review_anchors[0].span, BlockSpan::Pane(0));
-        assert_eq!(layout.review_anchors[1].span, BlockSpan::Pane(1));
+        assert_eq!(layout.annotation_anchors[0].span, BlockSpan::Pane(0));
+        assert_eq!(layout.annotation_anchors[1].span, BlockSpan::Pane(1));
         assert!(layout.strip_for_key(3).is_none());
     }
 
@@ -683,7 +683,7 @@ mod tests {
         let first = note(1, 10, 0, crate::diff::SourceSide::After);
         let mut second = note(2, 10, 1, crate::diff::SourceSide::After);
         second.body_lines = 0;
-        let layout = layout_document(&mapped, &[first, second], 18.0, review_block_height);
+        let layout = layout_document(&mapped, &[first, second], 18.0, annotation_block_height);
         let earlier = layout.strip_for_key(1).expect("first note");
         let later = layout.strip_for_key(2).expect("second note");
         assert!(
@@ -718,7 +718,7 @@ mod tests {
             height,
         };
         let layout = ViewerLayout {
-            review_anchors: Vec::new(),
+            annotation_anchors: Vec::new(),
             strips: vec![
                 code(0, 0.0, 80.0),
                 code(1, 80.0, 80.0),

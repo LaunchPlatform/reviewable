@@ -29,8 +29,8 @@ src/ui/context/dock.rs     Context and AI icon rail, drag targets and stack divi
 src/ui/context/panel.rs    Context inspections, ContextUiState, the change classifiers
 src/ui/call_path.rs        call path file map, CallPathView
 src/ui/call_path/          layered and radial file maps, target focus, animated branch expansion, layout transitions and ordered call routes
-src/ui/review.rs           line annotations and threaded replies
-src/ui/review/thread.rs    shared PR and Storybook thread, line links, avatars and reply controls
+src/ui/inline_annotations.rs  line annotations and threaded replies
+src/ui/inline_annotations/thread.rs    shared PR and Storybook thread, line links, avatars and reply controls
 src/ui/pulls/reviews.rs    GitHub pending reviews and verdicts
 src/ui/project_menu.rs     project commands, recent checkouts and theme selection
 src/ui/folder_picker.rs    the "Open project" window
@@ -84,7 +84,7 @@ The new fades use the theme animation duration capped at 140 ms. Setting it to z
 | Git view (`commits::show`) | `CommitsProps` | `CommitsEvent::{SelectBranch, Refresh, Pull, Fetch, ClickCommit, SwapSelection, ClearSelection, LoadMore, Change, StepHunk, SplitRatio}` | Default branch diff; Single commit selected; Two commits compared; Many searchable branches; Narrow sidebar; More commits available; Empty history |
 | Global search (`global_search::show`) | `GlobalSearchProps`, `GlobalSearchRepo` | `GlobalSearchReport` (`GlobalSearchEvent::{QueryChanged, ToggleCase, ToggleWord, ToggleFilters, IncludeChanged, ExcludeChanged, Submit, Clear, Cancel, ToggleFileCollapsed, CollapseAll, ExpandAll, OpenHit}`) | No repository; Empty query; Matches across files; Searching in progress; No results found; With include and exclude filters; Capped results |
 | Tab bar (`tab_bar::show`) | `TabBarProps`, built by `TabBarLabels::of(&TabStrip)` | `TabBarEvent::{Back, Forward, Earlier, Later, Select, Move, Close, Menu}` | One tab, no history; Active review and other tabs; Several tabs; Back and forward menus |
-| Mini-map (`minimap::show`) | `MinimapProps { comments, reveal, data, alternate, unified_to_split, load_state, viewport, active_hunk_line, hunk_flash }` | `MinimapEvent::{JumpToHunk, JumpToComment, ScrollToRow, ScrubFraction, Cancel}` | Unified and Split transition; Unified diff; Split diff (two bars); Large file with tiny hunks; Read-only file; Loading |
+| Mini-map (`minimap::show`) | `MinimapProps { annotations, reveal, data, alternate, unified_to_split, load_state, viewport, active_hunk_line, hunk_flash }` | `MinimapEvent::{JumpToHunk, JumpToAnnotation, ScrollToRow, ScrubFraction, Cancel}` | Unified and Split transition; Unified diff; Split diff (two bars); Large file with tiny hunks; Read-only file; Loading |
 | Find bar (`find::show`) | `FindModel` from `FindState::model` | `FindReport` (`FindEvent`s, chrome) | Empty query; Current match; Two matches on a line; Split view; Next and previous; Close |
 | Command panel (`command_panel::show`) | `CommandPanelProps` | `CommandPanelReport` (`CommandPanelEvent::{Query, Mode, Select, Accept, Close}`) | Files; Diffs; Commands; Zen mode HUD; No workspace; No matches |
 | Navigation map (`nav::show`) | `NavMapModel` from `NavState::model` | `NavMapReport` (`NavMapEvent::Key`, rect, hover) | Interactive sandbox; Unified hunks; Split right & left; Line cursor; Free-form cursor; Visual text selection; Visual line selection; Selection actions; Branches and commits |
@@ -95,9 +95,9 @@ The new fades use the theme animation duration capped at 140 ms. Setting it to z
 | Test filter (`context::widgets::test_filter`) | Shared Context visibility | Toggle test callers and references | Symbol inspection → Test filter, Context → Caller navigation, Reference filters |
 | Call path (`call_path::show`) | `CallPathProps { view: &CallPathView, editor_symbol }` | `CallPathReport` (`CallPathEvent::{Open, Retarget, CycleEdge}`, node hover) | File map, Hop sequence, One caller; Several paths; Shared edge; Recursive visit; No callers; Scan stopped early |
 | References (`references::show`) | `ReferenceProps { list: &ReferenceList }` | `ReferenceReport` (`ReferenceEvent::{OpenDefinition, OpenSite}`) | Reads and writes; Calls and values |
-| Annotation card (`kit::AnnotationKind::show`) | Review or agent variant, content | Code-aligned content with a gutter accent and shared reading width, with optional full width | Annotation identity, Agent and review, Both sides annotated |
-| Inline annotation (`review::paint_inline_block`) | `ReviewUi` | Updates the draft and requests direct or pending delivery | Agent and review → New annotation |
-| Review thread (`review::thread::show`) | `Controls`, body and replies | Collapse, expand, resolve, reopen | Upstream comments, Pending review |
+| Annotation card (`kit::AnnotationKind::show`) | Review comment or AI annotation, content | Code-aligned content with a gutter accent and shared reading width, with optional full width | Annotation identity, AI annotation and review comment, Both sides annotated |
+| Inline annotation (`inline_annotations::paint_inline_block`) | `InlineAnnotationUi` | Updates the draft and requests immediate publication or addition to a pending GitHub review | AI annotation and review comment → New annotation |
+| Review thread (`inline_annotations::thread::show`) | `Controls`, body and replies | Collapse, expand, resolve, reopen | Upstream comments, Pending GitHub review |
 | PR stack (`pulls::view::stack`) | `State`, `Pull`, `Details` | Open a sibling PR inside Reviewable, even if absent from the open list. Ctrl/Cmd-click or middle-click opens a new tab. | PR stack → Open dependencies, Merged dependency, After merge, Long titles and draft |
 | PR review (`pulls::view::review_panel`) | `State`, `Details` | `Summary`, `SetVerdict`, `SubmitReview` | Pending GitHub review |
 | Project menu (`project_menu::show`) | `Header` | Browse, reload, open recent, go to, open page, toggle Zen and full screen, change theme | Review toolbar, Commands and recent projects, Zen toolbar, Open project |
@@ -134,14 +134,14 @@ Open **Foundations → Colors** to inspect the active theme. Select a swatch to 
 | Review comment | Amber speech bubble | Amber marker with two text lines |
 | Added or deleted source | Green or red line label | Green or red hunk stripe |
 
-The hue stays the same across themes. The light theme uses darker ink. **Code annotations → Agent and review** shows both kinds in code. **Mini-map → Split diff (two bars)** shows both markers on the live rail. Hover a marker for its name or click to jump.
+The hue stays the same across themes. The light theme uses darker ink. **Code annotations → AI annotation and review comment** shows both kinds in code. **Mini-map → Split diff (two bars)** shows both markers on the live rail. Hover a marker for its name or click to jump.
 
 ## Context
 
-Run `cargo run --features storybook --bin storybook -- --component Context`. The application and stories share the tab reducer, header, mode buttons, agent card, model selector and submission controls. These stories use local examples and scripted replies. They do not change the review shell or contact a model.
+Run `cargo run --features storybook --bin storybook -- --component Context`. The application and stories share the tab reducer, header, mode buttons, AI annotation card, model selector and submission controls. These stories use local examples and scripted replies. They do not change the review shell or contact a model.
 
 - **Reference filters** and **Caller navigation** use the existing widgets. Toggle Reads or Writes, or click the arrow from helper to target twice to visit both calls.
-- In **Code annotations → Agent and review**, choose **New annotation** to open **Ask AI** with a fixture model. Switch to **Review comment**, discard the empty draft and open another annotation. It should reopen in **Review comment**. Type a draft and switch between **Review comment** and **Ask AI** by clicking or pressing **Tab**. Both modes keep the text.
+- In **Code annotations → AI annotation and review comment**, choose **New annotation** to open **Ask AI** with a fixture model. Switch to **Review comment**, discard the empty draft and open another annotation. It should reopen in **Review comment**. Type a draft and switch between **Review comment** and **Ask AI** by clicking or pressing **Tab**. Both modes keep the text.
 - In **Code annotations → Ask AI question**, try **Shift+Enter** for a line break, then **Enter** or **Send** for a simulated request. Clear the draft to disable sending. Use a narrow window to put the button below the model picker.
 - In **Thinking**, step from Waiting through Answered. Expand the latest tool to see the ordered calls and their statuses. The list stays open as the answer arrives. Tool arguments and results stay in Agent console.
 - In **Chat bubble** → **Explain selection**, the request, linked source and selected text share one bubble. Click the source to test the link.
@@ -216,6 +216,6 @@ Stories are compiled only with the `storybook` feature. Give new widgets a stand
 
 ## Not done yet
 
-- The inline annotation edits `ReviewUi` through mutable references instead of returning events.
+- The inline annotation edits `InlineAnnotationUi` through mutable references instead of returning events.
 - `ContextRepo` borrows the whole `SymbolIndex` for its status line.
 - The code view, including the unified deletion frame, is app code with no stories.

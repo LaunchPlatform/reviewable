@@ -348,7 +348,7 @@ pub(in crate::ui) fn show(
 pub(in crate::ui) fn provider(ui: &mut Ui, kind: AnnotationKind, byline: &str) {
     let (icon, name) = match kind {
         AnnotationKind::Review => ("github-logo", "GitHub"),
-        AnnotationKind::Ai => (kind.icon(), "Agent"),
+        AnnotationKind::Ai => (kind.icon(), "AI"),
     };
     ui.label(kit::icon_control(icon, name, 16.).color(kind.color(ui)))
         .accessible_name(name)
@@ -407,7 +407,7 @@ pub(in crate::ui) fn avatar(ui: &mut Ui, handle: &str, texture: Option<egui::Tex
 pub(in crate::ui) enum InputMode<'a> {
     #[cfg(feature = "storybook")]
     New(&'a str),
-    Agent(&'a str),
+    Ai(&'a str),
     Edit {
         id: egui::Id,
         original: &'a str,
@@ -417,7 +417,7 @@ pub(in crate::ui) enum InputMode<'a> {
 pub(in crate::ui) fn ask_shortcut(ui: &Ui, edit: &egui::Response) -> bool {
     edit.has_focus()
         && ui.is_enabled()
-        && super::take_submission(ui, crate::shell::ComposerMode::Ask).is_some()
+        && super::take_submission(ui, crate::shell::ComposerMode::AskAi).is_some()
 }
 
 pub(in crate::ui) fn annotation_question(
@@ -426,7 +426,7 @@ pub(in crate::ui) fn annotation_question(
     hint: &str,
     actions: impl FnOnce(&mut Ui, Readiness) -> bool,
 ) -> (egui::Response, bool) {
-    let (edit, clicked) = composer(ui, draft, InputMode::Agent(hint), actions);
+    let (edit, clicked) = composer(ui, draft, InputMode::Ai(hint), actions);
     let shortcut = ask_shortcut(ui, &edit);
     (edit, clicked || (shortcut && !draft.trim().is_empty()))
 }
@@ -460,13 +460,13 @@ pub(in crate::ui) fn composer_with_header<R>(
                 .desired_width(f32::INFINITY)
                 .desired_rows(2);
             let edit = match mode {
-                InputMode::Agent(hint) => {
+                InputMode::Ai(hint) => {
                     let input = input.return_key(egui::KeyboardShortcut::new(
                         egui::Modifiers::SHIFT,
                         egui::Key::Enter,
                     ));
                     egui::ScrollArea::vertical()
-                        .id_salt("agent-input")
+                        .id_salt("ai-input")
                         .max_height(120.)
                         .show(ui, |ui| ui.add(input.hint_text(hint)))
                         .inner
@@ -507,10 +507,10 @@ pub(in crate::ui) fn actions(
     ui.with_layout(
         Layout::right_to_left(Align::Center).with_main_wrap(true),
         |ui| {
-            if posting == super::Posting::ReviewOrDirect
+            if posting == super::Posting::PendingOrImmediate
                 && primary(ui, "plus", "Add to review", ready)
             {
-                return Some(super::Action::Pending);
+                return Some(super::Action::AddToPendingReview);
             }
             let fill = if ui.visuals().dark_mode {
                 Color32::from_rgb(36, 62, 91)
@@ -532,7 +532,7 @@ pub(in crate::ui) fn actions(
                 .accessible_name(single)
                 .clicked()
             {
-                return Some(super::Action::Direct);
+                return Some(super::Action::PublishNow);
             }
             None
         },

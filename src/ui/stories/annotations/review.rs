@@ -1,21 +1,21 @@
 //! Review fixtures. Replies share the root comment's thread, as on GitHub.
 mod avatar;
-use crate::ui::review::thread::{self, Part};
+use crate::ui::inline_annotations::thread::{self, Part};
 
 use super::{
-    AnnotationKind, REVIEW, Readiness, Side, Source, Target, View, accent, action_label, composer,
-    green, kit, primary,
+    AFTER_LINE, AnnotationKind, AnnotationLocation, AnnotationSource, Readiness, SourceSide, View,
+    accent, action_label, composer, green, kit, primary,
 };
 use avatar::Portrait;
 use egui::{Align, Align2, FontId, Layout, Rect, Ui, vec2};
 use std::collections::HashMap;
 
-const ORIGINAL: Target = Target {
-    side: Side::Deleted,
+const BEFORE_COMMENT: AnnotationLocation = AnnotationLocation {
+    side: SourceSide::Before,
     line: 42,
 };
-const INSERT: Target = Target {
-    side: Side::Added,
+const AFTER_COMMENT: AnnotationLocation = AnnotationLocation {
+    side: SourceSide::After,
     line: 46,
 };
 
@@ -43,11 +43,11 @@ const SAM: Author = Author {
 };
 
 impl Author {
-    fn current(provider: Source) -> Self {
+    fn current(provider: AnnotationSource) -> Self {
         Self {
             handle: "You",
             profile: None,
-            portrait: (provider == Source::GitHub).then_some(Portrait::Reader),
+            portrait: (provider == AnnotationSource::GitHub).then_some(Portrait::Reader),
         }
     }
 
@@ -65,8 +65,8 @@ impl Author {
 }
 
 struct Thread {
-    target: Target,
-    provider: Source,
+    target: AnnotationLocation,
+    provider: AnnotationSource,
     author: Author,
     body: &'static str,
     replies: &'static [(Author, &'static str)],
@@ -77,7 +77,12 @@ struct Thread {
 }
 
 impl Thread {
-    fn new(target: Target, provider: Source, author: Author, body: &'static str) -> Self {
+    fn new(
+        target: AnnotationLocation,
+        provider: AnnotationSource,
+        author: Author,
+        body: &'static str,
+    ) -> Self {
         Self {
             target,
             provider,
@@ -201,14 +206,14 @@ enum Status {
 }
 
 struct Post {
-    target: Target,
+    target: AnnotationLocation,
     kind: Kind,
     body: String,
     status: Status,
 }
 
 impl Post {
-    fn show(&self, ui: &mut Ui, view: &mut View, provider: Source) {
+    fn show(&self, ui: &mut Ui, view: &mut View, provider: AnnotationSource) {
         let actions = kit::HoverActions::for_card(ui);
         ui.horizontal_wrapped(|ui| {
             if self.kind == Kind::Comment {
@@ -238,7 +243,7 @@ impl Post {
 fn editor(
     ui: &mut Ui,
     draft: &mut String,
-    provider: Source,
+    provider: AnnotationSource,
     kind: Kind,
     focus: Option<()>,
 ) -> Option<Status> {
@@ -260,15 +265,19 @@ fn editor(
         );
         ui.vertical(|ui| {
             let (edit, status) = composer(ui, draft, thread::InputMode::New(hint), |ui, ready| {
-                if provider == Source::GitHub {
+                if provider == AnnotationSource::GitHub {
                     return match thread::actions(
                         ui,
                         single,
                         ready,
-                        crate::ui::review::Posting::ReviewOrDirect,
+                        crate::ui::inline_annotations::Posting::PendingOrImmediate,
                     ) {
-                        Some(crate::ui::review::Action::Pending) => Some(Status::Pending),
-                        Some(crate::ui::review::Action::Direct) => Some(Status::Submitted),
+                        Some(crate::ui::inline_annotations::Action::AddToPendingReview) => {
+                            Some(Status::Pending)
+                        }
+                        Some(crate::ui::inline_annotations::Action::PublishNow) => {
+                            Some(Status::Submitted)
+                        }
                         _ => None,
                     };
                 }
@@ -289,18 +298,18 @@ fn editor(
     .inner
 }
 
-pub(super) struct Review {
+pub(super) struct ReviewExample {
     threads: Vec<Thread>,
-    drafts: HashMap<Target, String>,
+    drafts: HashMap<AnnotationLocation, String>,
     posts: Vec<Post>,
     preview: bool,
 }
 
-impl Default for Review {
+impl Default for ReviewExample {
     fn default() -> Self {
         let mut thread = Thread::new(
-            REVIEW,
-            Source::GitHub,
+            AFTER_LINE,
+            AnnotationSource::GitHub,
             OCTO,
             "Is this a deep copy? What does cloning cost on large files?",
         );
@@ -317,15 +326,15 @@ impl Default for Review {
         Self {
             threads: vec![
                 Thread::new(
-                    ORIGINAL,
-                    Source::GitHub,
+                    BEFORE_COMMENT,
+                    AnnotationSource::GitHub,
                     HUBOT,
                     "Does removing the entry mean every second lookup has to parse the same file again?",
                 ),
                 thread,
                 Thread::new(
-                    INSERT,
-                    Source::GitLab,
+                    AFTER_COMMENT,
+                    AnnotationSource::GitLab,
                     SAM,
                     "Could we share the parsed tree instead of cloning it again on insert?",
                 ),
@@ -337,21 +346,21 @@ impl Default for Review {
     }
 }
 
-impl Review {
+impl ReviewExample {
     pub(super) fn pending_example() -> Self {
         let mut review = Self::default();
         review
             .threads
-            .retain(|thread| thread.provider == Source::GitHub);
+            .retain(|thread| thread.provider == AnnotationSource::GitHub);
         review.posts = vec![
             Post {
-                target: REVIEW,
+                target: AFTER_LINE,
                 kind: Kind::Reply,
                 body: "I’ll add a note about the shared root.".into(),
                 status: Status::Pending,
             },
             Post {
-                target: INSERT,
+                target: AFTER_COMMENT,
                 kind: Kind::Comment,
                 body: "Could we test that a second lookup skips parsing?".into(),
                 status: Status::Pending,
@@ -399,7 +408,7 @@ impl Review {
         ui.scope_builder(super::at_code_start(ui), |ui| {
             thread::annotation(ui, |ui| {
                 ui.horizontal(|ui| {
-                    AnnotationKind::Review.heading(ui, "Pending review");
+                    AnnotationKind::Review.heading(ui, "Pending GitHub review");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if primary(
                             ui,
@@ -422,7 +431,7 @@ impl Review {
                         let mut keep = true;
                         let actions = kit::HoverActions::for_card(ui);
                         ui.horizontal(|ui| {
-                            Author::current(Source::GitHub).identity(ui);
+                            Author::current(AnnotationSource::GitHub).identity(ui);
                             view.line_label(ui, post.target, post.target.line);
                             ui.label(if post.kind == Kind::Reply {
                                 "Reply"
@@ -442,7 +451,7 @@ impl Review {
         });
     }
 
-    pub(super) fn line(&mut self, ui: &mut Ui, row: Rect, target: Target) {
+    pub(super) fn line(&mut self, ui: &mut Ui, row: Rect, target: AnnotationLocation) {
         let response = ui
             .interact(row, ui.scope_id().with(target), egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -463,7 +472,7 @@ impl Review {
         }
     }
 
-    pub(super) fn show_line(&mut self, ui: &mut Ui, target: Target, view: &mut View) {
+    pub(super) fn show_line(&mut self, ui: &mut Ui, target: AnnotationLocation, view: &mut View) {
         ui.scope_builder(super::at_code_start(ui).id_salt(target), |ui| {
             for thread in self.threads.iter_mut().filter(|t| t.target == target) {
                 ui.push_id("upstream", |ui| thread.show(ui, &mut self.posts, view));
@@ -474,7 +483,7 @@ impl Review {
                 .filter(|p| p.kind == Kind::Comment && p.target == target)
             {
                 thread::annotation(ui, |ui| {
-                    post.show(ui, view, Source::GitHub);
+                    post.show(ui, view, AnnotationSource::GitHub);
                 });
             }
             if let Some(draft) = self.drafts.get_mut(&target) {
@@ -487,7 +496,9 @@ impl Review {
                             close = kit::icon_button(ui, "x", "Cancel comment").clicked();
                         });
                     });
-                    if let Some(status) = editor(ui, draft, Source::GitHub, Kind::Comment, None) {
+                    if let Some(status) =
+                        editor(ui, draft, AnnotationSource::GitHub, Kind::Comment, None)
+                    {
                         self.posts.push(Post {
                             target,
                             kind: Kind::Comment,
@@ -508,10 +519,10 @@ impl Review {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        Example, Format, Side, Target,
+        AnnotationLocation, Example, Format, SourceSide,
         tests::{click, click_after_hover, icon},
     };
-    use super::{ORIGINAL, REVIEW, Status};
+    use super::{AFTER_LINE, BEFORE_COMMENT, Status};
 
     #[test]
     fn new_annotations_remember_the_mode_only_in_this_window() {
@@ -523,16 +534,16 @@ mod tests {
             click_in(ctx, story, "New annotation", "New annotation");
             story.input.as_ref().unwrap().mode
         };
-        assert_eq!(open(&ctx, &mut story), ComposerMode::Ask);
+        assert_eq!(open(&ctx, &mut story), ComposerMode::AskAi);
         click_in(&ctx, &mut story, "Review comment", "Review comment");
         click_in(&ctx, &mut story, "Ask AI", &icon("x"));
-        assert_eq!(open(&ctx, &mut story), ComposerMode::Review);
+        assert_eq!(open(&ctx, &mut story), ComposerMode::ReviewComment);
         assert_eq!(
             open(
                 &egui::Context::default(),
                 &mut Example::new(Format::Combined)
             ),
-            ComposerMode::Ask
+            ComposerMode::AskAi
         );
     }
 
@@ -557,12 +568,12 @@ mod tests {
         type_text(&mut story, "Why clone?");
         click_in(&ctx, &mut story, "Review comment", "Review comment");
         let draft = story.input.as_ref().unwrap();
-        assert_eq!(draft.mode, crate::shell::ComposerMode::Review);
+        assert_eq!(draft.mode, crate::shell::ComposerMode::ReviewComment);
         assert_eq!(draft.body, "Why clone?");
         type_text(&mut story, " Document the cost.");
         click_in(&ctx, &mut story, "Ask AI", "Ask AI");
         let draft = story.input.as_ref().unwrap();
-        assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
+        assert_eq!(draft.mode, crate::shell::ComposerMode::AskAi);
         assert_eq!(draft.body, "Why clone? Document the cost.");
         close(&mut story);
         click(&mut story, "Keep editing");
@@ -585,7 +596,7 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let mut story = Example::new(Format::Upstream);
-        story.review.drafts.insert(REVIEW, "New comment".into());
+        story.review.drafts.insert(AFTER_LINE, "New comment".into());
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -626,8 +637,8 @@ mod tests {
     fn batch_includes_replies_and_line_comments_but_leaves_drafts_alone() {
         let mut example = Example::new(Format::Upstream);
         click(&mut example, "fn load(&mut self, id: Id) -> Tree {");
-        let line = Target {
-            side: Side::Added,
+        let line = AnnotationLocation {
+            side: SourceSide::After,
             line: 41,
         };
         example
@@ -643,7 +654,7 @@ mod tests {
             .review
             .threads
             .iter_mut()
-            .find(|t| t.target == ORIGINAL)
+            .find(|t| t.target == BEFORE_COMMENT)
             .unwrap();
         root.draft.as_mut().unwrap().push_str("Good point.");
         click_after_hover(&mut example, "@hubot", &icon("x-circle"));
@@ -658,9 +669,9 @@ mod tests {
         click(&mut example, "Add to review");
         assert_eq!(example.review.pending(), 2);
         assert_eq!(example.review.posts[1].body, "Good point.");
-        assert_eq!(example.review.posts[1].target, ORIGINAL);
+        assert_eq!(example.review.posts[1].target, BEFORE_COMMENT);
         click_after_hover(&mut example, "@hubot", "Deleted line 42");
-        assert_eq!(example.view.highlighted, Some(ORIGINAL));
+        assert_eq!(example.view.highlighted, Some(BEFORE_COMMENT));
         click(&mut example, "Unified");
         example.review.drafts.insert(line, "Unfinished".into());
         click(&mut example, "Pending (2)");
