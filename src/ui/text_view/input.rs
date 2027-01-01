@@ -85,10 +85,12 @@ impl crate::ui::CodeState {
 }
 
 impl crate::ui::ReviewApp {
-    fn open_gutter_draft(&mut self, ctx: &egui::Context) {
-        let Some(drag) = self.gutter.take() else {
-            return;
-        };
+    fn open_gutter_draft(
+        &mut self,
+        ctx: &egui::Context,
+        drag: &GutterDrag,
+        action: Option<crate::shell::ComposerMode>,
+    ) {
         let Some(path) = self
             .session
             .as_ref()
@@ -118,7 +120,7 @@ impl crate::ui::ReviewApp {
         }
         let mut draft =
             crate::shell::ReviewDraft::from_lines(&path, drag.anchor, drag.head, drag.side, origin);
-        draft.mode = crate::ui::review::initial_mode(ctx);
+        draft.mode = action.unwrap_or_else(|| crate::ui::review::initial_mode(ctx));
         self.pin_review_address(&mut draft);
         if self.nav_mode == crate::ui::NavMode::Zen {
             // A plain file stays unified even when Split is the saved diff preference.
@@ -130,7 +132,7 @@ impl crate::ui::ReviewApp {
             self.nav.sync_diff_layout_for_side(layout, Some(drag.side));
             self.nav
                 .adopt_line_selection(draft.start_line, draft.end_line);
-            if drag.anchor == drag.head {
+            if drag.anchor == drag.head && action.is_none() {
                 self.draft = None;
                 return;
             }
@@ -168,7 +170,8 @@ impl crate::ui::ReviewApp {
         let over_pins = input
             .pos
             .is_some_and(|pos| sticky_covers(&self.code.sticky_rects, pos));
-        self.code.frame.suppress_press = over_toolbar || over_find || over_pins;
+        self.code.frame.suppress_press =
+            over_toolbar || over_find || over_pins || self.code.over_hunk_bar(input.pos);
         self.code.handle_divider(input, &mut self.split_ratio);
         if let Some(pos) = input.pos {
             let near_left =
@@ -201,12 +204,16 @@ impl crate::ui::ReviewApp {
         if let Some(drag) = &self.gutter {
             self.search.find.focus_side(drag.side);
         }
-        if open {
-            self.open_gutter_draft(ctx);
+        if open && let Some(drag) = self.gutter.take() {
+            self.open_gutter_draft(ctx, &drag, None);
         }
     }
 
     pub(in crate::ui) fn finish_frame_selection(&mut self, ctx: &egui::Context) {
+        if let Some((drag, action)) = self.code.hunk_action.take() {
+            self.search.find.focus_side(drag.side);
+            self.open_gutter_draft(ctx, &drag, Some(action));
+        }
         let input = pointer_frame(ctx);
         let over_pin_or_find = input.pos.is_some_and(|pos| {
             sticky_covers(&self.code.sticky_rects, pos) || self.search.find.covers_pointer(pos)

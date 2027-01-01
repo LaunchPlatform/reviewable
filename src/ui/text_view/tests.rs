@@ -5098,3 +5098,201 @@ fn deleted_lines_share_horizontal_scroll_with_the_diff() {
         "the shorter replacement must not cap scrolling"
     );
 }
+#[test]
+fn hunk_hover_targets_only_changed_lines_and_yields_to_drag() {
+    use crate::shell::ComposerMode;
+    use crate::ui::{Center, DiffMode, DiffOrigin, NavMode};
+    for (action, expected) in [
+        (Some(ComposerMode::Ask), (2, 5)),
+        (Some(ComposerMode::Review), (2, 5)),
+        (None, (3, 4)),
+    ] {
+        let mut app = open_file_app();
+        app.nav_mode = NavMode::Zen;
+        app.diff_mode = DiffMode::Unified;
+        app.session.as_mut().unwrap().center = Center::diff(
+            "src/demo.rs".into(),
+            crate::diff::parse_unified(
+                "@@ -1,2 +1,6 @@\n before\n+one\n+two\n+three\n+four\n after",
+            ),
+            DiffOrigin::Gitoxide,
+        );
+        let ctx = egui::Context::default();
+        run_code_frame(&mut app, &ctx, 0.1, None, None);
+        let point = |line| {
+            let row = app
+                .code
+                .geoms
+                .iter()
+                .find(|r| r.line_no == Some(line))
+                .unwrap();
+            egui::pos2(row.rect.left() + 12., row.rect.center().y)
+        };
+        let (context, start, end) = (point(1), point(3), point(4));
+        run_code_frame(&mut app, &ctx, 0.2, Some(context), None);
+        assert!(app.code.hunk_preview.is_none());
+        run_code_frame(&mut app, &ctx, 0.3, Some(start), None);
+        run_code_frame(&mut app, &ctx, 0.4, Some(start), None);
+        let bar = app.code.hunk_preview.unwrap().bar;
+        assert!(app.draft.is_none());
+        if let Some(mode) = action {
+            let button = bar.left_center()
+                + egui::vec2(if mode == ComposerMode::Ask { 32. } else { 120. }, 0.);
+            run_code_frame(&mut app, &ctx, 0.5, Some(button), None);
+            run_code_frame(&mut app, &ctx, 0.6, Some(button), Some(true));
+            run_code_frame(&mut app, &ctx, 0.7, Some(button), Some(false));
+        } else {
+            run_code_frame(&mut app, &ctx, 0.5, Some(start), Some(true));
+            run_code_frame(&mut app, &ctx, 0.6, Some(end), None);
+            assert!(app.code.hunk_preview.is_none());
+            run_code_frame(&mut app, &ctx, 0.7, Some(end), Some(false));
+            run_code_frame(&mut app, &ctx, 0.8, None, None);
+            assert!(
+                app.code.hunk_preview.is_none(),
+                "a release must leave the selection unobstructed"
+            );
+        }
+        let draft = app.draft.as_ref().expect("opened a draft");
+        assert_eq!(draft.mode, action.unwrap_or(ComposerMode::Review));
+        assert_eq!((draft.start_line, draft.end_line), expected);
+        assert_eq!(app.nav.visual_line_range(), Some(expected));
+        assert!(app.code.selection.is_none());
+    }
+}
+
+#[test]
+fn hunk_hover_leaves_deletion_chips_available() {
+    check_hunk_hover(crate::ui::DiffMode::Unified, 0.5);
+}
+
+#[test]
+fn hunk_hover_keeps_the_opposite_gutter_draggable() {
+    // Match the pane widths of a narrow window in the fixed 900-point test host.
+    for ratio in [0.2, 0.09] {
+        check_hunk_hover(crate::ui::DiffMode::Split, ratio);
+    }
+}
+
+fn check_hunk_hover(mode: crate::ui::DiffMode, ratio: f32) {
+    use crate::ui::{Center, DiffMode, DiffOrigin};
+    let mut app = open_file_app();
+    app.session.as_mut().unwrap().center = Center::diff(
+        "src/demo.rs".into(),
+        crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new"),
+        DiffOrigin::Gitoxide,
+    );
+    app.diff_mode = mode;
+    app.split_ratio = ratio;
+    let ctx = egui::Context::default();
+    run_code_frame(&mut app, &ctx, 0.1, None, None);
+    run_code_frame(&mut app, &ctx, 0.5, None, None);
+    if mode == DiffMode::Unified {
+        let chip = app.code.deletion_marks[0].rect.center();
+        run_code_frame(&mut app, &ctx, 0.6, Some(chip), None);
+        assert!(
+            app.code.hunk_preview.is_none(),
+            "the chip belongs to the deletion popup"
+        );
+    } else {
+        let gutter = |side| {
+            let row = app
+                .code
+                .geoms
+                .iter()
+                .find(|r| r.side == side && r.line_no == Some(1))
+                .unwrap();
+            egui::Rect::from_x_y_ranges(row.rect.left()..=row.text_left, row.rect.y_range())
+        };
+        let left = gutter(0).center();
+        let right =
+            egui::Rect::from_x_y_ranges(gutter(1).x_range(), app.code.viewport.unwrap().y_range());
+        run_code_frame(&mut app, &ctx, 0.6, Some(left), None);
+        assert!(
+            !app.code.hunk_preview.unwrap().bar.intersects(right),
+            "the opposite gutter must remain draggable"
+        );
+    }
+}
+
+#[test]
+fn hunk_toolbar_stays_above_the_first_line_and_accepts_diagonal_approach() {
+    use crate::ui::{Center, DiffMode, DiffOrigin};
+    let mut app = open_file_app();
+    app.diff_mode = DiffMode::Unified;
+    app.session.as_mut().unwrap().center = Center::diff(
+        "src/demo.rs".into(),
+        crate::diff::parse_unified(
+            "@@ -1,4 +1,8 @@\n first\n second\n third\n fourth\n+one\n+two\n+three\n+four",
+        ),
+        DiffOrigin::Gitoxide,
+    );
+    let ctx = egui::Context::default();
+    run_code_frame(&mut app, &ctx, 0.1, None, None);
+    let gutter = |line| {
+        let row = app
+            .code
+            .geoms
+            .iter()
+            .find(|r| r.line_no == Some(line))
+            .unwrap();
+        egui::Rect::from_x_y_ranges(row.rect.left()..=row.text_left, row.rect.y_range())
+    };
+    let (first, last) = (gutter(5), gutter(8));
+    run_code_frame(&mut app, &ctx, 0.2, Some(first.center()), None);
+    let bar = app.code.hunk_preview.unwrap().bar;
+    assert!(bar.bottom() <= first.top());
+    let button = bar.left_center() + egui::vec2(32., 0.);
+    for step in 0..=10_u8 {
+        let pos = last.center().lerp(button, f32::from(step) / 10.);
+        run_code_frame(
+            &mut app,
+            &ctx,
+            0.3 + f64::from(step) * 0.05,
+            Some(pos),
+            None,
+        );
+        assert_eq!(app.code.hunk_preview.unwrap().bar, bar);
+    }
+    run_code_frame(&mut app, &ctx, 0.9, Some(button), Some(true));
+    run_code_frame(&mut app, &ctx, 1., Some(button), Some(false));
+    let draft = app.draft.unwrap();
+    assert_eq!((draft.start_line, draft.end_line), (5, 8));
+    assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
+}
+
+#[test]
+fn hunk_toolbar_never_blocks_a_drag_from_a_collapsed_pane() {
+    use crate::ui::{Center, DiffMode, DiffOrigin};
+    let mut app = open_file_app();
+    app.diff_mode = DiffMode::Split;
+    app.split_ratio = 0.09;
+    app.session.as_mut().unwrap().center = Center::diff(
+        "src/demo.rs".into(),
+        crate::diff::parse_unified("@@ -1,5 +1 @@\n-one\n-two\n-three\n-four\n-five\n+new"),
+        DiffOrigin::Gitoxide,
+    );
+    let ctx = egui::Context::default();
+    run_code_frame(&mut app, &ctx, 0.1, None, None);
+    run_code_frame(&mut app, &ctx, 0.5, None, None);
+    let point = |line| {
+        let row = app
+            .code
+            .geoms
+            .iter()
+            .find(|r| r.side == 0 && r.line_no == Some(line))
+            .unwrap();
+        egui::pos2(row.rect.left() + 50., row.rect.center().y)
+    };
+    let (start, end, last) = (point(3), point(4), point(5));
+    run_code_frame(&mut app, &ctx, 0.6, Some(start), None);
+    let bar = app.code.hunk_preview.unwrap().bar;
+    assert!(!bar.contains(start));
+    run_code_frame(&mut app, &ctx, 0.62, Some(last), None);
+    assert_eq!(app.code.hunk_preview.unwrap().bar, bar);
+    run_code_frame(&mut app, &ctx, 0.65, Some(start), None);
+    run_code_frame(&mut app, &ctx, 0.7, Some(start), Some(true));
+    run_code_frame(&mut app, &ctx, 0.8, Some(end), None);
+    run_code_frame(&mut app, &ctx, 0.9, Some(end), Some(false));
+    let draft = app.draft.unwrap();
+    assert_eq!((draft.start_line, draft.end_line), (3, 4));
+}

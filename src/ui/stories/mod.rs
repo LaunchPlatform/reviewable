@@ -22,6 +22,7 @@ mod folder_picker;
 mod github;
 mod global_search;
 mod hover_toolbar;
+mod hunk_actions;
 mod markdown;
 mod mermaid;
 mod minimap;
@@ -158,6 +159,7 @@ pub fn all() -> Vec<Story> {
         commits::stories(),
         global_search::stories(),
         tab_bar::stories(),
+        hunk_actions::stories(),
         minimap::stories(),
         command_panel::stories(),
         find::stories(),
@@ -299,6 +301,7 @@ fn group_icon(group: &str) -> &'static str {
         "Navigation map" => "compass",
         "Hover actions" => "cursor-click",
         "Hover toolbar" => "cursor",
+        "Hunk actions" => "selection-plus",
         "Sticky scopes" => "push-pin",
         "Syntax highlighting" => "code",
         "Symbol inspection" => "brackets-curly",

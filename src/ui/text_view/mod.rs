@@ -35,6 +35,7 @@ pub(in crate::ui) mod cursor;
 mod deletions;
 mod document;
 mod hover;
+pub(super) mod hunk;
 mod idents;
 mod input;
 mod pan;
@@ -642,8 +643,11 @@ fn paint_document(
         _ => reviewed.map_or(&empty, |r| &r.scopes),
     };
     let hit = paint_center_body(ui, (center, scopes, highlights), paint_mode, cmds, &mut env);
+    if let Center::Diff { cache, .. } = center {
+        code.show_hunk_actions(ui, &cache.hunk_marks, paint_mode);
+    }
     search.finish(ui, code);
-    hit
+    hit.filter(|_| !code.over_hunk_bar(ui.ctx().pointer_hover_pos()))
 }
 
 impl CodeState {
@@ -702,6 +706,8 @@ fn reset_code_for_view(code: &mut CodeState, drawn: String, open_deletion: &mut 
     }
     code.view_key = drawn;
     code.pan = HorizontalPan::default();
+    code.hunk_preview = None;
+    code.hunk_action = None;
     code.selection = None;
     code.focused = false;
     code.geoms.clear();
