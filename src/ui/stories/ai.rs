@@ -81,7 +81,7 @@ impl StoryState for ToolPermissions {
 }
 
 pub(super) fn stories() -> Vec<Story> {
-    vec![
+    let mut stories = vec![
         Story {
             folder: "Components/Review",
             tags: &["ai", "markdown"],
@@ -150,6 +150,13 @@ pub(super) fn stories() -> Vec<Story> {
                 })
             },
         },
+    ];
+    stories.extend(request_and_model_stories());
+    stories
+}
+
+fn request_and_model_stories() -> Vec<Story> {
+    vec![
         Story {
             folder: "Components/Preferences",
             tags: &["ai", "diagnostics", "clipboard", "export"],

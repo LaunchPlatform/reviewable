@@ -248,7 +248,7 @@ read -r next
         let home = child.directory().to_owned();
         match provider {
             CliProvider::Codex => {
-                drop(crate::codex::Codex::probe(child, &cancel).expect("App Server"))
+                drop(crate::codex::Codex::probe(child, &cancel).expect("App Server"));
             }
             CliProvider::GrokBuild => crate::grok::probe(child, &cancel).expect("ACP"),
         }

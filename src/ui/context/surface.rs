@@ -80,7 +80,7 @@ fn actions(
                 );
                 ui.horizontal_wrapped(|ui| {
                     effort_picker(ui, *selected, models);
-                    send_actions(ui, models.find(*selected), ready)
+                    send_actions(ui, models.find(*selected).as_ref(), ready)
                 })
                 .inner
             })
@@ -97,7 +97,7 @@ fn actions(
         effort_picker(ui, *selected, models);
     }
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        send_actions(ui, models.find(*selected), ready)
+        send_actions(ui, models.find(*selected).as_ref(), ready)
     })
     .inner
 }
@@ -147,7 +147,7 @@ fn effort_picker(ui: &mut Ui, model: usize, models: &super::models::ModelRegistr
 
 fn send_actions(
     ui: &mut Ui,
-    target: Option<super::models::ModelProvider>,
+    target: Option<&super::models::ModelProvider>,
     ready: kit::Readiness,
 ) -> bool {
     kit::primary(

@@ -1174,7 +1174,7 @@ impl Settings {
                 ui.add_space(8.);
                 match provider_options::choose(ui) {
                     Some(provider_options::ProviderOption::Api(p)) => {
-                        self.editor = Some(Editor::from_preset(p))
+                        self.editor = Some(Editor::from_preset(p));
                     }
                     Some(provider_options::ProviderOption::Cli(index)) => {
                         if self
@@ -1501,7 +1501,6 @@ mod tests {
     #[test]
     fn signed_out_transfers_survive_reopening_without_enabling_sends() {
         let mut registry = ModelRegistry::default();
-        registry.cli_providers.grok.catalog.push("grok-fast".into());
         registry
             .cli_providers
             .grok

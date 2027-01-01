@@ -163,7 +163,14 @@ impl CliProviderPreferences {
             &mut self.display_names,
         ) {
             Some(choices::Action::Select(model)) => self.selected_model_ids.push(model),
-            Some(choices::Action::Remove(model)) => self.deselect(&model),
+            Some(choices::Action::Remove(model)) => {
+                // A refresh can drop a selected model. Keep it editable offline
+                // without ever registering it on a live connection.
+                if live.is_none() && !self.catalog.contains(&model) {
+                    self.catalog.push(model.clone());
+                }
+                self.deselect(&model);
+            }
             None => {}
         }
     }
@@ -1230,7 +1237,7 @@ mod tests {
         });
         let connected = labels();
         with(&ctx, |s| {
-            s.book.models.cli_providers.codex.selected_model_ids.clear()
+            s.book.models.cli_providers.codex.selected_model_ids.clear();
         });
         let empty = labels();
         assert!(
