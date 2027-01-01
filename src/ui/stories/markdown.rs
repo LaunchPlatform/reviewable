@@ -88,6 +88,37 @@ pub(super) fn stories() -> Vec<Story> {
         diagram_story(),
         Story {
             folder: "Integrations/Files",
+            tags: &["markdown", "preview", "diff", "table"],
+            group: "Markdown",
+            name: "Link destinations and glossary edits",
+            make: || {
+                linked_diff(
+                    "docs/ask-ai.md",
+                    r"1. **Save connections separately from models.** Store versioned user settings
+   outside every checkout with an ordered writer and atomic replacement like
+   [chat_store.rs](../src/ui/context/chat_store.rs). A connection has an opaque ID,
+   revision, label, protocol, canonical API root or AWS profile/region, and auth mode.
+
+## Glossary
+
+| Term | Meaning |
+| --- | --- |
+| **Model provider** | Integration that makes models available. A **direct API provider** uses a configured endpoint or Bedrock. A **CLI provider** uses an approved executable. |",
+                    r"1. **Save connections separately from models.** Store versioned user settings
+   outside every checkout with an ordered writer and atomic replacement like
+   [chat_store.rs](../src/ui/ai/chat_store.rs). A connection has an opaque ID,
+   revision, label, protocol, canonical API root or AWS profile/region, and auth mode.
+
+## Glossary
+
+| Term | Meaning |
+| --- | --- |
+| **Model provider** | An integration that makes AI models available (`ModelProvider`). An **API provider** uses a configured endpoint or Bedrock. A **CLI provider** uses an approved executable. |",
+                )
+            },
+        },
+        Story {
+            folder: "Integrations/Files",
             tags: &["markdown", "preview", "diff"],
             group: "Markdown",
             name: "Inserted sentence with link and code",

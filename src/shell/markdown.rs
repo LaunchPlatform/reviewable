@@ -33,10 +33,18 @@ pub(crate) struct Quote {
 pub(crate) struct Cell {
     pub(crate) code_block: bool,
     pub(crate) spans: Vec<Span>,
+    // Passive source metadata for comparison, independent of clickable links.
+    pub(crate) destinations: Vec<Destination>,
     pub(crate) language: String,
     pub(crate) highlight: Vec<crate::highlight::TokenSpan>,
     pub(crate) indent: u8,
     pub(crate) quote: Option<Quote>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Destination {
+    pub(crate) label: std::ops::Range<usize>,
+    pub(crate) url: Arc<str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -268,6 +276,7 @@ impl Markdown {
         let mut mermaid = false;
         let (mut strong, mut emphasis, mut strike, mut heading) = (false, false, false, None);
         let mut destination: Option<Link> = None;
+        let mut inline_target = None;
         let mut quotes = Vec::new();
         let mut html = String::new();
         let mut alt: Option<(usize, String)> = None;
@@ -388,11 +397,26 @@ impl Markdown {
                         mermaid = charts.accepts_fence(&cell.language);
                     }
                 }
-                Event::Start(Tag::Link { dest_url, .. }) => {
+                Event::Start(Tag::Link {
+                    dest_url,
+                    link_type,
+                    ..
+                }) => {
+                    if link_type == pulldown_cmark::LinkType::Inline {
+                        inline_target = Some((cell.spans.len(), Arc::from(dest_url.as_ref())));
+                    }
                     destination =
                         inline::link(&dest_url).or_else(|| cite(&dest_url).map(Link::Citation));
                 }
-                Event::End(TagEnd::Link) => destination = None,
+                Event::End(TagEnd::Link) => {
+                    destination = None;
+                    if let Some((first, url)) = inline_target.take() {
+                        cell.destinations.push(Destination {
+                            label: first..cell.spans.len(),
+                            url,
+                        });
+                    }
+                }
                 Event::Start(Tag::Image { dest_url, .. }) => {
                     cell.push(
                         "",
@@ -434,6 +458,7 @@ impl Markdown {
                         std::mem::take(&mut mermaid).then_some(&mut charts),
                         cancel,
                     );
+                    inline_target = None;
                     if !matches!(event, Event::HardBreak) {
                         heading = None;
                         destination = None;

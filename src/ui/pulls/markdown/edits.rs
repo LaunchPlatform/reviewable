@@ -1,5 +1,6 @@
-//! Compare visible text on the preview worker. Markdown delimiters, link
-//! destinations and escapes don't occupy columns in a rendered paragraph.
+//! Compare rendered text on the preview worker. Only the tracked revision
+//! exposes changed destinations alongside their labels.
+mod destinations;
 mod prose;
 mod table;
 use super::{Block, Cell, Style};
@@ -92,6 +93,39 @@ impl Revision {
     }
 }
 
+// Keep exact matches anchored. Pair replacements only inside each unmatched run.
+fn align<T: Eq + std::hash::Hash + Default>(
+    old: Vec<T>,
+    new: Vec<T>,
+) -> Vec<(Option<usize>, Option<usize>)> {
+    use gix::diff::blob::{Algorithm, Diff, InternedInput};
+    let mut input = InternedInput::default();
+    input.update_before(old.into_iter());
+    input.update_after(new.into_iter());
+    let diff = Diff::compute(Algorithm::Myers, &input);
+    let mut pairs = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    for hunk in diff.hunks() {
+        while i < crate::idx(hunk.before.start) {
+            pairs.push((Some(i), Some(j)));
+            i += 1;
+            j += 1;
+        }
+        let mut left = i..crate::idx(hunk.before.end);
+        let mut right = j..crate::idx(hunk.after.end);
+        (i, j) = (left.end, right.end);
+        while !left.is_empty() || !right.is_empty() {
+            pairs.push((left.next(), right.next()));
+        }
+    }
+    pairs.extend(
+        (i..input.before.len())
+            .zip(j..input.after.len())
+            .map(|(a, b)| (Some(a), Some(b))),
+    );
+    pairs
+}
+
 fn compatible_cells(a: &Cell, b: &Cell) -> bool {
     !a.code_block
         && !b.code_block
@@ -101,7 +135,8 @@ fn compatible_cells(a: &Cell, b: &Cell) -> bool {
 }
 
 fn revise_cell(a: &Cell, b: &Cell) -> Option<Cell> {
-    if !compatible_cells(a, b) || a.spans.len() != b.spans.len() {
+    if !compatible_cells(a, b) || a.spans.len() != b.spans.len() || a.destinations != b.destinations
+    {
         return None;
     }
     let mut cell = Cell {
@@ -300,6 +335,34 @@ pub(in crate::ui::pulls) fn highlight(
 mod tests {
     use super::*;
     use crate::shell::markdown::Markdown;
+
+    #[test]
+    fn label_and_target_edits_show_both_renames() {
+        let old = Markdown::parse(
+            "See the billing restrictions in [subscription support](docs/subscription-agents.md).",
+        );
+        let new = Markdown::parse(
+            "See the billing restrictions in [CLI provider support](docs/cli-providers.md).",
+        );
+        let cell = revision(&old.0[0], &new.0[0]).unwrap();
+        for (kind, label, path) in [
+            (LineKind::Removed, "subscription", "subscription-agents"),
+            (LineKind::Added, "CLI provider", "cli-providers"),
+        ] {
+            let side: String = cell
+                .spans
+                .iter()
+                .filter(|s| {
+                    !matches!(s.style, Style::Marker) && s.revision.is_none_or(|k| k == kind)
+                })
+                .map(|s| s.text.as_str())
+                .collect();
+            assert_eq!(
+                side,
+                format!("See the billing restrictions in {label} support (docs/{path}.md).")
+            );
+        }
+    }
 
     #[test]
     fn revisions_keep_context_once_and_replace_whole_words() {

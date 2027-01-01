@@ -199,11 +199,25 @@ fn context(
         .flat_map(|s| s.text.chars().map(|c| (c, &s.style, &s.link)))
 }
 
-fn merge(a: &Cell, b: &Cell) -> Option<(usize, Cell)> {
-    const LONG_MATCH: usize = 32;
-    if a.indent != b.indent || a.quote != b.quote {
+pub(super) fn merge(a: &Cell, b: &Cell) -> Option<(usize, Cell)> {
+    if !super::compatible_cells(a, b) {
         return None;
     }
+    if let Some((left, right)) = super::destinations::comparison(a, b) {
+        // Shared URL prefixes must not turn unrelated paragraphs into a match.
+        let score = if visible_text(a) == visible_text(b) {
+            letters(&visible_text(a))
+        } else {
+            merge_text(a, b)?.0
+        };
+        return merge_text(&left, &right).map(|(_, cell)| (score, cell));
+    }
+    merge_text(a, b)
+}
+
+fn merge_text(a: &Cell, b: &Cell) -> Option<(usize, Cell)> {
+    const LONG_MATCH: usize = 32;
+
     let (old, new) = (visible_text(a), visible_text(b));
     if old == new {
         return None;
@@ -309,6 +323,11 @@ fn whole(cell: &Cell, kind: Option<LineKind>) -> Cell {
 // A pure paragraph split or join changes layout, not words. Compare
 // styled characters with one plain space at each paragraph boundary.
 fn reflow(old: &[&Cell], new: &[&Cell]) -> bool {
+    fn targets<'a>(cells: &'a [&Cell]) -> impl Iterator<Item = &'a str> {
+        cells
+            .iter()
+            .flat_map(|cell| cell.destinations.iter().map(|d| d.url.as_ref()))
+    }
     if old.iter().chain(new).any(|cell| {
         cell.quote.is_some()
             || cell.indent != 0
@@ -332,7 +351,7 @@ fn reflow(old: &[&Cell], new: &[&Cell]) -> bool {
     let right = new
         .iter()
         .flat_map(|cell| context(cell).chain(std::iter::once(boundary)));
-    left.eq(right)
+    left.eq(right) && targets(old).eq(targets(new))
 }
 
 // Git may express a moved paragraph break as a deletion in one row
