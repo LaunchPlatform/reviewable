@@ -1,5 +1,5 @@
 use super::{Story, StoryState};
-use crate::ui::context::models::{Registry, Settings};
+use crate::ui::context::models::{Registry, Removal, Settings};
 
 #[derive(Default)]
 pub(super) struct Example(Settings, Registry);
@@ -36,6 +36,29 @@ impl StoryState for Continuation {
         }
     }
 }
+#[derive(Default)]
+struct RemovalExample {
+    result: &'static str,
+}
+
+impl StoryState for RemovalExample {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("Local");
+            if Removal::Model(1, "Local").confirm(ui) {
+                self.result = "Model removal confirmed";
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.strong("Codex CLI");
+            if Removal::Provider("Codex CLI").confirm(ui) {
+                self.result = "Provider removal confirmed";
+            }
+        });
+        ui.label(self.result);
+    }
+}
+
 struct ToolPermissions {
     access: reviewable_ai::provider::Access,
     width: f32,
@@ -77,6 +100,13 @@ pub(super) fn stories() -> Vec<Story> {
             group: "Code annotations",
             name: "Web approval",
             make: || Box::new(Lookup::default()),
+        },
+        Story {
+            folder: "Components/Preferences",
+            tags: &["ai", "models", "remove"],
+            group: "Model removal",
+            name: "Confirmation",
+            make: || Box::new(RemovalExample::default()),
         },
         Story {
             folder: "Components/Preferences",
