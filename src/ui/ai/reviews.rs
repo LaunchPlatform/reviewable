@@ -4,7 +4,7 @@ use super::{
     ChatTurn, ToolCall,
     actions::{Actions, DENIED, INVALID, definition, field},
 };
-use crate::shell::{InlineDraft, ReviewComment};
+use crate::shell::{Delivery, InlineDraft, ReviewComment};
 use crate::ui::kit::{self, AnnotationKind};
 use reviewable_ai::provider::{Permission, Result, tools::Outcome};
 use serde_json::{Value, json};
@@ -28,6 +28,9 @@ impl Anchor {
             draft.source_side,
         );
         target.address.clone_from(&draft.address);
+        if draft.delivery == Delivery::Ready {
+            target.delivery = Delivery::Ready;
+        }
         let roots = comments
             .iter()
             .filter(|c| matches_root(c, draft))
@@ -52,7 +55,7 @@ impl Anchor {
     }
 
     pub(super) fn draft(&self, change: &Change, comments: &[ReviewComment]) -> Option<InlineDraft> {
-        if !change.active() {
+        if !change.active() || self.draft.delivery != Delivery::Ready {
             return None;
         }
         let mut draft = if change.root.is_some() {
@@ -66,6 +69,7 @@ impl Anchor {
             fresh
         };
         draft.body.clone_from(change.body.as_ref()?);
+        draft.delivery = Delivery::Ready;
         Some(draft)
     }
 }
@@ -144,7 +148,7 @@ impl Scope {
         tools.push(definition("propose_review_comment", "Propose local review wording for these lines. Set reply_to to an empty string for a new comment, 'here' for the sole overlapping thread, or its root GitHub comment ID. Never publishes.", &json!({"body":string,"reply_to":string})));
         tools.push(definition(
             "list_review_proposals",
-            "List active local proposals for this annotation, chat and model.",
+            "List active local proposals for this annotation, chat and model. Long bodies are previewed.",
             &json!({}),
         ));
         tools.push(definition(
@@ -252,7 +256,12 @@ impl Actions {
             let items: Vec<_> = scope
                 .items
                 .iter()
-                .map(|p| json!({"id":p.id,"reply_to":p.root.map(|r|r.to_string()),"body":p.body}))
+                // Keep every ID and target available even with six 4 KiB bodies.
+                .map(|p| {
+                    let body=p.body.as_deref().unwrap_or_default();
+                    let preview=&body[..body.floor_char_boundary(256)];
+                    json!({"id":p.id,"reply_to":p.root.map(|r|r.to_string()),"body":preview,"truncated":preview.len()<body.len()})
+                })
                 .collect();
             return Ok(Outcome::Evidence(json!(items).to_string()));
         }
@@ -290,6 +299,12 @@ impl Actions {
 enum Event {
     Decide(bool),
     Draft,
+    Copy,
+}
+
+enum Handoff {
+    Draft,
+    Copy,
 }
 
 impl Change {
@@ -298,7 +313,7 @@ impl Change {
         ui: &mut egui::Ui,
         decision: Option<&super::Approval>,
         status: super::RequestStatus,
-        editor: Option<&str>,
+        editor: Option<Handoff>,
     ) -> Option<Event> {
         let pending = status == super::RequestStatus::Pending;
         let title = match (&self.previous, &self.body, self.root) {
@@ -328,13 +343,13 @@ impl Change {
                 }
                 if self.active() {
                     ui.weak("Saved locally · Not posted");
-                    if let Some(reason) = editor {
-                        if reason.is_empty() {
-                            if ui.add(kit::button("Open review draft")).clicked() {
-                                return Some(Event::Draft);
-                            }
-                        } else {
-                            ui.weak(reason);
+                    if let Some(handoff) = editor {
+                        let (label, event) = match handoff {
+                            Handoff::Draft => ("Open review draft", Event::Draft),
+                            Handoff::Copy => ("Copy wording", Event::Copy),
+                        };
+                        if ui.add(kit::button(label)).clicked() {
+                            return Some(event);
                         }
                     }
                 } else if self.applied.get().is_some() {
@@ -397,14 +412,24 @@ pub(super) fn show(
             turn.status
         };
         let editor = inline.filter(|_| change.active()).map(|(anchor, state)| {
-            if state.draft.is_some() {
-                "Finish the current draft first."
-            } else if change.root.is_some()
-                && (state.threads.read_only || anchor.root(change, state.comments).is_none())
-            {
-                "Reply unavailable for this thread."
+            let available = state.draft.is_none()
+                && anchor.draft.delivery == Delivery::Ready
+                && !state.threads.read_only
+                && !state.threads.writes.submitting
+                && (change.root.is_none()
+                    || anchor
+                        .root(change, state.comments)
+                        .is_some_and(|(index, root)| {
+                            crate::ui::inline_annotations::saved::reply_available(
+                                state.threads,
+                                index,
+                                root,
+                            )
+                        }));
+            if available {
+                Handoff::Draft
             } else {
-                ""
+                Handoff::Copy
             }
         });
         match ui
@@ -416,6 +441,11 @@ pub(super) fn show(
             Some(Event::Decide(value)) => {
                 if let Some(a) = approval {
                     let _ = a.decision.set(value);
+                }
+            }
+            Some(Event::Copy) => {
+                if let Some(text) = &change.body {
+                    ui.ctx().copy_text(text.clone());
                 }
             }
             Some(Event::Draft) => {
@@ -486,7 +516,8 @@ pub(in crate::ui) fn linked_example(
         },
     );
     let Some(turn) = notes.turn(id) else { return };
-    let draft = InlineDraft::from_lines("cache.rs", 43, 43, crate::diff::SourceSide::After);
+    let mut draft = InlineDraft::from_lines("cache.rs", 43, 43, crate::diff::SourceSide::After);
+    draft.delivery = Delivery::Ready;
     let anchor = Anchor::capture(&draft, &[]);
     let activity = super::actions::Activity::default();
     let (change, approval) = sample(None, *decision);
@@ -527,7 +558,20 @@ pub(in crate::ui) fn linked_example(
         });
     });
     if let Some(draft) = editor {
-        ui.text_edit_multiline(&mut draft.body);
+        use crate::ui::inline_annotations::{Posting, RangeStatus, composer};
+        if composer(
+            ui,
+            draft,
+            &mut false,
+            &mut None,
+            RangeStatus::Inline,
+            Posting::PendingOrImmediate,
+            &[],
+        )
+        .is_some()
+        {
+            *editor = None;
+        }
     }
     *decision = call.approval.get().and_then(|a| a.decision.get().copied());
     if decision.is_some() && ui.button("Reset").clicked() {
@@ -542,7 +586,10 @@ mod tests {
     use reviewable_ai::provider::{Access, tools::Host};
 
     fn host(permission: Permission, comments: &[ReviewComment]) -> Actions {
-        let draft = InlineDraft::from_lines("main.rs", 3, 4, crate::diff::SourceSide::After);
+        let mut draft = InlineDraft::from_lines("main.rs", 3, 4, crate::diff::SourceSide::After);
+        if !comments.is_empty() {
+            draft.delivery = crate::shell::Delivery::Ready;
+        }
         Actions {
             reviews: Some(Scope::capture(
                 12,
@@ -648,7 +695,8 @@ mod tests {
 
     #[test]
     fn rejected_update_preserves_the_approved_draft() {
-        let draft = InlineDraft::from_lines("main.rs", 3, 4, crate::diff::SourceSide::Before);
+        let mut draft = InlineDraft::from_lines("main.rs", 3, 4, crate::diff::SourceSide::Before);
+        draft.delivery = Delivery::Ready;
         let mut host = Actions {
             reviews: Some(Scope::capture(
                 1,
@@ -746,6 +794,121 @@ mod tests {
         let opened = scope.anchor.draft(&scope.items[0], &[]).unwrap();
         assert_eq!(opened.body, "Original");
         assert_eq!(opened.source_side, crate::diff::SourceSide::Before);
-        assert_eq!(opened.delivery, crate::shell::Delivery::Unavailable);
+        assert_eq!(opened.delivery, Delivery::Ready);
+    }
+
+    #[test]
+    fn local_comment_does_not_offer_an_invisible_editor() {
+        let mut h = host(Permission::Allow, &[]);
+        invoke(
+            &mut h,
+            "propose_review_comment",
+            &json!({"body":"Local","reply_to":""}),
+        )
+        .unwrap();
+        assert_copy_only(
+            &h,
+            &[],
+            &mut crate::ui::inline_annotations::Threads::default(),
+        );
+    }
+
+    #[test]
+    fn proposed_reply_cannot_displace_a_paused_reply() {
+        let mut root = crate::ui::fixtures::note("main.rs", 3, 4, "Question");
+        root.database_id = Some(34);
+        root.github_thread_id = "thread".into();
+        root.submitted = true;
+        let comments = [root];
+        let mut h = host(Permission::Allow, &comments);
+        invoke(
+            &mut h,
+            "propose_review_comment",
+            &json!({"body":"Answer","reply_to":"here"}),
+        )
+        .unwrap();
+        let mut threads = crate::ui::inline_annotations::Threads::default();
+        threads.pause_fixture(&comments[0], "User wording");
+        assert_copy_only(&h, &comments, &mut threads);
+    }
+
+    fn assert_copy_only(
+        h: &Actions,
+        comments: &[ReviewComment],
+        threads: &mut crate::ui::inline_annotations::Threads,
+    ) {
+        let mut notes = super::super::ChatAndNoteState::default();
+        let id = notes.submit(None, super::super::ComposerDraft::default());
+        let turn = notes.turn(id).unwrap();
+        turn.activity = Some(Arc::clone(&h.activity));
+        let ctx = egui::Context::default();
+        kit::install_fonts(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let state = crate::ui::inline_annotations::InlineAnnotationUi {
+                threads,
+                mapped: None,
+                avatar: &|_| None,
+                comments,
+                draft: &mut None,
+                edit_id: &mut None,
+                draft_focus: &mut false,
+                draft_scroll: &mut false,
+            };
+            show(
+                ui,
+                turn,
+                Some((&h.reviews.as_ref().unwrap().anchor, &state)),
+            );
+        });
+        out.textures_delta.clear();
+        let labels: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(!labels.contains(&"Open review draft"), "{labels:?}");
+        assert!(labels.contains(&"Copy wording"), "{labels:?}");
+    }
+
+    #[test]
+    fn listing_keeps_all_six_ids_in_a_bounded_result_across_turns() {
+        let mut h = host(Permission::Allow, &[]);
+        let mut notes = super::super::ChatAndNoteState::default();
+        let key = notes.note(super::super::Location {
+            document: super::super::tests::document(),
+            lines: None,
+        });
+        notes.notes[0].review = Some(h.reviews.as_ref().unwrap().anchor.clone());
+        let id = notes.submit(Some(key), super::super::ComposerDraft::default());
+        let turn = notes.turn(id).unwrap();
+        turn.model = 7;
+        turn.activity = Some(Arc::clone(&h.activity));
+        for i in 0..6 {
+            let text = format!("{i}{}", "🦀".repeat(1023));
+            invoke(
+                &mut h,
+                "propose_review_comment",
+                &json!({"body":text,"reply_to":""}),
+            )
+            .unwrap();
+        }
+        let mut next = host(Permission::Allow, &[]);
+        next.reviews = notes.review_scope(0, key, id + 1, 8);
+        assert_eq!(
+            invoke(&mut next, "list_review_proposals", &json!({})).unwrap(),
+            "[]"
+        );
+        next.reviews = notes.review_scope(0, key, id + 1, 7);
+        let result = invoke(&mut next, "list_review_proposals", &json!({})).unwrap();
+        assert!(result.len() <= 4096, "list used {} bytes", result.len());
+        let items: Vec<Value> = serde_json::from_str(&result).unwrap();
+        assert_eq!(items.len(), 6);
+        for (item, change) in items.iter().zip(&h.reviews.unwrap().items) {
+            assert_eq!(item["id"], change.id);
+            assert_eq!(item["truncated"], true);
+        }
     }
 }

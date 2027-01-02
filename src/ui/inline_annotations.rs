@@ -532,12 +532,11 @@ pub(super) fn paint_inline_block(
     if super::ai::is_note(key) {
         let (motion, proposed) = super::ai::inline(&mut child, key, state);
         animating = motion;
-        if let Some(mut draft) = proposed
+        if let Some(draft) = proposed
             && state.draft.is_none()
         {
             if let Some(root) = draft.root_comment_index {
                 state.threads.collapsed.remove(&root);
-                draft.delivery = Delivery::Ready;
             }
             *state.draft = Some(draft);
             *state.draft_focus = true;
@@ -571,6 +570,12 @@ pub(super) fn paint_inline_block(
 }
 
 impl Threads {
+    #[cfg(test)]
+    pub(super) fn pause_fixture(&mut self, root: &ReviewComment, body: &str) {
+        self.paused_replies
+            .insert(egui::Id::unique(&root.github_thread_id), body.into());
+    }
+
     fn editor_status(&self, draft: &InlineDraft) -> RangeStatus {
         if self.writes.submitting
             || draft

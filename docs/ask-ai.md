@@ -85,11 +85,13 @@ context you want the model to use. These tools do not read the discussion.
 The same proposal appears inline and in AI chat. **Approve** saves the proposed
 change locally. **Reject** leaves any earlier wording intact. **Open review draft**
 copies approved wording into the inline editor when it is free. Review and submit
-there separately. The agent cannot post comments or modify your drafts.
+there separately. In a local or read-only view, or when a draft is already open,
+use **Copy wording** instead. The agent cannot post comments or modify your drafts.
 
 Use **Reply** on the AI annotation in the same chat with the same model to ask
 it to list, update or delete its proposals. Listing asks before sharing the
-proposal text with the model. **Allow** skips these prompts for all four
+proposal previews with the model. Each preview includes up to 256 bytes.
+**Allow** skips these prompts for all four
 operations. **Off** disables all four. Up to six proposals can be active at
 once for that annotation, chat and model. Proposals last until the app closes.
 

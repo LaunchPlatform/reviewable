@@ -259,6 +259,25 @@ fn reply_button(
         .clicked()
 }
 
+fn reply_key(index: usize, c: &ReviewComment) -> egui::Id {
+    // GitHub thread IDs survive a refresh. Local comments only have a session index.
+    if c.github_thread_id.is_empty() {
+        egui::Id::unique((index, &c.address, &c.author, &c.body))
+    } else {
+        egui::Id::unique(&c.github_thread_id)
+    }
+}
+
+pub(in crate::ui) fn reply_available(
+    threads: &super::Threads,
+    index: usize,
+    root: &ReviewComment,
+) -> bool {
+    !threads.paused_replies.contains_key(&reply_key(index, root))
+        && !threads.writes.busy.contains(&index)
+        && !threads.editors.contains_key(&index)
+}
+
 pub(super) fn show(
     ui: &mut Ui,
     index: usize,
@@ -293,12 +312,7 @@ pub(super) fn show(
                 .any(|r| r.root_comment_index == Some(index) && r.path == c.path),
     };
 
-    // GitHub thread IDs survive a refresh. Local comments only have a session index.
-    let key = if c.github_thread_id.is_empty() {
-        egui::Id::unique((index, &c.address, &c.author, &c.body))
-    } else {
-        egui::Id::unique(&c.github_thread_id)
-    };
+    let key = reply_key(index, c);
     let reply = state
         .draft
         .as_ref()
