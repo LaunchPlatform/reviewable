@@ -1008,13 +1008,29 @@ pub(super) fn page_command(
     )
 }
 
+pub(super) fn document_events(
+    history: crate::ui::tab_bar::HistoryControls<'_>,
+    cmds: &mut Vec<Cmd>,
+) {
+    use crate::ui::document_modes::Event;
+    tab_event(history.event, cmds);
+    if let Some(event) = history.mode_event {
+        cmds.push(match event {
+            Event::Fullscreen => Cmd::ToggleFullscreen,
+            Event::Zen => Cmd::ToggleZen,
+            Event::About => Cmd::ToggleAbout,
+        });
+    }
+}
+
 pub(super) fn internal_page(
     ui: &mut egui::Ui,
     page: crate::shell::InternalPage,
     app: &crate::ui::ReviewApp,
     cmds: &mut Vec<Cmd>,
 ) {
-    let mut history = crate::ui::tab_bar::HistoryControls::new(&app.tabs);
+    let mut history =
+        crate::ui::tab_bar::HistoryControls::new(&app.tabs).with_modes(app.document_modes());
     if !matches!(page, crate::shell::InternalPage::PullRequest(n) if app.pulls.number() == Some(n))
     {
         history.page(ui);
@@ -1045,7 +1061,7 @@ pub(super) fn internal_page(
             }
         }
     }
-    tab_event(history.event, cmds);
+    document_events(history, cmds);
 }
 
 pub(super) fn preview(ctx: &egui::Context, action: crate::ui::pulls::file_preview::Action) -> Cmd {

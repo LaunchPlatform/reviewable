@@ -499,18 +499,16 @@ impl PatchState {
         } else {
             self.clear_document();
         }
-        if self.chrome != super::DocumentChrome::Code {
-            history.placeholder(ui, |ui| {
-                crate::ui::ai::widgets::title(
-                    ui,
-                    &crate::ui::ai::widgets::Title {
-                        path,
-                        notice: "",
-                        change,
-                    },
-                );
-            });
-        }
+        history.placeholder(ui, |ui| {
+            crate::ui::ai::widgets::title(
+                ui,
+                &crate::ui::ai::widgets::Title {
+                    path,
+                    notice: "",
+                    change,
+                },
+            );
+        });
         ui.weak(crate::diff::empty_diff_message(parsed).unwrap_or_default());
         false
     }

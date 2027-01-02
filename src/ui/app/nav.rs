@@ -732,8 +732,7 @@ impl crate::ui::ReviewApp {
     }
 
     /// True while fullscreen is active (native monitor fullscreen hiding the top
-    /// bar, the left sidebar, file tabs, and history buttons). The context
-    /// column keeps its open, collapsed, or expanded width.
+    /// bar, the left sidebar and file tabs). The tool dock keeps its open, collapsed, or expanded width.
     pub(super) fn is_fullscreen(&self) -> bool {
         self.session.is_some() && self.fullscreen == Fullscreen::Active
     }
@@ -816,17 +815,8 @@ impl crate::ui::ReviewApp {
             return;
         }
         self.fullscreen = match self.fullscreen {
-            Fullscreen::Off => {
-                if self.nav_mode == NavMode::Zen {
-                    self.nav_notice = Some(("Fullscreen · F to exit".to_owned(), self.frame_time));
-                    self.nav.reveal_at(self.frame_time);
-                }
-                Fullscreen::Active
-            }
-            Fullscreen::Active => {
-                self.nav_notice = None;
-                Fullscreen::Off
-            }
+            Fullscreen::Off => Fullscreen::Active,
+            Fullscreen::Active => Fullscreen::Off,
         };
     }
 
@@ -1446,84 +1436,6 @@ impl crate::ui::ReviewApp {
         if let Some(effect) = effect {
             self.apply_nav_effect(effect, now);
         }
-    }
-
-    /// Layer of the Fullscreen exit pill.
-    ///
-    /// Tooltip sits above every Foreground area, including sticky scope headers, the
-    /// progress pill, and the nav map. Those headers move themselves to the top of
-    /// Foreground when they appear, which covered a Foreground pill.
-    pub(super) fn fullscreen_chip_layer() -> egui::LayerId {
-        egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("fullscreen-chip"))
-    }
-
-    /// Shrinks `code` so a bottom-right progress pill sits above the exit pill.
-    pub(super) fn anchor_above_chip(code: egui::Rect, chip: egui::Rect) -> egui::Rect {
-        let gap = 8.0;
-        if chip.height() > 4.0 && chip.height() < 96.0 && code.intersects(chip) {
-            let bottom = (chip.top() - gap).max(code.top());
-            if bottom > code.top() + 24.0 {
-                return egui::Rect::from_min_max(code.min, egui::pos2(code.right(), bottom));
-            }
-        }
-        code
-    }
-
-    /// Paints a compact floating exit pill at the lower-right of the code column while
-    /// Fullscreen is active. Sticky scope headers occupy the top of that column, and
-    /// the tool dock owns the right side, including its hide and expand buttons.
-    pub(super) fn paint_fullscreen_chip(
-        &self,
-        ui: &mut egui::Ui,
-        area: egui::Rect,
-        cmds: &mut Vec<Cmd>,
-    ) -> egui::Rect {
-        let layer = Self::fullscreen_chip_layer();
-        let chip_pos = egui::pos2(area.right() - 12.0, area.bottom() - 12.0);
-        let shown = egui::Area::new(layer.id)
-            .order(layer.order)
-            .pivot(egui::Align2::RIGHT_BOTTOM)
-            .fixed_pos(chip_pos)
-            .constrain_to(area)
-            .movable(false)
-            .interactable(true)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::NONE
-                    .fill(if ui.visuals().dark_mode {
-                        egui::Color32::from_rgba_unmultiplied(18, 22, 30, 215)
-                    } else {
-                        ui.visuals().window_fill
-                    })
-                    .stroke(egui::Stroke::new(
-                        1.0,
-                        egui::Color32::from_rgba_unmultiplied(110, 175, 255, 130),
-                    ))
-                    .corner_radius(egui::CornerRadius::same(12))
-                    .inner_margin(egui::Margin::symmetric(10, 4))
-                    .show(ui, |ui| {
-                        if self.preview.is_some()
-                            && let Some(cmd) =
-                                super::events::version_badge(ui, self.preview.as_deref())
-                        {
-                            cmds.push(cmd);
-                        }
-                        let resp = ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new("Fullscreen · F")
-                                        .size(11.5)
-                                        .color(ui.visuals().strong_text_color()),
-                                )
-                                .frame(false),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Exit fullscreen (F)");
-                        if resp.clicked() {
-                            cmds.push(Cmd::ToggleFullscreen);
-                        }
-                    });
-            });
-        shown.response.rect
     }
 
     pub(super) fn paint_nav_map(
@@ -4285,33 +4197,36 @@ mod tests {
             full_text.iter().any(|text| text == "Inspection"),
             "Tool dock is painted in Fullscreen, got {full_text:?}"
         );
-        // The exit pill is hidden on its sizing pass. The next frame places it.
         let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
         let rects = painted_text_rects(&output);
         output.textures_delta.clear();
-        let chip = rects
+        let icon = |name| {
+            let glyph = crate::ui::kit::phosphor_icon(name).unwrap().0.to_string();
+            rects.iter().find(|(text, _)| *text == glyph).unwrap().1
+        };
+        let exit = icon("corners-in");
+        let zen = icon("frame-corners");
+        assert!(exit.right() < dock_x && exit.left() > dock_x - 60.);
+        assert!(zen.right() < exit.left() && (zen.center().y - exit.center().y).abs() < 2.);
+        assert!(exit.bottom() < app.code.viewport.unwrap().top());
+        let hint = rects
             .iter()
-            .find(|(text, _)| text == "Fullscreen · F")
-            .map(|(_, rect)| *rect)
-            .expect("Fullscreen exit pill is painted");
-        let inspection_label = rects
-            .iter()
-            .find(|(text, _)| text == "Inspection")
-            .map(|(_, rect)| *rect)
-            .expect("Inspection title is painted");
-        assert_exit_pill_sits_in_the_code_corner(chip, inspection_label, dock_x, screen);
+            .find(|(text, _)| text.contains("press F to exit fullscreen"))
+            .unwrap()
+            .1;
+        assert!(hint.top() > exit.bottom() && (hint.right() - exit.right()).abs() < 16.);
         assert!(app.tool_dock.open, "Tool dock open state preserved");
         assert!((app.sidebar_width - 290.0).abs() < f32::EPSILON);
         assert!((app.tool_dock_width - 370.0).abs() < f32::EPSILON);
 
-        // Clicking the pill exits. The next frame restores the three columns.
-        let mut output = ctx.run_ui(pointer_click(screen, 2.0, chip.center()), |ui| {
+        // Clicking the toolbar button exits while the hint is visible. The next frame restores the three columns.
+        let mut output = ctx.run_ui(pointer_click(screen, 2.0, exit.center()), |ui| {
             app.paint_ui(ui);
         });
         output.textures_delta.clear();
         assert!(
             !app.is_fullscreen(),
-            "clicking the exit pill leaves Fullscreen"
+            "clicking the toolbar button leaves Fullscreen"
         );
         let restored = egui::RawInput {
             screen_rect: Some(screen),
@@ -4324,32 +4239,27 @@ mod tests {
         assert!(app.dock_boundary_x.is_some());
     }
 
-    fn assert_exit_pill_sits_in_the_code_corner(
-        chip: egui::Rect,
-        inspection_label: egui::Rect,
-        dock_x: f32,
-        screen: egui::Rect,
-    ) {
-        assert!(
-            chip.right() < dock_x - 4.0,
-            "exit pill {chip:?} covers the tool dock, which starts at {dock_x}"
-        );
-        assert!(
-            chip.left() > dock_x * 0.5,
-            "exit pill should sit on the right of the code column, got {chip:?}"
-        );
-        assert!(
-            chip.top() > screen.bottom() - 120.0,
-            "exit pill should sit at the bottom of the code column, got {chip:?}"
-        );
-        assert!(
-            inspection_label.left() + 1.0 > dock_x,
-            "Inspection title {inspection_label:?} should stay in the column past {dock_x}"
-        );
-        assert!(
-            !chip.intersects(inspection_label),
-            "exit pill {chip:?} overlaps the Inspection title {inspection_label:?}"
-        );
+    #[test]
+    fn fullscreen_hint_dismisses_and_returns_only_on_reentry() {
+        let mut app = test_app();
+        app.nav_mode = NavMode::Off;
+        let ctx = egui::Context::default();
+        let hint = |app: &mut ReviewApp, time| {
+            paint_texts(&ctx, app, time)
+                .iter()
+                .any(|text| text.contains("press F to exit fullscreen"))
+        };
+        assert!(!hint(&mut app, 1.));
+        app.toggle_fullscreen();
+        assert!(hint(&mut app, 2.));
+        assert!(hint(&mut app, 3.));
+        assert!(!hint(&mut app, 6.));
+        app.toggle_zen_without_ctx();
+        assert!(!hint(&mut app, 7.));
+        app.toggle_fullscreen();
+        assert!(!hint(&mut app, 8.));
+        app.toggle_fullscreen();
+        assert!(hint(&mut app, 9.));
     }
 
     fn pointer_click(screen: egui::Rect, time: f64, pos: egui::Pos2) -> egui::RawInput {
@@ -4418,7 +4328,7 @@ mod tests {
     }
 
     #[test]
-    fn fullscreen_shows_only_the_code() {
+    fn fullscreen_hides_tabs_but_keeps_the_document_toolbar() {
         let mut app = test_app();
         app.diff_mode = DiffMode::Split;
         let ctx = egui::Context::default();
@@ -4447,11 +4357,9 @@ mod tests {
         app.toggle_fullscreen();
         let full = paint_texts(&ctx, &mut app, 1.2);
         assert!(app.is_fullscreen());
-        for label in chrome {
-            assert!(
-                !full.iter().any(|text| text == label),
-                "Fullscreen should hide {label}, got {full:?}"
-            );
+        assert!(!full.iter().any(|text| text == "lib.rs diff"));
+        for label in ["Unified", "Split"] {
+            assert!(full.iter().any(|text| text == label), "missing {label}");
         }
         assert!(
             full.iter().any(|text| text == "region 1"),
@@ -4464,7 +4372,7 @@ mod tests {
         let full_viewport = app.code.viewport.expect("Fullscreen paints the code");
         assert!(
             full_viewport.top() + 24.0 < normal_top,
-            "code should start higher without the tabs and diff header: {} vs {normal_top}",
+            "code should start higher without the tabs and project menu: {} vs {normal_top}",
             full_viewport.top()
         );
         assert!(full_viewport.height() > 100.0);

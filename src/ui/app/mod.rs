@@ -1193,10 +1193,7 @@ impl super::ReviewApp {
         }
     }
 
-    /// Code column while Fullscreen is active. The exit chip anchors to its
-    /// lower-right, and the progress pill sits just above that chip, so neither covers
-    /// the tool dock or the floating scope headers at the top of the code.
-    /// When a tool panel is expanded it covers the window, and the anchor is the whole area.
+    /// Keep floating progress inside the document area when the tool dock is visible.
     fn fullscreen_anchor(&self, area: egui::Rect) -> egui::Rect {
         if let Some(dock_x) = self.dock_boundary_x
             && dock_x - area.left() > 8.0
@@ -1255,6 +1252,17 @@ impl super::ReviewApp {
         } else {
             self.tool_dock_mode()
         };
+        // An expanded tool dock leaves no document column for the exit button.
+        let area =
+            if self.is_fullscreen() && matches!(tool_dock_mode, layout::ToolDockMode::Expanded) {
+                let mut controls = super::tab_bar::HistoryControls::new(&self.tabs)
+                    .with_modes(self.document_modes());
+                controls.page(ui);
+                events::document_events(controls, cmds);
+                ui.available_rect_before_wrap()
+            } else {
+                area
+            };
         let hide_sidebar = self.is_fullscreen() || self.sidebar_hidden;
         let widths = if hide_sidebar {
             layout::fullscreen_widths(area.width(), self.tool_dock_width, tool_dock_mode)
@@ -1345,6 +1353,15 @@ impl super::ReviewApp {
         hit
     }
 
+    fn document_modes(&self) -> super::document_modes::Props<'_> {
+        super::document_modes::Props {
+            nav: self.nav_mode,
+            workspace: self.session.is_some(),
+            fullscreen: self.is_fullscreen(),
+            preview: self.preview.as_deref(),
+        }
+    }
+
     fn paint_document_area(
         &mut self,
         ui: &mut egui::Ui,
@@ -1379,13 +1396,20 @@ impl super::ReviewApp {
         let nav_line_pulse = self.active_nav_line_pulse(ui.ctx());
         let pulse = pulse.max(self.line_border_arrival(ui.ctx()));
         let nav_split_focus = self.nav_split_focus();
-        let chrome = self.center_chrome();
+        let fullscreen = self.is_fullscreen();
         let scroll_input = self.code_scroll_input(ui);
         column_ui(ui, rect, "col-center", |ui| {
-            if chrome == super::text_view::DocumentChrome::Full {
+            if !fullscreen {
                 events::tab_bar(ui, &self.tabs, cmds);
             }
-            let mut history = super::tab_bar::HistoryControls::new(&self.tabs);
+            let mut history = super::tab_bar::HistoryControls::new(&self.tabs).with_modes(
+                super::document_modes::Props {
+                    nav: self.nav_mode,
+                    workspace: self.session.is_some(),
+                    fullscreen,
+                    preview: self.preview.as_deref(),
+                },
+            );
             hit = super::text_view::paint_center(
                 ui,
                 &mut history,
@@ -1434,11 +1458,11 @@ impl super::ReviewApp {
                         draft_focus: &mut self.inline_draft_flags.draft_focus,
                     },
                     hover_bar: self.hover.as_ref().and_then(|hover| hover.bar),
-                    chrome,
+                    chrome: super::text_view::DocumentChrome::Full,
                     line_wrap: self.line_wrap,
                 },
             );
-            events::tab_event(history.event, cmds);
+            events::document_events(history, cmds);
         });
         if scroll.is_none()
             && mode == self.diff_mode
@@ -1464,15 +1488,6 @@ impl super::ReviewApp {
         let index = session.index_for(pane)?;
         let file = session.source_path(pane, &hit.file);
         index.symbol_address(file, hit.line?, hit.column?, &hit.name)
-    }
-
-    /// Fullscreen is the code rows alone. Every other layout keeps the tabs and diff header.
-    fn center_chrome(&self) -> super::text_view::DocumentChrome {
-        if self.is_fullscreen() {
-            super::text_view::DocumentChrome::Code
-        } else {
-            super::text_view::DocumentChrome::Full
-        }
     }
 
     fn paint_workspace_dividers(
@@ -1972,15 +1987,12 @@ impl super::ReviewApp {
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
         if fullscreen {
             let anchor = self.fullscreen_anchor(area);
-            let chip = self.paint_fullscreen_chip(ui, anchor, &mut cmds);
             if let Some(progress) = self.active_background_progress() {
-                let above = Self::anchor_above_chip(anchor, chip);
-                events::overlay_progress(ui, above, &progress, &mut cmds);
+                events::overlay_progress(ui, anchor, &progress, &mut cmds);
             } else if let Some(crate::shell::InternalPage::PullRequest(n)) = self.internal_page()
                 && self.pulls.has_cleanup_notice(n)
             {
-                let above = Self::anchor_above_chip(anchor, chip);
-                events::overlay_cleanup(ui, above, &self.pulls, n, &mut cmds);
+                events::overlay_cleanup(ui, anchor, &self.pulls, n, &mut cmds);
             }
         }
         self.mirror_composer_mode_to_nav();
@@ -5777,7 +5789,7 @@ mod worker_progress_and_repaint_tests {
             .iter()
             .find(|(text, _)| text == &preview)
             .expect("Fullscreen keeps the preview visible");
-        assert!(badge.top() > cancel_rect.bottom());
+        assert!(badge.bottom() < fs_idle_viewport.top());
 
         // Clicking Cancel in the floating overlay aborts analysis and keeps viewport steady.
         let click_events = vec![

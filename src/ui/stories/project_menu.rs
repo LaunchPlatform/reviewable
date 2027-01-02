@@ -4,7 +4,7 @@ use crate::git::{ChangedFile, FileStat};
 use crate::settings::ThemeChoice;
 use crate::ui::inline_annotations::thread::{green, red};
 use crate::ui::kit::accent;
-use crate::ui::{DiffMode, NavMode, ai::widgets, folder_picker, project_menu};
+use crate::ui::{DiffMode, NavMode, ai::widgets, document_modes, folder_picker, project_menu};
 use egui::{RichText, Ui};
 use std::path::{Path, PathBuf};
 
@@ -12,6 +12,13 @@ const GROUP: &str = "Project menu";
 
 pub(super) fn stories() -> Vec<Story> {
     vec![
+        Story {
+            folder: "Components/Navigation",
+            tags: &["commands"],
+            group: "Document modes",
+            name: "Fullscreen exit hint",
+            make: || Box::new(ModeButtons(Fixture::new(Surface::Fullscreen))),
+        },
         Story {
             folder: "Components/Navigation",
             tags: &["commands"],
@@ -226,17 +233,12 @@ impl StoryState for Fixture {
         use egui::ThemePreference;
         use project_menu::{Menu, View};
         if self.surface == Surface::Fullscreen {
-            if ui.button("Exit fullscreen (F)").clicked()
-                || (!ui.ctx().egui_wants_keyboard_input()
-                    && project_menu::take_key(ui.ctx(), egui::Modifiers::NONE, egui::Key::F))
+            if !ui.ctx().egui_wants_keyboard_input()
+                && project_menu::take_key(ui.ctx(), egui::Modifiers::NONE, egui::Key::F)
             {
                 self.surface = Surface::Review;
             }
-            if let Some(ai) = &mut self.ai {
-                ai.ui(ui);
-            } else {
-                self.content(ui);
-            }
+            self.destination(ui);
             return;
         }
         let theme = match ui.ctx().options(|o| o.theme_preference) {
@@ -306,13 +308,7 @@ impl StoryState for Fixture {
                 View::ToolPanels => self.tool_panels = !self.tool_panels,
             },
             Some(project_menu::Event::Fullscreen) => self.surface = Surface::Fullscreen,
-            Some(project_menu::Event::Zen) => {
-                self.nav = if self.nav == NavMode::Zen {
-                    NavMode::Off
-                } else {
-                    NavMode::Zen
-                };
-            }
+            Some(project_menu::Event::Zen) => self.toggle_zen(),
             Some(project_menu::Event::Page(crate::shell::InternalPage::AiModels, _)) => {
                 self.ai = Some(Box::default());
             }
@@ -328,18 +324,73 @@ impl StoryState for Fixture {
             }),
             _ => {}
         }
-        if let Some(ai) = &mut self.ai {
-            ai.ui(ui);
-        } else {
-            self.document(ui);
-        }
+        self.destination(ui);
         if self.surface == Surface::Picker {
             self.picker(ui);
         }
     }
 }
 
+struct ModeButtons(Fixture);
+
+impl StoryState for ModeButtons {
+    fn ui(&mut self, ui: &mut Ui) {
+        self.0.buttons(ui);
+    }
+}
+
 impl Fixture {
+    fn toggle_zen(&mut self) {
+        self.nav = if self.nav == NavMode::Zen {
+            NavMode::Off
+        } else {
+            NavMode::Zen
+        };
+    }
+
+    fn modes(&self) -> document_modes::Props<'static> {
+        document_modes::Props {
+            nav: self.nav,
+            fullscreen: self.surface == Surface::Fullscreen,
+            workspace: true,
+            preview: None,
+        }
+    }
+
+    fn handle_mode(&mut self, event: Option<document_modes::Event>) {
+        match event {
+            Some(document_modes::Event::Zen) => self.toggle_zen(),
+            Some(document_modes::Event::Fullscreen) => {
+                self.surface = if self.surface == Surface::Fullscreen {
+                    Surface::Review
+                } else {
+                    Surface::Fullscreen
+                };
+            }
+            _ => {}
+        }
+    }
+
+    fn buttons(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let event = document_modes::show(ui, &self.modes());
+                self.handle_mode(event);
+            });
+        });
+    }
+
+    fn destination(&mut self, ui: &mut Ui) {
+        if self.ai.is_some() {
+            self.buttons(ui);
+        }
+        if let Some(ai) = &mut self.ai {
+            ai.ui(ui);
+        } else {
+            self.document(ui);
+        }
+    }
+
     fn document(&mut self, ui: &mut Ui) {
         ui.separator();
         ui.scope(|ui| {
@@ -368,15 +419,18 @@ impl Fixture {
                 notice: "",
                 change: Some(&change),
             };
+            let mut controls =
+                crate::ui::tab_bar::HistoryControls::default().with_modes(self.modes());
             widgets::document_toolbar(
                 ui,
                 &props,
-                &mut crate::ui::tab_bar::HistoryControls::default(),
+                &mut controls,
                 Some(&mut self.mode),
                 self.markdown
                     .as_mut()
                     .map(|v| (v, &mut self.preview.linked)),
             );
+            self.handle_mode(controls.mode_event);
         });
         ui.separator();
         self.content(ui);

@@ -275,14 +275,21 @@ fn measure_tabs(ui: &egui::Ui, props: &TabBarProps<'_>, font: &egui::FontId) -> 
 pub(in crate::ui) struct HistoryControls<'a> {
     tabs: Option<&'a crate::shell::TabStrip>,
     pub event: Option<TabBarEvent>,
+    modes: Option<super::document_modes::Props<'a>>,
+    pub mode_event: Option<super::document_modes::Event>,
 }
 
 impl<'a> HistoryControls<'a> {
     pub(in crate::ui) fn new(tabs: &'a crate::shell::TabStrip) -> Self {
         Self {
             tabs: Some(tabs),
-            event: None,
+            ..Default::default()
         }
+    }
+
+    pub(in crate::ui) fn with_modes(mut self, modes: super::document_modes::Props<'a>) -> Self {
+        self.modes = Some(modes);
+        self
     }
 
     pub(in crate::ui) fn show(&mut self, ui: &mut egui::Ui) {
@@ -292,9 +299,16 @@ impl<'a> HistoryControls<'a> {
         }
     }
 
+    pub(in crate::ui) fn show_modes(&mut self, ui: &mut egui::Ui) {
+        if let Some(props) = &self.modes {
+            self.mode_event = super::document_modes::show(ui, props);
+            ui.separator();
+        }
+    }
+
     fn buttons(&mut self, ui: &mut egui::Ui) {
         let Some(tabs) = self.tabs else { return };
-        let width = if ui.available_width() < 320. {
+        let width = if ui.available_width() < 360. {
             25.
         } else {
             32.
@@ -332,7 +346,17 @@ impl<'a> HistoryControls<'a> {
     ) {
         Self::inset(ui, |ui| {
             self.show(ui);
-            content(ui);
+            if self.modes.is_some() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.show_modes(ui);
+                    ui.with_layout(
+                        egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                        content,
+                    );
+                });
+            } else {
+                content(ui);
+            }
         });
     }
 
@@ -348,7 +372,14 @@ impl<'a> HistoryControls<'a> {
     /// directly below their tabs, even while a destination is loading.
     pub(in crate::ui) fn page(&mut self, ui: &mut egui::Ui) {
         if self.tabs.is_some() {
-            Self::inset(ui, |ui| self.buttons(ui));
+            Self::inset(ui, |ui| {
+                self.buttons(ui);
+                if let Some(props) = &self.modes {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        self.mode_event = super::document_modes::show(ui, props);
+                    });
+                }
+            });
         }
     }
 }
@@ -1100,6 +1131,13 @@ mod tests {
         let strip = TabStrip::new(view("doc.md", ViewKind::File, 0, ""));
         let out = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(360.);
+            let mut controls =
+                super::HistoryControls::new(&strip).with_modes(crate::ui::document_modes::Props {
+                    nav: crate::ui::NavMode::Off,
+                    workspace: true,
+                    fullscreen: false,
+                    preview: None,
+                });
             widgets::document_header(
                 ui,
                 &widgets::Title {
@@ -1107,7 +1145,7 @@ mod tests {
                     notice: "",
                     change: None,
                 },
-                &mut super::HistoryControls::new(&strip),
+                &mut controls,
                 Some(&mut DiffMode::Split),
                 Some((&mut false, &mut false)),
             );
