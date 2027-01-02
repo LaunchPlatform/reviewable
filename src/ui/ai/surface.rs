@@ -1038,18 +1038,23 @@ fn note_header(
                 n.editing = true;
                 *focus = Some(n.key);
             }
-            if n.collapsed
-                && turns
+            if n.collapsed {
+                let size = 16.;
+                if turns
                     .iter()
                     .any(|(_, m)| m.status == RequestStatus::Pending)
-            {
-                ui.add(
-                    egui::Spinner::new()
-                        .size(16.)
-                        .color(AnnotationKind::Ai.color(ui)),
-                )
-                .accessible_name("Thinking")
-                .on_hover_text("Thinking…");
+                {
+                    ui.add(
+                        egui::Spinner::new()
+                            .size(size)
+                            .color(AnnotationKind::Ai.color(ui)),
+                    )
+                    .accessible_name("Thinking")
+                    .on_hover_text("Thinking…");
+                } else {
+                    // Keep wrapped controls at the same height when the reply finishes.
+                    ui.allocate_space(egui::Vec2::splat(size));
+                }
             }
         });
     });
@@ -1108,8 +1113,11 @@ mod tests {
             .iter_mut()
             .map(|m| (0, m))
             .collect();
-        let indicators = |note: &mut LocalNote, turns: &[(usize, &mut ChatTurn)]| {
+        let header = |note: &mut LocalNote, turns: &[(usize, &mut ChatTurn)]| {
+            let mut height = 0.;
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(126.);
+                widgets::style(ui);
                 note_header(
                     ui,
                     note,
@@ -1118,22 +1126,26 @@ mod tests {
                     &mut None,
                     &mut None,
                 );
+                height = ui.min_rect().height();
             });
             out.textures_delta.clear();
-            out.platform_output
+            let indicators = out
+                .platform_output
                 .accesskit_update
                 .as_ref()
                 .unwrap()
                 .nodes
                 .iter()
                 .filter(|(_, node)| node.role() == egui::Role::ProgressIndicator)
-                .count()
+                .count();
+            (indicators, height)
         };
-        assert_eq!(indicators(note, &turns), 0);
+        assert_eq!(header(note, &turns).0, 0);
         note.collapsed = true;
-        assert_eq!(indicators(note, &turns), 1);
+        let (count, height) = header(note, &turns);
+        assert_eq!(count, 1);
         turns[1].1.status = RequestStatus::Complete;
-        assert_eq!(indicators(note, &turns), 0);
+        assert_eq!(header(note, &turns), (0, height));
     }
 
     #[test]
