@@ -3023,7 +3023,7 @@ pub(super) fn saved_codex_checkout() -> Option<reviewable_ai::installation::Chec
         let data = tempfile::tempdir().unwrap();
         let checkout = tempfile::tempdir().unwrap();
         let approvals = data.path().join(if cfg!(target_os = "macos") {
-            "Library/Application Support/io.amendable.reviewable/cli-approvals"
+            "Library/Application Support/io.amendable.Amendable.reviewable/cli-approvals"
         } else {
             "reviewable/cli-approvals"
         });
