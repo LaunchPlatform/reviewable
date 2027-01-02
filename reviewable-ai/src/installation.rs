@@ -85,7 +85,7 @@ impl Installation {
         if !entry.is_absolute() || !platform::executable(&entry) {
             return Err("Enter an absolute path to an executable file.");
         }
-        let target = crate::worker::resolve(provider, &entry, repository).map_err(
+        let target = crate::worker::resolve_provider(provider, &entry, repository).map_err(
             |_| "Choose a CLI outside the checkout with secure file and directory permissions.",
         )?;
         if [&entry, &target]
