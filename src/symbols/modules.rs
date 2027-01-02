@@ -1999,14 +1999,15 @@ fn named_export(node: Node<'_>, src: &str, parent: ImportRoot) -> Option<Export>
     })
 }
 
+fn enclosing_impl(item: Node<'_>) -> Option<Node<'_>> {
+    item.parent()?.parent().filter(|n| n.kind() == "impl_item")
+}
+
 fn harvest_result(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
     let Some(name) = node.child_by_field_name("name") else {
         return;
     };
-    let owner = node
-        .parent()
-        .and_then(|body| body.parent())
-        .filter(|n| n.kind() == "impl_item");
+    let owner = enclosing_impl(node);
     let trait_name = owner
         .and_then(|n| n.child_by_field_name("trait"))
         .map(|n| node_text(src, n));
@@ -2101,10 +2102,7 @@ impl ReceiverContext<'_> {
             }
             ty = scope.child_by_field_name("type")?;
         }
-        if ty.kind() == "generic_type" {
-            ty = ty.child_by_field_name("type")?;
-        }
-        let raw = scoped_path(ty, src, file)?;
+        let raw = nominal_type_path(ty, src, file)?;
         self.paths
             .resolve_type(&raw, &raw.segments, self.mods, self.infos.get(file)?)
     }
@@ -2176,12 +2174,7 @@ fn has_self_parameter(node: Node<'_>) -> bool {
         })
 }
 
-fn method_owner_path(method: Node<'_>, src: &str, file: &str) -> Option<RawPath> {
-    let owner = method.parent()?.parent()?;
-    if owner.kind() != "impl_item" || !has_self_parameter(method) {
-        return None;
-    }
-    let mut ty = owner.child_by_field_name("type")?;
+fn nominal_type_path(mut ty: Node<'_>, src: &str, file: &str) -> Option<RawPath> {
     if ty.kind() == "generic_type" {
         ty = ty.child_by_field_name("type")?;
     }
@@ -2352,7 +2345,10 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo, self_fiel
             let mut fields = Vec::new();
             harvest(child, src, file, info, &mut fields);
             if !fields.is_empty()
-                && let Some(owner) = method_owner_path(child, src, file)
+                && has_self_parameter(child)
+                && let Some(ty) =
+                    enclosing_impl(child).and_then(|item| item.child_by_field_name("type"))
+                && let Some(owner) = nominal_type_path(ty, src, file)
             {
                 info.self_fields.push((owner, fields));
             }
@@ -2702,9 +2698,7 @@ impl<'a> TypePaths<'a> {
         // Only packed field accesses qualify. A method can share a field's name.
         let field_bytes: HashSet<_> = model.field_spans.iter().map(|&(start, _)| start).collect();
         let mut link = |owner, field: &Seg, file: &str| {
-            if field_bytes.contains(&field.start)
-                && let Some(&Some(index)) = self.fields.get(&(owner, field.name.as_str()))
-            {
+            if let Some(&Some(index)) = self.fields.get(&(owner, field.name.as_str())) {
                 spans.push(SpanHit {
                     file: file.to_owned(),
                     start: field.start,
@@ -2716,7 +2710,9 @@ impl<'a> TypePaths<'a> {
         for (ty, fields) in &info.self_fields {
             if let Some(owner) = self.resolve_type(ty, &ty.segments, mods, info) {
                 for field in fields {
-                    link(owner, field, &ty.file);
+                    if field_bytes.contains(&field.start) {
+                        link(owner, field, &ty.file);
+                    }
                 }
             }
         }
@@ -2725,6 +2721,7 @@ impl<'a> TypePaths<'a> {
         }
         for site in &model.sites {
             if let Some(field) = info.fields.get(&site.start)
+                && field_bytes.contains(&field.start)
                 && let Some(binding) = model.symbols.get(crate::idx(site.target))
                 && (binding.scope_start..binding.scope_end).contains(&site.start)
                 && let Some(ty) = info.parameters.get(&binding.name_byte)

@@ -291,6 +291,72 @@ mod tests {
     use crate::test_support::TempDir;
 
     #[test]
+    fn self_field_navigation_uses_the_impl_owner_across_files() {
+        use crate::symbols::{ReferenceAccess, ReferenceLookup};
+
+        let temp = TempDir::new("refs-self-field");
+        temp.write(
+            "src/lib.rs",
+            "mod commands;\nstruct View { nav_line_pulse: bool }\nstruct ReviewApp { nav_line_pulse: bool }\n",
+        );
+        let path = "src/commands.rs";
+        temp.write(
+            path,
+            r"impl crate::ReviewApp {
+    fn jump(&mut self) {
+        self.nav_line_pulse = true;
+    }
+    fn active(&self) -> bool {
+        let read = || self.nav_line_pulse;
+        read()
+    }
+}
+impl crate::View {
+    fn active(&self) -> bool { self.nav_line_pulse }
+}
+",
+        );
+        let index = index_repo(&temp);
+        let source = SourceLine {
+            file: path,
+            number: Some(3),
+            diff_kind: Some(crate::diff::LineKind::Added),
+            text: index.line_text(path, 3).unwrap(),
+            tokens: &[],
+            index: Some(&index),
+        };
+        let target = source.target(14).unwrap();
+        assert_eq!(target.name, "nav_line_pulse");
+        assert!(
+            target.actions.references,
+            "References missing for self field"
+        );
+        assert!(
+            target.actions.definition,
+            "no definition jump for self field"
+        );
+        assert!(!target.actions.calls);
+        let lookup = index.references_at(
+            target.name,
+            path,
+            source.number,
+            Some(target.byte_column),
+            target.role,
+        );
+        let ReferenceLookup::Ready(list) = lookup else {
+            panic!("{lookup:?}");
+        };
+        assert_eq!((list.path.as_str(), list.line), ("src/lib.rs", 3));
+        assert_eq!(
+            list.sites
+                .iter()
+                .map(|site| (site.line, site.access))
+                .collect::<Vec<_>>(),
+            [(3, ReferenceAccess::Write), (6, ReferenceAccess::Read)]
+        );
+    }
+
+    #[test]
     fn unicode_identifiers_keep_their_full_spans_for_jumps() {
         let text = "newΔ new\u{301} 1new new";
         assert_eq!(name_span(text, "new"), Some((15, 18)));
