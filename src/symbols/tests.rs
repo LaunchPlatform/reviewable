@@ -5941,3 +5941,55 @@ fn unrelated() -> usize { external::Config::LIMIT }
         [4, 6]
     );
 }
+
+#[test]
+fn rust_associated_constants_keep_generic_impl_reads() {
+    let dir = temp_dir();
+    dir.write(
+        "src/lib.rs",
+        r"struct Wrap<T>(T);
+impl<T> Wrap<T> {
+    const LIMIT: usize = 1;
+    fn read() -> usize { Self::LIMIT }
+    fn pass() { consume(Self::LIMIT); }
+}
+fn outside() -> usize { Wrap::<u8>::LIMIT }
+",
+    );
+    let index = index_repo(&dir);
+    let constant = index.symbol_at("src/lib.rs", 3, "LIMIT").unwrap();
+    let refs = index.references_for_address(&constant.address).unwrap();
+    assert_eq!(
+        refs.sites.iter().map(|site| site.line).collect::<Vec<_>>(),
+        [4, 5, 7]
+    );
+}
+
+#[test]
+fn rust_associated_constant_argument_displaces_a_shadowed_function() {
+    let dir = temp_dir();
+    dir.write(
+        "src/lib.rs",
+        r"mod origin;
+struct Config;
+impl Config { fn LIMIT() {} }
+fn caller() { use crate::origin::Remote as Config; consume(Config::LIMIT); }
+",
+    );
+    dir.write(
+        "src/origin.rs",
+        "pub struct Remote; impl Remote { pub const LIMIT: u8 = 1; }",
+    );
+    let index = index_repo(&dir);
+    let constant = index.symbol_at("src/origin.rs", 1, "LIMIT").unwrap();
+    let refs = index.references_for_address(&constant.address).unwrap();
+    assert_eq!(
+        refs.sites
+            .iter()
+            .map(|s| (s.line, s.access))
+            .collect::<Vec<_>>(),
+        [(4, super::ReferenceAccess::Read)]
+    );
+    let unrelated = symbol(&index, "LIMIT", "src/lib.rs");
+    assert!(index.call_path_for(&unrelated.address).chains.is_empty());
+}

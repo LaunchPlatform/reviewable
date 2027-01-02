@@ -1596,10 +1596,14 @@ fn module_calls(
                 rest.iter()
                     .try_fold(root, |cursor, seg| step_module(mods, cursor, seg))
             }) else {
-                if let Some(target) = types
-                    .resolve_type(raw, prefix, mods, info)
-                    .and_then(|owner| types.methods.get(&(owner, name.name.as_str())))
-                {
+                let key = types
+                    .member_owner(raw, prefix, mods, info)
+                    .map(|owner| (owner, name.name.as_str()));
+                if key.is_some_and(|key| types.members.contains_key(&key)) {
+                    // An imported type can shadow a same-named local method
+                    // provisionally chosen for a constant argument.
+                    bindings.push((slot, None));
+                } else if let Some(target) = key.and_then(|key| types.methods.get(&key)) {
                     bindings.push((slot, *target));
                 } else if shadowed || !compatible_owner(index, slot, prefix, mods) {
                     bindings.push((slot, None));
@@ -2024,7 +2028,7 @@ fn harvest_result(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
     }
     // Even a non-function or an async method can hide a derived default.
     if let Some(ty) = owner.and_then(|n| n.child_by_field_name("type"))
-        && let Some(raw) = scoped_path(ty, src, file)
+        && let Some(raw) = nominal_type_path(ty, src, file)
     {
         info.impl_owners.insert(node_start(name), raw);
     }
@@ -2133,6 +2137,15 @@ struct FieldPath {
     bare_option: bool,
 }
 
+// Both impl<T> Wrap<T> and Wrap::<u8>::LIMIT name the declaration of Wrap.
+fn type_head(node: Node<'_>) -> Option<Node<'_>> {
+    if node.kind() == "generic_type" {
+        node.child_by_field_name("type")
+    } else {
+        Some(node)
+    }
+}
+
 fn enclosing_impl_type(mut node: Node<'_>) -> Option<Node<'_>> {
     loop {
         node = node.parent()?;
@@ -2180,7 +2193,7 @@ fn harvest_paths(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
         if raw.segments.len() == 2
             && raw.segments[0].name == "Self"
             && let Some(ty) = enclosing_impl_type(node)
-            && let Some(owner) = scoped_path(ty, src, file)
+            && let Some(owner) = nominal_type_path(ty, src, file)
         {
             info.self_owners.insert(raw.at, owner);
         }
@@ -2199,11 +2212,8 @@ fn has_self_parameter(node: Node<'_>) -> bool {
         })
 }
 
-fn nominal_type_path(mut ty: Node<'_>, src: &str, file: &str) -> Option<RawPath> {
-    if ty.kind() == "generic_type" {
-        ty = ty.child_by_field_name("type")?;
-    }
-    scoped_path(ty, src, file)
+fn nominal_type_path(ty: Node<'_>, src: &str, file: &str) -> Option<RawPath> {
+    scoped_path(type_head(ty)?, src, file)
 }
 
 fn harvest_fields(
@@ -2495,7 +2505,7 @@ fn segments_of(node: Node<'_>, src: &str) -> Option<Vec<Seg>> {
         "scoped_identifier" | "scoped_type_identifier" => {
             let mut out = Vec::new();
             if let Some(path) = node.child_by_field_name("path") {
-                out.extend(segments_of(path, src)?);
+                out.extend(segments_of(type_head(path)?, src)?);
             }
             let name = node.child_by_field_name("name")?;
             out.extend(segments_of(name, src)?);
@@ -2813,6 +2823,20 @@ impl<'a> TypePaths<'a> {
         Some(target)
     }
 
+    fn member_owner(
+        &self,
+        raw: &RawPath,
+        prefix: &[Seg],
+        mods: &ModuleTree,
+        info: &FileInfo,
+    ) -> Option<usize> {
+        if let Some(owner) = info.self_owners.get(&raw.at) {
+            self.resolve_type(owner, &owner.segments, mods, info)
+        } else {
+            self.resolve_type(raw, prefix, mods, info)
+        }
+    }
+
     fn resolve_member(
         &self,
         raw: &RawPath,
@@ -2821,11 +2845,7 @@ impl<'a> TypePaths<'a> {
     ) -> Option<[SpanHit; 2]> {
         let (member, ty) = raw.segments.split_last()?;
         let qualifier = ty.last()?;
-        let target = if let Some(owner) = info.self_owners.get(&raw.at) {
-            self.resolve_type(owner, &owner.segments, mods, info)?
-        } else {
-            self.resolve_type(raw, ty, mods, info)?
-        };
+        let target = self.member_owner(raw, ty, mods, info)?;
         // Qualified arguments start as possible callbacks. Bind the value
         // itself so References can record a read without a call edge.
         let member_target = (*self.members.get(&(target, member.name.as_str()))?)?;

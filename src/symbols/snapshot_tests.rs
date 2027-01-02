@@ -251,3 +251,40 @@ fn open_kind_on_original_review_commit() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires PR #398 in the local object database"]
+fn explain_target_symbol_on_original_review_commit() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let oid = "3b6513851a764b4a3e46391c900972422aec8c99";
+    let cancel = AtomicBool::new(false);
+    let IndexOutcome::Ready(index) = index_cached(root, Some(oid), None, &cancel, |_| {}).unwrap()
+    else {
+        panic!("review indexing cancelled")
+    };
+    let super::ReferenceLookup::Ready(list) = index.references_at(
+        "SYMBOL",
+        "src/analysis/interaction.rs",
+        Some(17),
+        Some(21),
+        super::NameRole::Value,
+    ) else {
+        panic!("expected references for ExplainTarget::SYMBOL");
+    };
+    assert_eq!(
+        list.visible_sites(super::TestVisibility::ProductionOnly)
+            .map(|(_, site)| (site.path.as_str(), site.line))
+            .collect::<Vec<_>>(),
+        [
+            ("src/analysis/interaction.rs", 200),
+            ("src/ui/hover_toolbar.rs", 739),
+            ("src/ui/stories/hover_toolbar.rs", 230),
+        ]
+    );
+    assert_eq!(list.sites.len(), 8);
+    assert!(
+        list.sites
+            .iter()
+            .all(|site| site.access == super::ReferenceAccess::Read)
+    );
+}
