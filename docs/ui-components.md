@@ -154,6 +154,7 @@ Run `cargo run --features storybook --bin storybook -- --component "Tool dock"`.
 
 - **Reference filters** and **Caller navigation** use the existing widgets. Toggle Reads or Writes, or click the arrow from helper to target twice to visit both calls.
 - In **Code annotations → AI annotation and review comment**, choose **New annotation** to open **Ask AI** with a fixture model. Switch to **Review comment**, discard the empty draft and open another annotation. It should reopen in **Review comment**. Type a draft and switch between **Review comment** and **Ask AI** by clicking or pressing **Tab**. Both modes keep the text.
+- In **Code annotations → Inline question**, hover over the highlighted question or tab to its copy icon. Copy preserves the full text, including line breaks, even when a queue preview only shows the first line.
 - In **Code annotations → Ask AI question**, try **Shift+Enter** for a line break, then **Enter** or **Send** for a simulated request. Clear the draft to disable sending. Use a narrow window to put the button below the model picker.
 - In **Thinking**, step from Waiting through Answered. Expand the latest tool to see the ordered calls and their statuses. The list stays open as the answer arrives. Tool arguments and results stay in AI request console.
 - In **Chat bubble** → **Explain selection**, the request, linked source and selected text share one highlighted block. Click the source to test the link.

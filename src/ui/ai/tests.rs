@@ -3237,6 +3237,75 @@ fn streaming_answer_keeps_the_source_and_question_in_place() {
 }
 
 #[test]
+fn question_copy_targets_only_the_hovered_question_and_keeps_hidden_lines() {
+    use egui::{Event, OutputCommand, Shape};
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    ctx.global_style_mut(|style| style.animation_time = 0.);
+    let first = "Why this change?";
+    let queued = "What about the next hunk?\n  Include context.";
+    let frame = |events| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(310.);
+                super::widgets::style(ui);
+                super::widgets::user_question(ui, first);
+                super::widgets::queued(
+                    ui,
+                    std::iter::once(super::widgets::Row {
+                        id: 9,
+                        question: queued,
+                        edit: &mut None,
+                    }),
+                );
+            },
+        );
+        out.textures_delta.clear();
+        out
+    };
+    let glyph = crate::ui::kit::phosphor_icon("copy").unwrap().0.to_string();
+    let bounds = |out: &egui::FullOutput, label: &str| {
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for expected in [first, queued] {
+        let label = expected.lines().next().unwrap();
+        let idle = frame(vec![Event::PointerGone]);
+        let text = bounds(&idle, label)[0];
+        let hovered = frame(vec![Event::PointerMoved(text.center())]);
+        assert_eq!(bounds(&hovered, label), [text]);
+        let buttons = bounds(&hovered, &glyph);
+        assert_eq!(buttons.len(), 1);
+        let pos = buttons[0].center();
+        assert!(pos.x > text.right() && text.y_range().contains(pos.y));
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let clicked = frame(vec![Event::PointerMoved(pos), button(true), button(false)]);
+        assert!(
+            clicked
+                .platform_output
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd,
+            OutputCommand::CopyText(text) if text == expected))
+        );
+    }
+}
+
+#[test]
 fn final_snippet_and_whole_answer_have_separate_copy_targets() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);

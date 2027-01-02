@@ -44,7 +44,7 @@ pub(in crate::ui) fn queued<'a>(
                         if let Some(value) = edit {
                             action = editor(ui, id, value).or(action);
                         } else {
-                            super::question_block(ui, |ui| {
+                            super::question_block(ui, question, |ui| {
                                 let actions = HoverActions::for_card(ui);
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(ui.available_width(), kit::COMPACT_SIZE),

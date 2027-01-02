@@ -387,25 +387,20 @@ fn response_body(
         }
     }
     if matches!(m.status, RequestStatus::Failed | RequestStatus::Cancelled) {
-        ui.horizontal_wrapped(|ui| {
-            let (label, hint) = if m.revision.is_some() {
-                (
-                    "Retry revision",
-                    "Resend the question, note text and code to the original model.",
-                )
-            } else {
-                (
-                    "Retry",
-                    "Resend the question and matching code to the original model.",
-                )
-            };
-            if ui.add(kit::button(label)).on_hover_text(hint).clicked() {
-                *action = Some(TurnAction::Retry(m.id));
-            }
-            if ui.add(kit::button("Copy question")).clicked() {
-                ui.ctx().copy_text(m.question.to_string());
-            }
-        });
+        let (label, hint) = if m.revision.is_some() {
+            (
+                "Retry revision",
+                "Resend the question, note text and code to the original model.",
+            )
+        } else {
+            (
+                "Retry",
+                "Resend the question and matching code to the original model.",
+            )
+        };
+        if ui.add(kit::button(label)).on_hover_text(hint).clicked() {
+            *action = Some(TurnAction::Retry(m.id));
+        }
         if let Some(reason) = m.retry_notice {
             ui.weak(reason);
         }

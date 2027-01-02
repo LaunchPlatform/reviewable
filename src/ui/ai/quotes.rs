@@ -349,7 +349,7 @@ impl Quote {
 }
 
 pub(in crate::ui) fn explain_block(ui: &mut Ui, question: &str, quote: &Quote) -> bool {
-    super::widgets::question_block(ui, |ui| {
+    super::widgets::question_block(ui, question, |ui| {
         ui.spacing_mut().item_spacing.y = 5.;
         ui.add(super::widgets::question_label(ui, question).wrap());
         quote.show(ui)

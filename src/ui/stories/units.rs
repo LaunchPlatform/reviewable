@@ -234,6 +234,7 @@ impl StoryState for InlineQuestion {
         ui.text_edit_multiline(&mut self.0);
         ui.set_max_width(ui.available_width().min(340.));
         crate::ui::ai::widgets::user_question(ui, &self.0);
+        ui.weak("Hover over the question or press Tab to reveal Copy.");
     }
 }
 
