@@ -85,9 +85,14 @@ impl Installation {
         if !entry.is_absolute() || !platform::executable(&entry) {
             return Err("Enter an absolute path to an executable file.");
         }
-        let target = crate::worker::resolve_provider(provider, &entry, repository).map_err(
-            |_| "Choose a CLI outside the checkout with secure file and directory permissions.",
-        )?;
+        let target =
+            crate::worker::resolve_provider(provider, &entry, repository).map_err(|error| {
+                if error == crate::worker::MISSING_PACKAGE {
+                    error
+                } else {
+                    "Choose a CLI outside the checkout with secure file and directory permissions."
+                }
+            })?;
         if [&entry, &target]
             .iter()
             .any(|p| p.to_str().is_none_or(|s| s.chars().any(char::is_control)))
@@ -391,6 +396,10 @@ mod tests {
             .expect("mark executable");
     }
 
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     /// The npm layout published for Codex 0.180.0.
     fn npm_platform() -> (&'static str, &'static str) {
         match (std::env::consts::OS, std::env::consts::ARCH) {
@@ -401,6 +410,10 @@ mod tests {
         }
     }
 
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     fn npm_codex(prefix: &Path) -> (PathBuf, PathBuf) {
         let package = prefix.join("lib/node_modules/@openai/codex");
         program(&package.join("bin/codex.js"), "#!/usr/bin/env node\n");
@@ -410,6 +423,10 @@ mod tests {
         (entry, package)
     }
 
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     #[test]
     fn npm_codex_launcher_resolves_to_its_native_binary() {
         let (name, triple) = npm_platform();
@@ -448,6 +465,10 @@ mod tests {
         }
     }
 
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
     #[test]
     fn npm_codex_never_falls_back_to_the_launcher_or_a_checkout_binary() {
         let (name, triple) = npm_platform();
@@ -456,7 +477,12 @@ mod tests {
         let inspect =
             |root: &Checkout| Installation::inspect(CliProvider::Codex, entry.clone(), root);
         let root = Checkout::default();
-        assert!(inspect(&root).is_err(), "launcher without a native binary");
+        assert_eq!(
+            inspect(&root),
+            Err(
+                "This npm installation of Codex has no native binary for this system. Reinstall @openai/codex with its optional dependencies."
+            )
+        );
 
         let repo = dir.path().join("repo");
         program(&repo.join("codex"), "#!/bin/sh\n");
@@ -469,6 +495,9 @@ mod tests {
 
         std::fs::remove_file(&native).unwrap();
         program(&native, "#!/bin/sh\n");
+        std::fs::set_permissions(&native, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(inspect(&root).is_err(), "world-writable native binary");
+        std::fs::set_permissions(&native, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut cli = inspect(&root).unwrap();
         cli.approve();
         let replacement = dir.path().join("next");
@@ -478,6 +507,51 @@ mod tests {
             probe(&cli, &root, &AtomicBool::new(false)),
             Err("CLI changed. Check the installation again.")
         );
+    }
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    #[test]
+    fn npm_codex_lookup_stays_inside_its_own_installation() {
+        let (name, triple) = npm_platform();
+        let dir = private_dir();
+        let (entry, package) = npm_codex(&dir.path().join("prefix"));
+        let root = Checkout::default();
+        let inspect = || Installation::inspect(CliProvider::Codex, entry.clone(), &root);
+        let binary = format!("vendor/{triple}/bin/codex");
+        program(
+            &dir.path()
+                .join(format!("node_modules/@openai/{name}/{binary}")),
+            "#!/bin/sh\n",
+        );
+        assert!(inspect().is_err(), "package above the npm prefix");
+
+        let hoisted = package.join(format!("../{name}/{binary}"));
+        program(&hoisted, "#!/bin/sh\n");
+        let mut cli = inspect().unwrap();
+        assert_eq!(cli.target(), hoisted.canonicalize().unwrap());
+        cli.approve();
+        let nested = package.join(format!("node_modules/@openai/{name}/{binary}"));
+        program(&nested, "#!/bin/sh\n");
+        assert_eq!(inspect().unwrap().target(), nested.canonicalize().unwrap());
+        assert_eq!(
+            probe(&cli, &root, &AtomicBool::new(false)),
+            Err("CLI changed. Check the installation again.")
+        );
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn npm_codex_installed_by_intel_node_runs_under_rosetta() {
+        let dir = private_dir();
+        let (entry, package) = npm_codex(dir.path());
+        let native = package
+            .join("node_modules/@openai/codex-darwin-x64/vendor/x86_64-apple-darwin/bin/codex");
+        program(&native, "#!/bin/sh\n");
+        let cli = Installation::inspect(CliProvider::Codex, entry, &Checkout::default()).unwrap();
+        assert_eq!(cli.target(), native.canonicalize().unwrap());
     }
 
     #[test]
@@ -503,7 +577,7 @@ mod tests {
             home.path().join(".grok/bin/grok"),
         )
         .unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "installation::tests::desktop_discovery_finds_the_default_grok_install",
@@ -512,9 +586,13 @@ mod tests {
             .env("HOME", home.path())
             .env("XDG_DATA_HOME", home.path().join("data"))
             .env("PATH", "")
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success(), "isolated discovery failed");
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && report.contains("1 passed"),
+            "isolated discovery failed: {report}"
+        );
     }
 }
 

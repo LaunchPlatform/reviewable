@@ -15,6 +15,7 @@ use tokio::runtime::Runtime;
 
 pub(crate) type Result<T> = std::result::Result<T, &'static str>;
 pub(crate) const LAUNCH: &str = "Could not start an isolated CLI provider.";
+pub(crate) const MISSING_PACKAGE: &str = "This npm installation of Codex has no native binary for this system. Reinstall @openai/codex with its optional dependencies.";
 const STOPPED: &str = "CLI provider stopped unexpectedly.";
 const INVALID: &str = "Invalid CLI provider message.";
 const LIMIT: &str = "CLI provider message limit exceeded.";

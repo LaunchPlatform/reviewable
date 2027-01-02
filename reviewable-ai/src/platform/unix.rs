@@ -40,46 +40,64 @@ pub(crate) fn search_dirs(_provider: CliProvider, dir: PathBuf) -> impl Iterator
     std::iter::once(dir)
 }
 
-/// Platform package and target triple published by `@openai/codex`.
-const CODEX_PACKAGE: Option<(&str, &str)> =
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        Some(("codex-darwin-arm64", "aarch64-apple-darwin"))
-    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-        Some(("codex-darwin-x64", "x86_64-apple-darwin"))
-    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-        Some(("codex-linux-arm64", "aarch64-unknown-linux-musl"))
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        Some(("codex-linux-x64", "x86_64-unknown-linux-musl"))
-    } else {
-        None
-    };
+/// Platform packages and target triples published by `@openai/codex`.
+/// npm follows Node's architecture, so an Intel Node on Apple silicon
+/// installs the x64 package, which runs under Rosetta.
+const CODEX_PACKAGES: &[(&str, &str)] = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    &[
+        ("codex-darwin-arm64", "aarch64-apple-darwin"),
+        ("codex-darwin-x64", "x86_64-apple-darwin"),
+    ]
+} else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+    &[("codex-darwin-x64", "x86_64-apple-darwin")]
+} else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    &[("codex-linux-arm64", "aarch64-unknown-linux-musl")]
+} else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    &[("codex-linux-x64", "x86_64-unknown-linux-musl")]
+} else {
+    &[]
+};
 
 // npm links `codex` to a Node launcher, and the isolated PATH has no Node.
-// Follow the launcher's own lookup so approval covers the native binary.
+// Follow the launcher's lookup inside its own installation so approval
+// covers the native binary.
 pub(crate) fn packaged_binary(provider: CliProvider, binary: &Path) -> Result<Option<PathBuf>> {
     if provider != CliProvider::Codex
         || !binary.ends_with("node_modules/@openai/codex/bin/codex.js")
     {
         return Ok(None);
     }
-    let (name, triple) = CODEX_PACKAGE.ok_or(LAUNCH)?;
     let package = binary.ancestors().nth(2).ok_or(LAUNCH)?;
-    let dependency = format!("@openai/{name}");
-    let vendor = package
-        .ancestors()
-        .filter(|dir| dir.file_name().is_none_or(|n| n != "node_modules"))
-        .map(|dir| dir.join("node_modules").join(&dependency))
-        .find(|dir| dir.is_dir())
-        .unwrap_or_else(|| package.to_owned())
-        .join("vendor")
-        .join(triple);
-    // Current packages use bin, older releases use codex.
-    ["bin", "codex"]
+    let modules = package.ancestors().nth(2).ok_or(LAUNCH)?;
+    // npm nests dependencies or hoists them beside the package. Other
+    // `node_modules` directories above the prefix are unrelated.
+    let roots: Vec<PathBuf> = [package.join("node_modules")]
         .into_iter()
-        .map(|dir| vendor.join(dir).join("codex"))
-        .find(|path| executable(path))
+        .chain(
+            modules
+                .ancestors()
+                .filter(|dir| dir.ends_with("node_modules"))
+                .map(Path::to_owned),
+        )
+        .collect();
+    CODEX_PACKAGES
+        .iter()
+        .find_map(|(name, triple)| {
+            let vendor = roots
+                .iter()
+                .map(|root| root.join("@openai").join(name))
+                .find(|dir| dir.is_dir())
+                .unwrap_or_else(|| package.to_owned())
+                .join("vendor")
+                .join(triple);
+            // Current packages use bin, older releases use codex.
+            ["bin", "codex"]
+                .into_iter()
+                .map(|dir| vendor.join(dir).join("codex"))
+                .find(|path| executable(path))
+        })
         .map(Some)
-        .ok_or(LAUNCH)
+        .ok_or(crate::worker::MISSING_PACKAGE)
 }
 
 pub(crate) fn executable(path: &Path) -> bool {
