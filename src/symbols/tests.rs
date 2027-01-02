@@ -5993,3 +5993,20 @@ fn caller() { use crate::origin::Remote as Config; consume(Config::LIMIT); }
     let unrelated = symbol(&index, "LIMIT", "src/lib.rs");
     assert!(index.call_path_for(&unrelated.address).chains.is_empty());
 }
+
+#[test]
+fn rust_associated_constants_do_not_claim_specialized_methods() {
+    let dir = temp_dir();
+    dir.write(
+        "src/lib.rs",
+        r"struct Wrap<T>(T);
+impl Wrap<u8> { const LIMIT: u8 = 1; }
+impl Wrap<u16> { fn LIMIT() {} }
+fn run() { Wrap::<u16>::LIMIT(); }
+",
+    );
+    let index = index_repo(&dir);
+    let constant = index.symbol_at("src/lib.rs", 2, "LIMIT").unwrap();
+    let refs = index.references_for_address(&constant.address).unwrap();
+    assert!(refs.sites.is_empty(), "{:?}", refs.sites);
+}

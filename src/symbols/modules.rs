@@ -2848,7 +2848,13 @@ impl<'a> TypePaths<'a> {
         let target = self.member_owner(raw, ty, mods, info)?;
         // Qualified arguments start as possible callbacks. Bind the value
         // itself so References can record a read without a call edge.
-        let member_target = (*self.members.get(&(target, member.name.as_str()))?)?;
+        let key = (target, member.name.as_str());
+        let member_target = (*self.members.get(&key)?)?;
+        // Distinct generic specializations can define a method and a
+        // constant with this name. Syntax alone cannot choose between them.
+        if self.methods.contains_key(&key) {
+            return None;
+        }
         Some(
             [(qualifier, target), (member, member_target)].map(|(segment, index)| SpanHit {
                 file: raw.file.clone(),
