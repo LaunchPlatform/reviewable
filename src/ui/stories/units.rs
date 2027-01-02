@@ -69,6 +69,18 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Folders, languages and fallback",
             make: || Box::new(Icons),
         },
+        Story {
+            folder: "Components/Review",
+            group: "Code annotations",
+            tags: &["ai", "layout"],
+            name: "Inline question",
+            make: || {
+                Box::new(InlineQuestion(
+                    "What happens if the file changes while the previous review is still running?"
+                        .into(),
+                ))
+            },
+        },
         EXPLAIN_SELECTION,
         Story {
             folder: "Components/Review",
@@ -212,6 +224,16 @@ impl StoryState for ExplainSelection {
         if self.visited {
             ui.label("Source link clicked");
         }
+    }
+}
+
+struct InlineQuestion(String);
+
+impl StoryState for InlineQuestion {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.text_edit_multiline(&mut self.0);
+        ui.set_max_width(ui.available_width().min(340.));
+        crate::ui::ai::widgets::inline_question(ui, &self.0);
     }
 }
 

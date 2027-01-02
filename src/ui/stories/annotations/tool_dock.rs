@@ -535,7 +535,7 @@ impl Preview {
                 self.reveal_chat = true;
             }
             Collapsed(self.inline.collapsed).show_body(ui, |ui| {
-                bubble(ui, super::QUESTION);
+                crate::ui::ai::widgets::inline_question(ui, super::QUESTION);
                 ui.scope(|ui| {
                     super::thread::body_text(ui, EXPLANATION);
                     crate::ui::ai::widgets::inline_copy(ui, EXPLANATION, None);

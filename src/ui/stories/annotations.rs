@@ -760,7 +760,7 @@ impl Example {
                     SourceSide::Before => "Why can the old lookup return the tree directly?",
                     SourceSide::After => QUESTION,
                 };
-                crate::ui::ai::widgets::bubble(ui, question);
+                crate::ui::ai::widgets::inline_question(ui, question);
                 match target.side {
                     SourceSide::Before => thread::body_text(ui, "The old lookup removed the tree, so this return moves it straight to the caller. There’s no tree left in the cache."),
                     SourceSide::After => explanation(ui, &self.format, &mut self.diagrams),
@@ -864,7 +864,7 @@ impl Conversation {
         let mut prior_model = EXPLANATION_MODEL;
         for turn in &self.turns {
             ui.separator();
-            crate::ui::ai::widgets::bubble(ui, &turn.question);
+            crate::ui::ai::widgets::inline_question(ui, &turn.question);
             if turn.model != prior_model {
                 ui.colored_label(green(ui), turn.model);
             }

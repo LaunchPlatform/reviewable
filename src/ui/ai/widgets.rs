@@ -548,6 +548,23 @@ pub(super) fn question_frame(ui: &Ui) -> Frame {
         .fill(ui.visuals().widgets.inactive.bg_fill)
 }
 
+pub(in crate::ui) fn inline_question(ui: &mut Ui, question: &str) {
+    let color = accent(ui);
+    let row = Frame::new()
+        .fill(color.gamma_multiply(0.075))
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(RichText::new(question).size(14.).color(color)).wrap());
+        })
+        .response;
+    ui.painter().vline(
+        row.rect.left() + 1.,
+        row.rect.y_range(),
+        Stroke::new(2., color),
+    );
+}
+
 pub(in crate::ui) fn bubble(ui: &mut Ui, question: &str) {
     ui.with_layout(Layout::top_down(Align::Max), |ui| {
         question_frame(ui).show(ui, |ui| {

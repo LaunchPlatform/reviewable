@@ -2581,7 +2581,7 @@ fn inline_turns_align_questions_and_link_only_display_names() {
         .iter()
         .filter_map(|s| match &s.shape {
             egui::Shape::Text(t) if t.galley.text().ends_with('?') => {
-                Some((t.galley.text(), t.pos.x + t.galley.size().x))
+                Some((t.galley.text(), t.pos.x))
             }
             _ => None,
         })
@@ -2593,7 +2593,7 @@ fn inline_turns_align_questions_and_link_only_display_names() {
     );
     assert!(
         questions.iter().all(|q| (q.1 - questions[0].1).abs() < 1.),
-        "inline questions lost their common right edge: {questions:?}"
+        "inline questions lost their common left edge: {questions:?}"
     );
     assert!(
         labels.contains(&"Ollama") && labels.contains(&"Local · Work"),
