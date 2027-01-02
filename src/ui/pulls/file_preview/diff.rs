@@ -859,6 +859,95 @@ mod tests {
     }
 
     #[test]
+    fn destination_edits_keep_the_label_once_and_mark_only_changed_path_words() {
+        use crate::shell::markdown::Link;
+        for (old, new) in [
+            ("../src/context/chat_store.rs", "../src/ai/chat_store.rs"),
+            (
+                "https://example.org/context/guide",
+                "https://example.org/ai/guide",
+            ),
+        ] {
+            let source = |path| {
+                format!(
+                    "1. Store settings like [**chat**`_store.rs`]({path}). See [docs](guide.md)."
+                )
+            };
+            let rows = compare(&source(old), &source(new));
+            let Some(edits::Revision::Prose(cells)) = rows[0].revision.as_deref() else {
+                panic!("expected one tracked list item");
+            };
+            let [cell] = cells.as_slice() else {
+                panic!("duplicated list item")
+            };
+            let text: String = cell.spans.iter().map(|s| s.text.as_str()).collect();
+            assert_eq!(text, "1. Store settings like chat_store.rs. See docs.");
+            let labels: Vec<_> = cell
+                .spans
+                .iter()
+                .filter_map(|s| {
+                    let Some(Link::Changed(change)) = &s.link else {
+                        return None;
+                    };
+                    assert_eq!(change.before.as_ref(), old);
+                    assert_eq!(change.after.as_ref(), new);
+                    assert_eq!(
+                        change
+                            .removed
+                            .iter()
+                            .map(|r| &old[r.clone()])
+                            .collect::<Vec<_>>(),
+                        ["context"]
+                    );
+                    assert_eq!(
+                        change
+                            .added
+                            .iter()
+                            .map(|r| &new[r.clone()])
+                            .collect::<Vec<_>>(),
+                        ["ai"]
+                    );
+                    assert_eq!(
+                        change.web_target(),
+                        new.starts_with("https://").then_some(new)
+                    );
+                    Some(s.text.as_str())
+                })
+                .collect();
+            assert_eq!(labels, ["chat", "_store.rs"]);
+            assert!(cell.spans.iter().all(|s| s.revision.is_none()));
+        }
+    }
+
+    #[test]
+    fn glossary_cell_keeps_shared_prose_across_new_code_spans() {
+        let table = |value| format!("| Term | Definition |\n| --- | --- |\n| Provider | {value} |");
+        let rows = compare(
+            &table(
+                "Integration that makes models available. A **direct API provider** uses a configured endpoint or Bedrock.",
+            ),
+            &table(
+                "An integration that makes AI models available (`ModelProvider`). An **API provider** uses a configured endpoint or Bedrock.",
+            ),
+        );
+        let Some(edits::Revision::Table(_, rows, _)) = rows[0].revision.as_deref() else {
+            panic!("expected one tracked table");
+        };
+        let spans = &rows[1][1].spans;
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.text == "ModelProvider" && s.revision == Some(LineKind::Added))
+        );
+        let context: String = spans
+            .iter()
+            .filter(|s| s.revision.is_none())
+            .map(|s| s.text.as_str())
+            .collect();
+        assert!(context.ends_with("API provider uses a configured endpoint or Bedrock."));
+    }
+
+    #[test]
     fn shifted_copy_leaves_the_first_code_line_selectable() {
         let markdown = format!("```\n{}\n```", "x ".repeat(60));
         let mut parsed = Markdown::parse(&markdown);

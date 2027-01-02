@@ -55,6 +55,56 @@ fn diagram_story() -> Story {
     }
 }
 
+fn terminology_story() -> Story {
+    Story {
+        folder: "Integrations/Files",
+        tags: &["markdown", "preview", "diff", "table"],
+        group: "Markdown",
+        name: "Link destinations and glossary edits",
+        make: || {
+            linked_diff(
+                "docs/ask-ai.md",
+                r"1. **Save connections separately from models.** Store versioned user settings
+   outside every checkout with an ordered writer and atomic replacement like
+   [chat_store.rs](../src/ui/context/chat_store.rs). A connection has an opaque ID,
+   revision, label, protocol, canonical API root or AWS profile/region, and auth mode.
+
+## Glossary
+
+| Term | Meaning |
+| --- | --- |
+| **Model provider** | Integration that makes models available. A **direct API provider** uses a configured endpoint or Bedrock. A **CLI provider** uses an approved executable. |",
+                r"1. **Save connections separately from models.** Store versioned user settings
+   outside every checkout with an ordered writer and atomic replacement like
+   [chat_store.rs](../src/ui/ai/chat_store.rs). A connection has an opaque ID,
+   revision, label, protocol, canonical API root or AWS profile/region, and auth mode.
+
+## Glossary
+
+| Term | Meaning |
+| --- | --- |
+| **Model provider** | An integration that makes AI models available (`ModelProvider`). An **API provider** uses a configured endpoint or Bedrock. A **CLI provider** uses an approved executable. |",
+            )
+        },
+    }
+}
+
+fn link_hover_story() -> Story {
+    Story {
+        folder: "Integrations/Files",
+        tags: &["markdown", "preview", "diff"],
+        group: "Markdown",
+        name: "Changed link on hover",
+        make: || {
+            linked_diff(
+                "README.md",
+                "Read the [provider guide](https://example.org/docs/vendors) today.\n\n| File | Source |\n| --- | --- |\n| Chat | [store](ui/context/store.rs) |",
+                "Read the [provider guide](https://example.org/docs/providers) tomorrow.\n\n| File | Source |\n| --- | --- |\n| Chat | [store](ui/ai/store.rs) |",
+            )
+        },
+    }
+}
+
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
@@ -86,6 +136,8 @@ pub(super) fn stories() -> Vec<Story> {
             make: || Box::new(Fixture::review()),
         },
         diagram_story(),
+        terminology_story(),
+        link_hover_story(),
         Story {
             folder: "Integrations/Files",
             tags: &["markdown", "preview", "diff"],

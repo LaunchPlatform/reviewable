@@ -1,40 +1,10 @@
 //! Merge a pair of parsed tables on the preview worker.
-use super::{Cell, LineKind, Revision, Style, revise_cell};
+use super::{Cell, LineKind, Revision, Style, align, prose, revise_cell};
 use crate::shell::markdown::Span;
-use gix::diff::blob::{Algorithm, Diff, InternedInput};
 use pulldown_cmark::Alignment;
 use std::collections::HashMap;
 
 type Pair = (Option<usize>, Option<usize>);
-
-// Keep exact matches anchored. Pair replacements only inside each unmatched run.
-fn align<T: Eq + std::hash::Hash + Default>(old: Vec<T>, new: Vec<T>) -> Vec<Pair> {
-    let mut input = InternedInput::default();
-    input.update_before(old.into_iter());
-    input.update_after(new.into_iter());
-    let diff = Diff::compute(Algorithm::Myers, &input);
-    let mut pairs = Vec::new();
-    let (mut i, mut j) = (0, 0);
-    for hunk in diff.hunks() {
-        while i < crate::idx(hunk.before.start) {
-            pairs.push((Some(i), Some(j)));
-            i += 1;
-            j += 1;
-        }
-        let mut left = i..crate::idx(hunk.before.end);
-        let mut right = j..crate::idx(hunk.after.end);
-        (i, j) = (left.end, right.end);
-        while !left.is_empty() || !right.is_empty() {
-            pairs.push((left.next(), right.next()));
-        }
-    }
-    pairs.extend(
-        (i..input.before.len())
-            .zip(j..input.after.len())
-            .map(|(a, b)| (Some(a), Some(b))),
-    );
-    pairs
-}
 
 fn text(cell: &Cell) -> String {
     cell.spans.iter().map(|s| s.text.as_str()).collect()
@@ -219,7 +189,7 @@ fn merge_cell(before: Option<Cell>, after: Option<Cell>) -> Cell {
         if a == b {
             return after.expect("matched cell");
         }
-        if let Some(cell) = revise_cell(a, b) {
+        if let Some(cell) = revise_cell(a, b).or_else(|| prose::merge(a, b).map(|(_, cell)| cell)) {
             return cell;
         }
     }
@@ -267,6 +237,16 @@ mod tests {
             panic!("expected one merged table")
         };
         rows
+    }
+
+    #[test]
+    fn changed_destination_is_visible_even_with_an_unchanged_table_label() {
+        let rows = merged(
+            "| Term | Source |\n| --- | --- |\n| Chat | [store](ui/context/store.rs) |",
+            "| Term | Source |\n| --- | --- |\n| Chat | [store](ui/ai/store.rs) |",
+        );
+        assert_eq!(text(&rows[1][1]), "store");
+        assert!(rows[1][1].spans.iter().all(|s| s.link.is_some()));
     }
 
     #[test]

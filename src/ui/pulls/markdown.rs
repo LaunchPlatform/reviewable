@@ -724,6 +724,74 @@ fn split_overlong_run(
     Some((prefix, rest))
 }
 
+fn changed_link(
+    ui: &mut Ui,
+    mut job: egui::text::LayoutJob,
+    change: &crate::shell::markdown::UrlChange,
+) {
+    let accent = ui.visuals().warn_fg_color;
+    for section in &mut job.sections {
+        section.format.background = accent.gamma_multiply(0.22);
+        if section.format.underline.is_empty() {
+            section.format.underline = egui::Stroke::new(1.5, accent);
+        }
+    }
+    let response = if let Some(url) = change.web_target() {
+        let response = ui.link(job);
+        if response.clicked_with_open_in_background() || response.clicked() {
+            ui.open_url(egui::OpenUrl {
+                url: url.to_owned(),
+                new_tab: response.clicked_with_open_in_background(),
+            });
+        }
+        response.context_menu(|ui| copy_link(ui, url));
+        response
+    } else {
+        ui.add(egui::Label::new(job).wrap())
+    };
+    crate::ui::copy_menu::selectable_tooltip(&response).show(|ui| {
+        ui.set_max_width(460.);
+        ui.horizontal(|ui| {
+            if let Some((glyph, font)) = kit::phosphor_icon("link") {
+                ui.label(RichText::new(glyph).font(font).color(accent));
+            }
+            ui.strong("Link destination changed");
+        });
+        let mut copy = super::view::CopyLabels::new(ui, "link-destinations");
+        for (label, tip, url, kind, ranges) in [
+            (
+                "Before",
+                "Copy Before URL",
+                &change.before,
+                crate::diff::LineKind::Removed,
+                &change.removed,
+            ),
+            (
+                "After",
+                "Copy After URL",
+                &change.after,
+                crate::diff::LineKind::Added,
+                &change.added,
+            ),
+        ] {
+            ui.label(RichText::new(label).small());
+            if url.is_empty() {
+                ui.weak("No destination");
+            } else {
+                let mut line = egui::text::LayoutJob::simple(
+                    url.to_string(),
+                    egui::TextStyle::Monospace.resolve(ui.style()),
+                    ui.visuals().strong_text_color(),
+                    ui.available_width(),
+                );
+                edits::highlight(ui.style(), &mut line, 0, 0, kind, ranges);
+                copy.destination(ui, line, tip);
+            }
+        }
+        copy.feedback(ui);
+    });
+}
+
 fn paint_run(
     ui: &mut Ui,
     job: egui::text::LayoutJob,
@@ -754,6 +822,7 @@ fn paint_run(
             ui.hyperlink_to(job, link.as_ref())
                 .context_menu(|ui| copy_link(ui, link));
         }
+        Some(Link::Changed(change)) => changed_link(ui, job, change),
         Some(Link::Citation(target)) => {
             if ui.link(job).on_hover_text(&target.address).clicked() {
                 clicked.line = Some(Arc::clone(target));
@@ -768,6 +837,155 @@ fn paint_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn check_link_copy(
+        frame: &impl Fn(Vec<egui::Event>) -> egui::FullOutput,
+        hovered: &egui::FullOutput,
+        url: &str,
+    ) {
+        use egui::{Event, OutputCommand, Shape};
+        let center = |output: &egui::FullOutput, text: &str| {
+            output.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+        };
+        let copy = kit::phosphor_icon("copy").unwrap().0.to_string();
+        assert!(
+            center(hovered, &copy).is_none(),
+            "copy stays hidden until URL hover"
+        );
+        for value in ["https://example.org/old", url] {
+            let inside = center(hovered, value).unwrap();
+            frame(vec![Event::PointerMoved(inside)]);
+            for _ in 0..20 {
+                frame(vec![]);
+            }
+            let output = frame(vec![]);
+            assert_eq!(center(&output, value), Some(inside), "URL stays in place");
+            let pos = center(&output, &copy).expect("hover reveals copy beside URL");
+            assert!(pos.x > inside.x && (pos.y - inside.y).abs() < 6.);
+            assert_eq!(
+                output
+                    .shapes
+                    .iter()
+                    .filter(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == copy))
+                    .count(),
+                1
+            );
+            let button = |pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![Event::PointerMoved(pos)]);
+            frame(vec![button(true)]);
+            let out = frame(vec![button(false)]);
+            assert!(
+                out.platform_output
+                    .commands
+                    .iter()
+                    .any(|cmd| matches!(cmd, OutputCommand::CopyText(s) if s == value))
+            );
+            assert!(
+                !out.platform_output
+                    .commands
+                    .iter()
+                    .any(|cmd| matches!(cmd, OutputCommand::OpenUrl(_)))
+            );
+        }
+        frame(vec![Event::PointerMoved(egui::pos2(900., 900.))]);
+        for _ in 0..30 {
+            frame(vec![]);
+        }
+        assert!(center(&frame(vec![]), url).is_none());
+    }
+
+    #[test]
+    fn changed_link_opens_only_the_allowed_after_url() {
+        use egui::{Event, OutputCommand, PointerButton, Shape};
+        for (url, expected) in [
+            ("https://example.org/new", Some("https://example.org/new")),
+            ("../new", None),
+            ("file:///new", None),
+        ] {
+            let old = Document::parse("[guide](https://example.org/old)");
+            let new = Document::parse(&format!("[guide]({url})"));
+            let Some(edits::Revision::Prose(cells)) =
+                edits::Revision::merge(&old.0[0], &new.0[0], std::iter::empty())
+            else {
+                panic!("expected a tracked link");
+            };
+            let ctx = egui::Context::default();
+            kit::install_fonts(&ctx);
+            let frame = |events| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        show_cell(
+                            ui,
+                            &cells[0],
+                            None,
+                            egui::Align::Min,
+                            &mut Clicked::default(),
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+                output
+            };
+            let first = frame(vec![]);
+            let pos = first
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(t) if t.galley.text() == "guide" => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let shows = |output: &egui::FullOutput, value: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == value))
+            };
+            assert!(!shows(&first, url));
+            frame(vec![Event::PointerMoved(pos)]);
+            // Advance past the hover delay and tooltip fade without sleeping.
+            for _ in 0..60 {
+                frame(vec![]);
+            }
+            let hovered = frame(vec![]);
+            assert!(shows(&hovered, "Link destination changed"));
+            assert!(shows(&hovered, "https://example.org/old"));
+            assert!(shows(&hovered, url));
+            check_link_copy(&frame, &hovered, url);
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let out = frame(vec![Event::PointerMoved(pos), button(true), button(false)]);
+            let opened = out
+                .platform_output
+                .commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    OutputCommand::OpenUrl(target) => Some(target.url.as_str()),
+                    _ => None,
+                });
+            assert_eq!(opened, expected);
+        }
+    }
 
     #[test]
     fn chat_path_after_a_link_wraps_inside_the_answer() {

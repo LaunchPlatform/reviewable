@@ -333,6 +333,27 @@ fn is_label(ctx: &Context, id: Id) -> bool {
         .is_some_and(|r| r.sense.senses_click() && r.sense.senses_drag() && !r.sense.is_focusable())
 }
 
+/// Keep the selected text and its menu attached even when the pointer leaves
+/// the tooltip to reach a menu item. Other tooltips retain normal hover rules.
+pub(super) fn selectable_tooltip(response: &egui::Response) -> egui::Tooltip<'static> {
+    let ctx = &response.ctx;
+    if Popup::is_id_open(ctx, menu_id()) {
+        let anchor = ctx
+            .plugin_or_default::<Selections>()
+            .lock()
+            .0
+            .get(&ctx.viewport_id())
+            .and_then(|state| state.anchor);
+        if let Some(owner) = anchor.and_then(|id| ctx.read_response(id))
+            && owner.layer_id.order == egui::Order::Tooltip
+            && owner.layer_id.id == egui::Tooltip::tooltip_id(response.id, 0)
+        {
+            return egui::Tooltip::for_widget(response);
+        }
+    }
+    egui::Tooltip::for_enabled(response)
+}
+
 /// Call after the view so specialized menus get first choice.
 pub(super) fn show(ctx: &Context) {
     let selection = ctx.plugin_or_default::<Selections>();
@@ -349,6 +370,7 @@ pub(super) fn show(ctx: &Context) {
             .filter(|&id| state.owns(ctx, id))
     };
     let (Some(response), Some(text)) = (
+        // Never anchor the menu to itself. That creates an accessibility cycle.
         target.and_then(|id| ctx.read_response(id)),
         state.text.clone(),
     ) else {
@@ -374,6 +396,14 @@ pub(super) fn show(ctx: &Context) {
     let nested = state.nested;
     drop(selections);
     let mut popup = Popup::context_menu(&response).id(menu_id());
+    if response.layer_id.order == egui::Order::Tooltip {
+        // egui normally puts menus below tooltips. Match the source order and
+        // keep the menu on top for both painting and pointer hit testing.
+        popup = popup
+            .kind(egui::PopupKind::Tooltip)
+            .info(egui::UiStackInfo::new(egui::UiKind::Menu));
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Tooltip, menu_id()));
+    }
     let mut visible = true;
     if let Some(pos) = nested {
         popup = popup.at_position(pos).open_bool(&mut visible);
@@ -706,6 +736,81 @@ mod tests {
                 copy(&mut frame, &opened, "First\nA wider middle label\nThird");
             }
         }
+    }
+
+    #[test]
+    fn selected_tooltip_text_has_a_reachable_context_menu() {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let mut time = 0.;
+        let mut frame = |events: Vec<Event>| {
+            time += if events.is_empty() { 0.5 } else { 0.02 };
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600., 400.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    super::selectable_tooltip(&ui.label("Release notes")).show(|ui| {
+                        ui.add(egui::Label::new("stable").selectable(true));
+                        ui.label("After");
+                        ui.label("https://doc.rust-lang.org/beta/releases.html");
+                    });
+                    super::show(ui.ctx());
+                },
+            );
+            for (id, node) in &out.platform_output.accesskit_update.as_ref().unwrap().nodes {
+                assert!(
+                    !node.children().contains(id),
+                    "menu must not own itself in the accessibility tree"
+                );
+            }
+            out.textures_delta.clear();
+            out
+        };
+        let link = text_rect(&frame(vec![]), "Release notes").unwrap().center();
+        frame(vec![Event::PointerMoved(link)]);
+        for _ in 0..5 {
+            frame(vec![]);
+        }
+        let pos = text_rect(&frame(vec![]), "stable").unwrap().center();
+        for _ in 0..2 {
+            click(&mut frame, pos, PointerButton::Primary);
+        }
+        frame(vec![]);
+        click(&mut frame, pos, PointerButton::Secondary);
+        frame(vec![]);
+        let opened = frame(vec![]);
+        let item = text_rect(&opened, "Copy").unwrap().center();
+        assert_eq!(
+            ctx.layer_id_at(item).unwrap().id,
+            super::menu_id(),
+            "Copy must be above the tooltip"
+        );
+        let last = text_rect(
+            &opened,
+            &crate::ui::kit::menu_text("chat-text", "Add to chat"),
+        )
+        .unwrap()
+        .center();
+        frame(vec![Event::PointerMoved(last)]);
+        for _ in 0..4 {
+            frame(vec![]);
+        }
+        let frame_after_move = frame(vec![]);
+        assert!(
+            text_rect(&frame_after_move, "stable").is_some(),
+            "the selected tooltip must stay open behind its menu"
+        );
+        copy(&mut frame, &frame_after_move, "stable");
+        assert!(text_rect(&frame(vec![]), "Copy").is_none());
+        frame(vec![Event::PointerMoved(egui::pos2(500., 300.))]);
+        for _ in 0..5 {
+            frame(vec![]);
+        }
+        assert!(text_rect(&frame(vec![]), "stable").is_none());
     }
 
     #[test]

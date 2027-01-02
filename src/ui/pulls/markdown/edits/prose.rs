@@ -20,7 +20,7 @@ fn prose(block: &Block) -> Option<&Cell> {
     .then_some(cell)
 }
 
-fn fragment(span: &Span, text: &str, revision: Option<LineKind>) -> Span {
+pub(super) fn fragment(span: &Span, text: &str, revision: Option<LineKind>) -> Span {
     Span {
         text: text.into(),
         style: span.style.clone(),
@@ -199,15 +199,20 @@ fn context(
         .flat_map(|s| s.text.chars().map(|c| (c, &s.style, &s.link)))
 }
 
-fn merge(a: &Cell, b: &Cell) -> Option<(usize, Cell)> {
+pub(super) fn merge(a: &Cell, b: &Cell) -> Option<(usize, Cell)> {
     const LONG_MATCH: usize = 32;
-    if a.indent != b.indent || a.quote != b.quote {
+    if !super::compatible_cells(a, b) {
         return None;
     }
     let (old, new) = (visible_text(a), visible_text(b));
     if old == new {
-        return None;
+        let cell = super::destinations::unchanged_text(a, b)?;
+        return Some((letters(&old).max(1), cell));
     }
+    let annotated = super::destinations::comparison(a, b);
+    let (a, b) = annotated
+        .as_ref()
+        .map_or((a, b), |(left, right)| (left, right));
     let edits = changes(a, b, &old, &new);
     if edits.is_empty() {
         return None;
@@ -216,6 +221,14 @@ fn merge(a: &Cell, b: &Cell) -> Option<(usize, Cell)> {
     // related. A long contiguous passage is strong evidence on its own.
     let (kept, longest, merged) = compose(a, b, &new, edits)?;
     if kept == 0 || (longest < LONG_MATCH && kept * 3 < letters(&old).min(letters(&new))) {
+        return None;
+    }
+    if annotated.is_some()
+        && !merged
+            .spans
+            .iter()
+            .any(|s| s.revision.is_none() && s.link.is_none() && letters(&s.text) > 0)
+    {
         return None;
     }
     if context(a).eq(context(&merged)) {
@@ -309,6 +322,11 @@ fn whole(cell: &Cell, kind: Option<LineKind>) -> Cell {
 // A pure paragraph split or join changes layout, not words. Compare
 // styled characters with one plain space at each paragraph boundary.
 fn reflow(old: &[&Cell], new: &[&Cell]) -> bool {
+    fn targets<'a>(cells: &'a [&Cell]) -> impl Iterator<Item = &'a str> {
+        cells
+            .iter()
+            .flat_map(|cell| cell.destinations.iter().map(|d| d.url.as_ref()))
+    }
     if old.iter().chain(new).any(|cell| {
         cell.quote.is_some()
             || cell.indent != 0
@@ -332,7 +350,7 @@ fn reflow(old: &[&Cell], new: &[&Cell]) -> bool {
     let right = new
         .iter()
         .flat_map(|cell| context(cell).chain(std::iter::once(boundary)));
-    left.eq(right)
+    left.eq(right) && targets(old).eq(targets(new))
 }
 
 // Git may express a moved paragraph break as a deletion in one row
