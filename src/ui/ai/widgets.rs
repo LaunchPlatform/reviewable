@@ -1188,9 +1188,16 @@ pub(in crate::ui) fn ai_actions(
     actions: HoverActions,
     collapsed: &mut bool,
     dismissed: &mut bool,
-) {
+    draft: &str,
+) -> bool {
     actions.show(ui, |ui| collapse_button(ui, collapsed));
     *dismissed |= actions.discard(ui, "Dismiss annotation");
+    // A hidden editor can only be opened or resumed from the header.
+    if *collapsed && ai_reply(ui, actions, ReplyButton::for_thread(None, draft)).1 {
+        *collapsed = false;
+        return true;
+    }
+    false
 }
 
 pub(in crate::ui) fn ai_reply(

@@ -432,6 +432,7 @@ struct Conversation {
     mode: Mode,
     dismissed: bool,
     collapsed: bool,
+    focus_reply: bool,
     model: &'static str,
     turns: Vec<Turn>,
     draft: String,
@@ -474,6 +475,7 @@ impl Default for Conversation {
             mode: Mode::Read,
             dismissed: false,
             collapsed: false,
+            focus_reply: false,
             model: EXPLANATION_MODEL,
             turns: Vec::new(),
             draft: String::new(),
@@ -747,7 +749,6 @@ impl Example {
         if conversation.dismissed {
             return;
         }
-        let previous = conversation.mode;
         let mut reply = None;
         crate::ui::ai::widgets::style(ui);
         let block = AnnotationKind::Ai.show(ui, |ui| {
@@ -767,7 +768,7 @@ impl Example {
                 }
                 conversation.show_turns(ui);
                 reply = thread::ai_footer(ui, actions, Some(conversation.created), |ui| conversation.reply(ui, actions), |ui| self.view.line_label(ui, target, start));
-                conversation.show_editor(ui, target, previous);
+                conversation.show_editor(ui, target);
             });
         });
         if let Some(button) = reply
@@ -805,14 +806,15 @@ impl Conversation {
             View::provider(ui, AnnotationSource::Ai);
             model(ui);
             thread::header_tools(ui, |ui| {
-                crate::ui::ai::widgets::ai_actions(
+                if crate::ui::ai::widgets::ai_actions(
                     ui,
                     actions,
                     &mut self.collapsed,
                     &mut self.dismissed,
-                );
-                if self.collapsed {
-                    self.reply(ui, actions);
+                    &self.draft,
+                ) {
+                    self.mode = Mode::Editing;
+                    self.focus_reply = true;
                 }
             });
         });
@@ -825,8 +827,8 @@ impl Conversation {
         );
         let (button, activated) = crate::ui::ai::widgets::ai_reply(ui, actions, label);
         if activated {
-            self.collapsed = false;
             self.mode = if self.mode != Mode::Editing {
+                self.focus_reply = true;
                 Mode::Editing
             } else if button.clicked_by(egui::PointerButton::Primary) {
                 Mode::Read
@@ -873,12 +875,12 @@ impl Conversation {
         }
     }
 
-    fn show_editor(&mut self, ui: &mut Ui, target: AnnotationLocation, previous: Mode) {
+    fn show_editor(&mut self, ui: &mut Ui, target: AnnotationLocation) {
         Collapsed(self.mode != Mode::Editing).show_body(ui, |ui| {
             let (edit, send) = self.ai_input(ui, "Ask a follow-up about this code…");
-            if previous != Mode::Editing && self.mode == Mode::Editing {
+            if std::mem::take(&mut self.focus_reply) {
                 edit.request_focus();
-                edit.scroll_to_me(None);
+                ui.scroll_to_rect(ui.min_rect(), None);
             }
             let escape = ui.memory(|m| m.had_focus_last_frame(edit.id))
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));

@@ -935,6 +935,9 @@ pub(in crate::ui) fn inline(
                         Destination::Annotation,
                         focus.then_some(Focus::Resume),
                     );
+                    if focus {
+                        ui.scroll_to_rect(ui.min_rect(), None);
+                    }
                     s.dirty |= changed;
                     if send {
                         submit = Some(ComposerDraft {
@@ -1018,9 +1021,15 @@ fn note_header(
             AnnotationKind::Ai.heading(ui, "Ask AI");
         }
         thread::header_tools(ui, |ui| {
-            widgets::ai_actions(ui, actions, &mut n.collapsed, &mut n.dismissed);
-            if n.collapsed && note_reply(ui, actions, n, turns) {
-                toggle_reply(n, focus);
+            if widgets::ai_actions(
+                ui,
+                actions,
+                &mut n.collapsed,
+                &mut n.dismissed,
+                &n.input.text,
+            ) {
+                n.editing = true;
+                *focus = Some(n.key);
             }
         });
     });
