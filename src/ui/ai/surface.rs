@@ -936,7 +936,7 @@ pub(in crate::ui) fn inline(
                         focus.then_some(Focus::Resume),
                     );
                     if focus {
-                        ui.scroll_to_rect(ui.min_rect(), None);
+                        widgets::reveal_reply(ui);
                     }
                     s.dirty |= changed;
                     if send {

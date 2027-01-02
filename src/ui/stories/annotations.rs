@@ -880,7 +880,7 @@ impl Conversation {
             let (edit, send) = self.ai_input(ui, "Ask a follow-up about this code…");
             if std::mem::take(&mut self.focus_reply) {
                 edit.request_focus();
-                ui.scroll_to_rect(ui.min_rect(), None);
+                crate::ui::ai::widgets::reveal_reply(ui);
             }
             let escape = ui.memory(|m| m.had_focus_last_frame(edit.id))
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));

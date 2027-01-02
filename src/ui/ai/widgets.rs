@@ -1200,6 +1200,17 @@ pub(in crate::ui) fn ai_actions(
     false
 }
 
+pub(in crate::ui) fn reveal_reply(ui: &Ui) {
+    // A short scroll can finish before the expanding card creates enough
+    // scrollable space at the end of the document.
+    let duration = ui.style().animation_time.max(crate::ui::JUMP_SECS);
+    ui.scroll_to_rect_animation(
+        ui.min_rect(),
+        None,
+        egui::style::ScrollAnimation::duration(duration),
+    );
+}
+
 pub(in crate::ui) fn ai_reply(
     ui: &mut Ui,
     actions: HoverActions,

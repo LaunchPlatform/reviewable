@@ -689,6 +689,13 @@ fn ai_body_wraps_below_the_byline_without_a_divider() {
 
 #[test]
 fn collapsed_reply_reveals_and_focuses_the_existing_draft() {
+    // Short and long scrolls at the end of a document.
+    for length in [7, 40] {
+        check_collapsed_reply(length);
+    }
+}
+
+fn check_collapsed_reply(length: usize) {
     use crate::ui::inline_annotations;
     use egui::Event;
     let ctx = egui::Context::default();
@@ -698,7 +705,7 @@ fn collapsed_reply_reveals_and_focuses_the_existing_draft() {
         s.whole();
         let key = s.focus.take().unwrap();
         let id = s.chat_and_notes.submit(Some(key), question(0));
-        let answer = "This answer extends below the viewport. ".repeat(40);
+        let answer = "This answer extends below the viewport. ".repeat(length);
         let body = render(&answer, &AtomicBool::new(false));
         s.complete(id, Some((answer, body)));
         let note = &mut s.chat_and_notes.notes[0];
@@ -762,12 +769,16 @@ fn collapsed_reply_reveals_and_focuses_the_existing_draft() {
         frame(vec![]);
     }
     let visible = frame(vec![]);
-    assert!(visible.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(t)
-        if t.galley.text() == "Existing draft" && shape.clip_rect.contains_rect(t.visual_bounding_rect()))),
-        "the draft must scroll fully into view");
+    for label in ["Existing draft", "Send"] {
+        assert!(
+            visible.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(t)
+                if t.galley.text().ends_with(label) && shape.clip_rect.contains_rect(t.visual_bounding_rect()))),
+            "{label} must scroll fully into view"
+        );
+    }
     frame(vec![Event::Text("!".into())]);
     super::with(&ctx, |s| {
-        assert_eq!(s.chat_and_notes.notes[0].input.text, "Existing draft!")
+        assert_eq!(s.chat_and_notes.notes[0].input.text, "Existing draft!");
     });
 }
 
