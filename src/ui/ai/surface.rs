@@ -1038,6 +1038,19 @@ fn note_header(
                 n.editing = true;
                 *focus = Some(n.key);
             }
+            if n.collapsed
+                && turns
+                    .iter()
+                    .any(|(_, m)| m.status == RequestStatus::Pending)
+            {
+                ui.add(
+                    egui::Spinner::new()
+                        .size(16.)
+                        .color(AnnotationKind::Ai.color(ui)),
+                )
+                .accessible_name("Thinking")
+                .on_hover_text("Thinking…");
+            }
         });
     });
 }
@@ -1068,6 +1081,61 @@ fn toggle_reply(n: &mut LocalNote, focus: &mut Option<u64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collapsed_header_tracks_pending_replies_even_with_a_queued_follow_up() {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        kit::install_fonts(&ctx);
+        let mut state = State::default();
+        let chat = &mut state.chat_and_notes;
+        let key = chat.note(Location {
+            document: super::super::tests::document(),
+            lines: None,
+        });
+        for status in [
+            RequestStatus::Complete,
+            RequestStatus::Pending,
+            RequestStatus::Queued,
+        ] {
+            let id = chat.submit(Some(key), ComposerDraft::default());
+            chat.turn(id).unwrap().status = status;
+        }
+        let note = &mut chat.notes[0];
+        note.editing = false;
+        let mut turns: Vec<_> = chat.tool_tabs.chats[0]
+            .turns
+            .iter_mut()
+            .map(|m| (0, m))
+            .collect();
+        let indicators = |note: &mut LocalNote, turns: &[(usize, &mut ChatTurn)]| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                note_header(
+                    ui,
+                    note,
+                    kit::HoverActions::for_card(ui),
+                    turns,
+                    &mut None,
+                    &mut None,
+                );
+            });
+            out.textures_delta.clear();
+            out.platform_output
+                .accesskit_update
+                .as_ref()
+                .unwrap()
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == egui::Role::ProgressIndicator)
+                .count()
+        };
+        assert_eq!(indicators(note, &turns), 0);
+        note.collapsed = true;
+        assert_eq!(indicators(note, &turns), 1);
+        turns[1].1.status = RequestStatus::Complete;
+        assert_eq!(indicators(note, &turns), 0);
+    }
+
     #[test]
     fn source_scope_cannot_consume_a_model_name_suffix() {
         let mut state = State::default();

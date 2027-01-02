@@ -582,12 +582,11 @@ pub(super) fn select_fixture_model(ctx: &Context) {
 pub(super) fn ai_annotation_queue(
     ctx: &Context,
     model_display_name: &str,
+    pending: Option<&str>,
     questions: &[&str],
 ) -> u64 {
     with(ctx, |s| {
         s.chat_and_notes.tool_tabs.create();
-        // A synthetic pending chat turn holds the queue without starting a provider.
-        s.chat_and_notes.submit(None, ComposerDraft::default());
         let document = Document {
             repo: "/repo".into(),
             view: super::fixtures::view("cache.rs", ViewKind::File, 43, "load"),
@@ -606,6 +605,18 @@ pub(super) fn ai_annotation_queue(
         });
         if let Some(note) = s.chat_and_notes.notes.last_mut() {
             note.editing = false;
+            note.collapsed = pending.is_some();
+        }
+        // A synthetic pending turn holds the queue without starting a provider.
+        // Only link it to the annotation in the thinking example.
+        let active = s
+            .chat_and_notes
+            .submit(pending.map(|_| key), ComposerDraft::default());
+        if let Some(question) = pending
+            && let Some(turn) = s.chat_and_notes.turn(active)
+        {
+            turn.question = question.into();
+            model_display_name.clone_into(&mut turn.model_display_name);
         }
         for question in questions {
             let id = s.chat_and_notes.submit(
