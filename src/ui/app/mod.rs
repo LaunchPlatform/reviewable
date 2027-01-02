@@ -1941,6 +1941,7 @@ impl super::ReviewApp {
             open_path.as_deref(),
             &mut cmds,
         );
+        let document = events::overlay_bounds(ui, document);
         self.finish_ai(ui.ctx());
         if let Some(placement) = super::ai::take_settings(ui.ctx()) {
             cmds.push(events::page_command(

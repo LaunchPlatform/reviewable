@@ -52,6 +52,20 @@ use crate::ui::sidebar::SidebarRepo;
 use crate::ui::tab_bar::TabBarEvent;
 use crate::ui::tab_bar::TabBarLabels;
 
+fn minimap_edge(ui: &egui::Ui) -> egui::Id {
+    egui::Id::unique(("document-minimap-left", ui.ctx().viewport_id()))
+}
+
+/// Consume the rail measured this pass, including during the split animation.
+/// Views without a minimap use the full document width.
+pub(super) fn overlay_bounds(ui: &egui::Ui, mut document: egui::Rect) -> egui::Rect {
+    let id = minimap_edge(ui);
+    if let Some(left) = ui.data_mut(|data| data.remove_temp::<f32>(id)) {
+        document.max.x = left;
+    }
+    document
+}
+
 /// Draws the code mini-map rail and queues the jump, scroll, scrub, or cancel command.
 pub(in crate::ui) fn minimap(
     ui: &mut egui::Ui,
@@ -59,6 +73,9 @@ pub(in crate::ui) fn minimap(
     cache: &mut MinimapTextureCache,
     cmds: &mut Vec<Cmd>,
 ) {
+    let id = minimap_edge(ui);
+    let left = ui.max_rect().left();
+    ui.data_mut(|data| data.insert_temp(id, left));
     let Some(event) = crate::ui::minimap::show(ui, props, cache) else {
         return;
     };

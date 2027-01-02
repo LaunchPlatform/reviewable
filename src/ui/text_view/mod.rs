@@ -1530,16 +1530,11 @@ fn split_code_and_minimap(
         full_rect.left_top(),
         egui::pos2(split_x, full_rect.bottom()),
     );
-    // Keep the final hunk clickable above the floating mode buttons.
     let map_rect = egui::Rect::from_min_max(
         egui::pos2(split_x, full_rect.top()),
-        full_rect.right_bottom() - egui::vec2(0., super::document_modes::HEIGHT),
+        full_rect.right_bottom(),
     );
-    (
-        full_rect,
-        code_rect,
-        map_rect.is_positive().then_some(map_rect),
-    )
+    (full_rect, code_rect, Some(map_rect))
 }
 
 fn paint_minimap_rail(

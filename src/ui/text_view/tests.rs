@@ -3149,7 +3149,7 @@ fn minimap_renders_next_to_scrollbar_and_clicking_hunk_jumps_in_unified_and_spli
 }
 
 #[test]
-fn minimap_last_hunk_is_clickable_above_document_modes() {
+fn minimap_last_hunk_is_clickable_at_full_height() {
     use crate::ui::{Cmd, DiffMode};
     let diff = format!(
         "@@ -1,190 +1,200 @@\n{}{}",
@@ -3176,7 +3176,7 @@ fn minimap_last_hunk_is_clickable_above_document_modes() {
         wait_for_minimap(&mut app, &ctx);
         let _ = paint_center_cmds(&mut app, &ctx, screen, Vec::new(), time);
         let _ = paint_center_cmds(&mut app, &ctx, screen, Vec::new(), time + 0.6);
-        let pos = screen.right_bottom() - egui::vec2(24., crate::ui::document_modes::HEIGHT + 12.);
+        let pos = screen.right_bottom() - egui::vec2(24., 12.);
         let button = |pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,

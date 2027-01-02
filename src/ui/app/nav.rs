@@ -4210,13 +4210,16 @@ mod tests {
         let exit = icon("corners-in");
         let zen = icon("frame-corners");
         assert!(exit.bottom() < screen.bottom() && exit.top() > screen.bottom() - 60.);
-        assert!(exit.right() < dock_x && exit.left() > dock_x - 60.);
+        let code_right = app.code.viewport.unwrap().right();
+        assert!(code_right < dock_x);
+        assert!(exit.right() < code_right && exit.left() > code_right - 60.);
         assert!(zen.right() < exit.left() && (zen.center().y - exit.center().y).abs() < 2.);
         let hint = rects
             .iter()
             .find(|(text, _)| text.contains("press F to exit fullscreen"))
             .unwrap()
             .1;
+        assert!(hint.right() < code_right);
         assert!(hint.bottom() < exit.top() && (hint.right() - exit.right()).abs() < 16.);
         assert!(app.tool_dock.open, "Tool dock open state preserved");
         assert!((app.sidebar_width - 290.0).abs() < f32::EPSILON);
@@ -4292,7 +4295,9 @@ mod tests {
             "idle {dim}, fading {fading}, hovered {bright}"
         );
         let dock = app.dock_boundary_x.unwrap();
-        assert!(button.x < dock && button.x > dock - 60.);
+        let code_right = app.code.viewport.unwrap().right();
+        assert!(code_right < dock);
+        assert!(button.x < code_right && button.x > code_right - 60.);
         assert!(button.y > screen.bottom() - 100.);
         ctx.run_ui(pointer_click(screen, 1., button), |ui| app.paint_ui(ui))
             .drop_without_applying_deltas();
