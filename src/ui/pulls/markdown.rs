@@ -749,7 +749,7 @@ fn changed_link(
     } else {
         ui.add(egui::Label::new(job).wrap())
     };
-    response.on_hover_ui(|ui| {
+    crate::ui::copy_menu::selectable_tooltip(&response).show(|ui| {
         ui.set_max_width(460.);
         ui.horizontal(|ui| {
             if let Some((glyph, font)) = kit::phosphor_icon("link") {

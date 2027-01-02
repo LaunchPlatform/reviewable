@@ -333,6 +333,27 @@ fn is_label(ctx: &Context, id: Id) -> bool {
         .is_some_and(|r| r.sense.senses_click() && r.sense.senses_drag() && !r.sense.is_focusable())
 }
 
+/// Keep the selected text and its menu attached even when the pointer leaves
+/// the tooltip to reach a menu item. Other tooltips retain normal hover rules.
+pub(super) fn selectable_tooltip(response: &egui::Response) -> egui::Tooltip<'static> {
+    let ctx = &response.ctx;
+    if Popup::is_id_open(ctx, menu_id()) {
+        let anchor = ctx
+            .plugin_or_default::<Selections>()
+            .lock()
+            .0
+            .get(&ctx.viewport_id())
+            .and_then(|state| state.anchor);
+        if let Some(owner) = anchor.and_then(|id| ctx.read_response(id))
+            && owner.layer_id.order == egui::Order::Tooltip
+            && owner.layer_id.id == egui::Tooltip::tooltip_id(response.id, 0)
+        {
+            return egui::Tooltip::for_widget(response);
+        }
+    }
+    egui::Tooltip::for_enabled(response)
+}
+
 /// Call after the view so specialized menus get first choice.
 pub(super) fn show(ctx: &Context) {
     let selection = ctx.plugin_or_default::<Selections>();
@@ -349,12 +370,8 @@ pub(super) fn show(ctx: &Context) {
             .filter(|&id| state.owns(ctx, id))
     };
     let (Some(response), Some(text)) = (
-        target.and_then(|id| ctx.read_response(id)).or_else(|| {
-            // Moving to a lower item can dismiss the source tooltip. Its fixed-position
-            // menu can still use the settled selection and its own area as the anchor.
-            ctx.read_response(menu_id())
-                .filter(|r| open && r.layer_id.order == egui::Order::Tooltip)
-        }),
+        // Never anchor the menu to itself. That creates an accessibility cycle.
+        target.and_then(|id| ctx.read_response(id)),
         state.text.clone(),
     ) else {
         if open {
@@ -724,6 +741,7 @@ mod tests {
     #[test]
     fn selected_tooltip_text_has_a_reachable_context_menu() {
         let ctx = Context::default();
+        ctx.enable_accesskit();
         let mut time = 0.;
         let mut frame = |events: Vec<Event>| {
             time += if events.is_empty() { 0.5 } else { 0.02 };
@@ -735,7 +753,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    ui.label("Release notes").on_hover_ui(|ui| {
+                    super::selectable_tooltip(&ui.label("Release notes")).show(|ui| {
                         ui.add(egui::Label::new("stable").selectable(true));
                         ui.label("After");
                         ui.label("https://doc.rust-lang.org/beta/releases.html");
@@ -743,6 +761,12 @@ mod tests {
                     super::show(ui.ctx());
                 },
             );
+            for (id, node) in &out.platform_output.accesskit_update.as_ref().unwrap().nodes {
+                assert!(
+                    !node.children().contains(id),
+                    "menu must not own itself in the accessibility tree"
+                );
+            }
             out.textures_delta.clear();
             out
         };
@@ -776,7 +800,17 @@ mod tests {
             frame(vec![]);
         }
         let frame_after_move = frame(vec![]);
+        assert!(
+            text_rect(&frame_after_move, "stable").is_some(),
+            "the selected tooltip must stay open behind its menu"
+        );
         copy(&mut frame, &frame_after_move, "stable");
+        assert!(text_rect(&frame(vec![]), "Copy").is_none());
+        frame(vec![Event::PointerMoved(egui::pos2(500., 300.))]);
+        for _ in 0..5 {
+            frame(vec![]);
+        }
+        assert!(text_rect(&frame(vec![]), "stable").is_none());
     }
 
     #[test]
