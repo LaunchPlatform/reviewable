@@ -79,6 +79,14 @@ build cache under the Git directory for reuse. Storybook refreshes its last
 target when you omit the PR or branch and the source checkout is unchanged.
 Otherwise it follows the current branch or detached app preview.
 
+For faster repeat builds, install [sccache](https://github.com/mozilla/sccache)
+0.23 or newer on `PATH` and rerun `python -I scripts/preview.py --install`.
+The launcher shares compiled libraries across fresh worktrees, including
+incremental builds. Cargo still links the executable. Revisions that embed
+checkout paths may need to recompile. Without a compatible sccache, the
+launcher uses Cargo as usual. Setting `RUSTC_WRAPPER` or
+`CARGO_BUILD_RUSTC_WRAPPER` in the environment disables auto-detection.
+
 To [capture diagnostics](diagnostics.md#capture-one-run-for-sharing)
 for one preview, use a new file outside the checkout. Reinstall the launcher
 after updating `scripts/preview.py` so the local copy accepts `--log-file`.
