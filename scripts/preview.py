@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 import uuid
@@ -206,9 +207,16 @@ def storybook_checkout(gitdir, commit):
         except FileExistsError:
             continue
         break
-    checkout = busy / "src"
     try:
-        git("worktree", "add", "--detach", str(checkout), commit, capture=False)
+        # Cargo searches all ancestors for configuration. Keep the source outside
+        # the app checkout, even though the reusable build cache lives in Git.
+        checkout = Path(tempfile.mkdtemp(prefix="reviewable-story-"))
+        try:
+            git("worktree", "add", "--detach", str(checkout), commit, capture=False)
+        except BaseException:
+            if checkout.is_dir() and not any(checkout.iterdir()):
+                checkout.rmdir()
+            raise
         try:
             yield checkout, slot / "target"
         finally:
@@ -219,8 +227,25 @@ def storybook_checkout(gitdir, commit):
                 print(f"Kept Storybook checkout at {checkout}. Check git status there.",
                       file=sys.stderr)
     finally:
-        if not checkout.exists():
-            busy.rmdir()
+        busy.rmdir()
+
+
+def remember_storybook(state, selection):
+    """A concurrent Windows reader can briefly prevent replacing the file."""
+    pending = state.with_suffix(f".{uuid.uuid4().hex}.tmp")
+    try:
+        pending.write_text(json.dumps(selection), encoding="utf-8")
+        for attempt in range(3):
+            try:
+                pending.replace(state)
+                return
+            except PermissionError:
+                if attempt == 2:
+                    raise
+                time.sleep(0.05)
+    except OSError as error:
+        print(f"Could not save Storybook refresh target: {error}", file=sys.stderr)
+        pending.unlink(missing_ok=True)
 
 
 def launch_storybook(args, gitdir):
@@ -238,10 +263,8 @@ def launch_storybook(args, gitdir):
         label = identity(target, commit, github_repository(remote))
         print("STORYBOOK  " + label, flush=True)
         # Associate refresh with the unchanged source checkout, not the temporary HEAD.
-        pending = state.with_suffix(f".{uuid.uuid4().hex}.tmp")
-        pending.write_text(json.dumps({"commit": head, "branch": branch, "remote": remote,
-                                       "target": target}), encoding="utf-8")
-        pending.replace(state)
+        remember_storybook(state, {"commit": head, "branch": branch, "remote": remote,
+                                  "target": target})
         command = fast_command("storybook")
         command.extend(["--config", "env.REVIEWABLE_FAST='1'", "--features", "storybook",
                         "--target-dir", str(cache), "--"])

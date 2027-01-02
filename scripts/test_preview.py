@@ -219,6 +219,31 @@ class PreviewTests(unittest.TestCase):
         self.assertTrue(all(not cwd.exists() for cwd, _ in started))
         self.assertEqual(git(local, "worktree", "list", "--porcelain").count("worktree "), 1)
 
+    def test_storybook_ignores_app_cargo_config(self):
+        upstream = self.folder / "upstream"
+        local = self.folder / "local"
+        git(self.folder, "init", "-qb", "main", str(upstream))
+        commit(upstream, "main")
+        git(self.folder, "clone", "-q", str(upstream), str(local))
+        preview.ROOT = local
+        (local / ".cargo").mkdir()
+        (local / ".cargo/config.toml").write_text("invalid [")
+        with patch.object(subprocess, "call", return_value=0) as cargo:
+            run("--storybook", "main")
+            self.assertNotIn(local.resolve(), cargo.call_args.kwargs["cwd"].resolve().parents)
+
+    def test_locked_storybook_history_does_not_block_launch(self):
+        upstream = self.folder / "upstream"
+        local = self.folder / "local"
+        git(self.folder, "init", "-qb", "main", str(upstream))
+        commit(upstream, "main")
+        git(self.folder, "clone", "-q", str(upstream), str(local))
+        preview.ROOT = local
+        with patch.object(subprocess, "call", return_value=7), \
+                patch.object(Path, "replace", side_effect=PermissionError("file in use")):
+            self.assertEqual(run("--storybook", "main"), 7)
+        self.assertFalse(list((local / ".git").glob("storybook-target.*.tmp")))
+
     def test_bad_storybook_selection_never_switches(self):
         with patch.object(preview, "switch") as switch:
             for flags in (["--review"], ["--review", "--story", "Orphan"],
