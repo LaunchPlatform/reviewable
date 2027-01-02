@@ -4209,33 +4209,27 @@ mod tests {
         };
         let exit = icon("corners-in");
         let zen = icon("frame-corners");
-        let tab = rects
-            .iter()
-            .find(|(text, _)| text == "lib.rs diff")
-            .expect("active tab")
-            .1;
-        assert!(tab.right() < zen.left() && (tab.center().y - zen.center().y).abs() < 6.);
+        assert!(exit.bottom() < screen.bottom() && exit.top() > screen.bottom() - 60.);
         assert!(exit.right() < dock_x && exit.left() > dock_x - 60.);
         assert!(zen.right() < exit.left() && (zen.center().y - exit.center().y).abs() < 2.);
-        assert!(exit.bottom() < app.code.viewport.unwrap().top());
         let hint = rects
             .iter()
             .find(|(text, _)| text.contains("press F to exit fullscreen"))
             .unwrap()
             .1;
-        assert!(hint.top() > exit.bottom() && (hint.right() - exit.right()).abs() < 16.);
+        assert!(hint.bottom() < exit.top() && (hint.right() - exit.right()).abs() < 16.);
         assert!(app.tool_dock.open, "Tool dock open state preserved");
         assert!((app.sidebar_width - 290.0).abs() < f32::EPSILON);
         assert!((app.tool_dock_width - 370.0).abs() < f32::EPSILON);
 
-        // Clicking the toolbar button exits while the hint is visible. The next frame restores the three columns.
+        // Clicking the fullscreen icon exits while the hint is visible. The next frame restores the three columns.
         let mut output = ctx.run_ui(pointer_click(screen, 2.0, exit.center()), |ui| {
             app.paint_ui(ui);
         });
         output.textures_delta.clear();
         assert!(
             !app.is_fullscreen(),
-            "clicking the toolbar button leaves Fullscreen"
+            "clicking the fullscreen icon leaves Fullscreen"
         );
         let restored = egui::RawInput {
             screen_rect: Some(screen),
@@ -4249,7 +4243,63 @@ mod tests {
     }
 
     #[test]
-    fn clicking_the_fullscreen_hint_exits_without_opening_ask_ai() {
+    fn windowed_mode_icons_dim_in_place_and_still_enter_fullscreen() {
+        let mut app = test_app();
+        app.nav_mode = NavMode::Off;
+        app.tool_dock.open = true;
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 800.));
+        let glyph = crate::ui::kit::phosphor_icon("corners-out")
+            .unwrap()
+            .0
+            .to_string();
+        let mut frame = |time, pointer| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events: vec![egui::Event::PointerMoved(pointer)],
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            let icon = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == glyph => {
+                    Some((t.pos + t.galley.size() * 0.5, t.fallback_color.a()))
+                }
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+            icon
+        };
+        let away = screen.center();
+        let _ = frame(0., away);
+        let (button, idle) = frame(0.1, away).expect("windowed fullscreen button");
+        for i in 1..=8 {
+            let _ = frame(0.1 + f64::from(i) * 0.04, button);
+        }
+        let (hovered, bright) = frame(0.45, button).unwrap();
+        let (_, fading) = frame(0.48, away).unwrap();
+        for i in 1..=8 {
+            let _ = frame(0.48 + f64::from(i) * 0.04, away);
+        }
+        let (resting, dim) = frame(0.9, away).unwrap();
+        assert_eq!(button, hovered);
+        assert_eq!(resting, button);
+        assert_eq!(idle, dim);
+        assert!(
+            0 < dim && dim < fading && fading < bright,
+            "idle {dim}, fading {fading}, hovered {bright}"
+        );
+        let dock = app.dock_boundary_x.unwrap();
+        assert!(button.x < dock && button.x > dock - 60.);
+        assert!(button.y > screen.bottom() - 100.);
+        ctx.run_ui(pointer_click(screen, 1., button), |ui| app.paint_ui(ui))
+            .drop_without_applying_deltas();
+        assert!(app.is_fullscreen());
+        assert_eq!(app.nav_mode, NavMode::Off);
+    }
+
+    #[test]
+    fn clicking_the_fullscreen_hint_leaves_fullscreen() {
         let mut app = test_app();
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 800.));
@@ -4270,24 +4320,13 @@ mod tests {
             .find(|(text, _)| text.contains("press F to exit fullscreen"))
             .unwrap()
             .1;
-        let ask = rects
-            .iter()
-            .find(|(text, rect)| text.contains("Ask AI") && rect.intersects(hint))
-            .expect("hint covers Ask AI")
-            .1;
-        ctx.run_ui(
-            pointer_click(screen, 0.3, hint.intersect(ask).center()),
-            |ui| app.paint_ui(ui),
-        )
+        ctx.run_ui(pointer_click(screen, 0.3, hint.center()), |ui| {
+            app.paint_ui(ui);
+        })
         .drop_without_applying_deltas();
         assert!(
             !app.is_fullscreen(),
             "the hint itself should exit fullscreen"
-        );
-        let _ = paint_texts(&ctx, &mut app, 0.4);
-        assert!(
-            app.code.ai_annotations.is_empty(),
-            "click reached Ask AI behind the hint"
         );
     }
 

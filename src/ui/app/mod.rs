@@ -1194,19 +1194,6 @@ impl super::ReviewApp {
         }
     }
 
-    /// Keep floating progress inside the document area when the tool dock is visible.
-    fn fullscreen_anchor(&self, area: egui::Rect) -> egui::Rect {
-        if let Some(dock_x) = self.dock_boundary_x
-            && dock_x - area.left() > 8.0
-        {
-            return egui::Rect::from_min_max(area.left_top(), egui::pos2(dock_x, area.bottom()));
-        }
-        let widths =
-            layout::fullscreen_widths(area.width(), self.tool_dock_width, self.tool_dock_mode());
-        let center = workspace_rects(area, &widths).document;
-        if center.width() > 8.0 { center } else { area }
-    }
-
     fn paint_sidebar(
         &mut self,
         ui: &mut egui::Ui,
@@ -1233,7 +1220,7 @@ impl super::ReviewApp {
         metrics: &mut metrics::Pass,
         open_path: Option<&str>,
         cmds: &mut Vec<Cmd>,
-    ) -> Option<super::IdentHit> {
+    ) -> (Option<super::IdentHit>, egui::Rect) {
         let (scroll, pulse) = jump;
         let page = self.internal_page();
         let reviewing_file = matches!(
@@ -1253,14 +1240,12 @@ impl super::ReviewApp {
         } else {
             self.tool_dock_mode()
         };
-        // An expanded tool dock leaves no document column for the exit button.
-        let area =
-            if self.is_fullscreen() && matches!(tool_dock_mode, layout::ToolDockMode::Expanded) {
-                events::tab_bar(ui, self, cmds);
-                ui.available_rect_before_wrap()
-            } else {
-                area
-            };
+        // With no document column, leave room below the expanded panel for
+        // the fullscreen exit so it cannot obscure the chat composer.
+        let mut area = area;
+        if self.is_fullscreen() && matches!(tool_dock_mode, layout::ToolDockMode::Expanded) {
+            area.max.y -= super::document_modes::HEIGHT;
+        }
         let hide_sidebar = self.is_fullscreen() || self.sidebar_hidden;
         let widths = if hide_sidebar {
             layout::fullscreen_widths(area.width(), self.tool_dock_width, tool_dock_mode)
@@ -1307,7 +1292,7 @@ impl super::ReviewApp {
                 }
             }
             column_ui(ui, content, "col-center", |ui| {
-                events::tab_bar(ui, self, cmds);
+                events::tab_bar(ui, &self.tabs, cmds);
                 ui.push_id(self.tabs.active().id, |ui| {
                     events::internal_page(ui, page, self, cmds);
                 });
@@ -1315,7 +1300,7 @@ impl super::ReviewApp {
             if page_only {
                 metrics.document = start.elapsed();
                 ui.advance_cursor_after_rect(area);
-                return None;
+                return (None, content);
             }
             (None, None)
         } else {
@@ -1348,7 +1333,7 @@ impl super::ReviewApp {
             .map(crate::shell::symbol_name_from_node)
             .map(str::to_owned);
         self.paint_workspace_dividers(ui, area, &rects);
-        hit
+        (hit, rects.document)
     }
 
     fn paint_document_area(
@@ -1387,7 +1372,7 @@ impl super::ReviewApp {
         let nav_split_focus = self.nav_split_focus();
         let scroll_input = self.code_scroll_input(ui);
         column_ui(ui, rect, "col-center", |ui| {
-            events::tab_bar(ui, self, cmds);
+            events::tab_bar(ui, &self.tabs, cmds);
             let mut history = super::tab_bar::HistoryControls::new(&self.tabs);
             hit = super::text_view::paint_center(
                 ui,
@@ -1948,7 +1933,7 @@ impl super::ReviewApp {
             .as_ref()
             .is_some_and(|draft| draft.source == crate::shell::DraftSource::Zen);
         self.prepare_ai(ui.ctx());
-        let hit = self.paint_workspace(
+        let (hit, document) = self.paint_workspace(
             ui,
             area,
             jump,
@@ -1964,8 +1949,21 @@ impl super::ReviewApp {
             ));
         }
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
+        let anchor = if document.width() > 0. {
+            document
+        } else {
+            area
+        };
+        let show_modes = document.width() > 0. || fullscreen;
+        let mut map_area = area;
+        if show_modes {
+            events::document_modes(ui, anchor, self, &mut cmds);
+            map_area.max.y -= super::document_modes::HEIGHT;
+        }
         if fullscreen {
-            let anchor = self.fullscreen_anchor(area);
+            let mut anchor = anchor.intersect(map_area);
+            // Leave room above the buttons for the transient fullscreen hint.
+            anchor.max.y -= 36.;
             if let Some(progress) = self.active_background_progress() {
                 events::overlay_progress(ui, anchor, &progress, &mut cmds);
             } else if let Some(crate::shell::InternalPage::PullRequest(n)) = self.internal_page()
@@ -1983,7 +1981,7 @@ impl super::ReviewApp {
         {
             self.nav.finish_composing();
         }
-        self.paint_nav_map(ui, area, &mut cmds);
+        self.paint_nav_map(ui, map_area, &mut cmds);
         self.paint_command_panel(ui, &mut cmds);
         self.apply_frame_commands(ui, cmds);
         self.schedule_pending_progress_repaints(ui.ctx());
@@ -5768,7 +5766,7 @@ mod worker_progress_and_repaint_tests {
             .iter()
             .find(|(text, _)| text == &preview)
             .expect("Fullscreen keeps the preview visible");
-        assert!(badge.bottom() < fs_idle_viewport.top());
+        assert!(badge.top() > cancel_rect.bottom());
 
         // Clicking Cancel in the floating overlay aborts analysis and keeps viewport steady.
         let click_events = vec![

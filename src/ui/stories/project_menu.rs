@@ -384,34 +384,13 @@ impl Fixture {
         }
     }
 
-    fn buttons(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let event = document_modes::show(ui, &self.modes(ui));
-                self.handle_mode(event.as_ref());
-            });
-        });
+    fn buttons(&mut self, ui: &Ui) {
+        let event = document_modes::show(ui, ui.available_rect_before_wrap(), &self.modes(ui));
+        self.handle_mode(event.as_ref());
     }
 
     fn destination(&mut self, ui: &mut Ui) {
-        use crate::ui::tab_bar::{TabBarEvent, TabBarLabels};
-        let view = if self.ai.is_some() {
-            crate::shell::InternalPage::AiModels.snapshot()
-        } else {
-            let path = if self.markdown.is_some() {
-                "docs/review.md"
-            } else {
-                "src/cache.rs"
-            };
-            crate::ui::fixtures::view(path, crate::shell::ViewKind::Diff, 0, "")
-        };
-        let strip = crate::shell::TabStrip::new(view);
-        let labels = TabBarLabels::of(&strip);
-        if let Some(TabBarEvent::Mode(event)) =
-            crate::ui::tab_bar::show(ui, &labels.props(&strip), &self.modes(ui))
-        {
-            self.handle_mode(Some(&event));
-        }
+        self.buttons(ui);
         if let Some(ai) = &mut self.ai {
             ai.ui(ui);
         } else {

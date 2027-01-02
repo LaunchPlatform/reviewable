@@ -270,17 +270,37 @@ fn cli_install(ui: &mut egui::Ui, app: &crate::ui::ReviewApp, cmds: &mut Vec<Cmd
     }));
 }
 
-/// Draw the tab strip. History belongs to the document below it.
-pub(super) fn tab_bar(ui: &mut egui::Ui, app: &crate::ui::ReviewApp, cmds: &mut Vec<Cmd>) {
-    let labels = TabBarLabels::of(&app.tabs);
-    let props = labels.props(&app.tabs);
-    let modes = crate::ui::document_modes::Props {
+pub(super) fn document_modes(
+    ui: &egui::Ui,
+    area: egui::Rect,
+    app: &crate::ui::ReviewApp,
+    cmds: &mut Vec<Cmd>,
+) {
+    use crate::ui::document_modes::{self, Event, Props};
+    let props = Props {
         nav: app.nav_mode,
         has_repository: app.session.is_some(),
         fullscreen_since: app.is_fullscreen().then_some(app.fullscreen_started_at),
         preview: app.preview.as_deref(),
     };
-    tab_event(crate::ui::tab_bar::show(ui, &props, &modes), cmds);
+    if let Some(event) = document_modes::show(ui, area, &props) {
+        cmds.push(match event {
+            Event::Zen => Cmd::ToggleZen,
+            Event::Fullscreen => Cmd::ToggleFullscreen,
+            Event::About => Cmd::ToggleAbout,
+        });
+    }
+}
+
+/// Draw the tab strip. History belongs to the document below it.
+pub(in crate::ui) fn tab_bar(
+    ui: &mut egui::Ui,
+    tabs: &crate::shell::TabStrip,
+    cmds: &mut Vec<Cmd>,
+) {
+    let labels = TabBarLabels::of(tabs);
+    let props = labels.props(tabs);
+    tab_event(crate::ui::tab_bar::show(ui, &props), cmds);
 }
 
 pub(super) fn tab_event(event: Option<TabBarEvent>, cmds: &mut Vec<Cmd>) {
@@ -288,14 +308,6 @@ pub(super) fn tab_event(event: Option<TabBarEvent>, cmds: &mut Vec<Cmd>) {
         return;
     };
     cmds.push(match event {
-        TabBarEvent::Mode(event) => {
-            use crate::ui::document_modes::Event;
-            match event {
-                Event::Zen => Cmd::ToggleZen,
-                Event::Fullscreen => Cmd::ToggleFullscreen,
-                Event::About => Cmd::ToggleAbout,
-            }
-        }
         TabBarEvent::Back => Cmd::Back,
         TabBarEvent::Forward => Cmd::Forward,
         TabBarEvent::Earlier(index) => Cmd::SelectEarlier(index),

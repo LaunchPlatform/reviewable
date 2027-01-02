@@ -77,7 +77,6 @@ pub(super) fn stories() -> Vec<Story> {
 struct Fixture {
     strip: TabStrip,
     last: String,
-    modes: crate::ui::document_modes::Props<'static>,
 }
 
 impl Fixture {
@@ -85,27 +84,11 @@ impl Fixture {
         Self {
             strip,
             last: "none".to_owned(),
-            modes: crate::ui::document_modes::Props {
-                has_repository: true,
-                ..Default::default()
-            },
         }
     }
 
-    fn apply(&mut self, event: TabBarEvent, now: f64) {
-        use crate::ui::{NavMode, document_modes::Event};
+    fn apply(&mut self, event: TabBarEvent) {
         match event {
-            TabBarEvent::Mode(Event::Zen) => {
-                self.modes.nav = if self.modes.nav == NavMode::Zen {
-                    NavMode::Off
-                } else {
-                    NavMode::Zen
-                };
-            }
-            TabBarEvent::Mode(Event::Fullscreen) => {
-                self.modes.fullscreen_since = self.modes.fullscreen_since.is_none().then_some(now);
-            }
-            TabBarEvent::Mode(Event::About) => {}
             TabBarEvent::Back => drop(self.strip.go_back()),
             TabBarEvent::Forward => drop(self.strip.go_forward()),
             TabBarEvent::Earlier(index) => drop(self.strip.select_earlier(index)),
@@ -152,7 +135,7 @@ impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let labels = TabBarLabels::of(&self.strip);
         let mut history = crate::ui::tab_bar::HistoryControls::new(&self.strip);
-        let tab_event = crate::ui::tab_bar::show(ui, &labels.props(&self.strip), &self.modes);
+        let tab_event = crate::ui::tab_bar::show(ui, &labels.props(&self.strip));
         let current = &self.strip.active().view;
         if current.path.is_empty() {
             history.page(ui);
@@ -170,14 +153,9 @@ impl StoryState for Fixture {
                 None,
             );
         }
-        let keyboard_free = !ui.ctx().egui_wants_keyboard_input();
         let event = tab_event.or(history.event).or_else(|| {
             ui.input_mut(|input| {
-                if keyboard_free && input.consume_key(egui::Modifiers::NONE, egui::Key::F) {
-                    Some(TabBarEvent::Mode(
-                        crate::ui::document_modes::Event::Fullscreen,
-                    ))
-                } else if input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft) {
+                if input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft) {
                     Some(TabBarEvent::Back)
                 } else if input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight) {
                     Some(TabBarEvent::Forward)
@@ -188,7 +166,7 @@ impl StoryState for Fixture {
         });
         if let Some(event) = event {
             self.last = format!("{event:?}");
-            self.apply(event, ui.input(|i| i.time));
+            self.apply(event);
         }
         ui.add_space(12.0);
         if self.strip.can_back() || self.strip.can_forward() {
@@ -212,38 +190,4 @@ impl StoryState for Fixture {
             ));
         }
     }
-}
-
-#[test]
-fn typing_in_catalog_search_does_not_toggle_fullscreen() {
-    let ctx = egui::Context::default();
-    let mut fixture = Fixture::new(TabStrip::new(crate::shell::ViewSnapshot::blank()));
-    let mut search = String::new();
-    for events in [
-        vec![],
-        vec![
-            egui::Event::Key {
-                key: egui::Key::F,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            },
-            egui::Event::Text("f".into()),
-        ],
-    ] {
-        ctx.run_ui(
-            egui::RawInput {
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                ui.text_edit_singleline(&mut search).request_focus();
-                fixture.ui(ui);
-            },
-        )
-        .drop_without_applying_deltas();
-    }
-    assert_eq!(search, "f");
-    assert!(fixture.modes.fullscreen_since.is_none());
 }
