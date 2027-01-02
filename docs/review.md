@@ -28,7 +28,7 @@ Click a symbol to inspect it in the **Inspection panel**. Hover over a symbol fo
 - **Highlight a name.** Hover lights one binding. Pin a color and it stays on that symbol while you scroll.
 - **Minimap.** On a long file the change is a small mark. Click it to jump there.
 
-The viewer title shows the file type and, for files in the current comparison, the change status and available line counts. When space is tight, the title stays on one line. Hover the filename for the full path and change details. Hover the status to see its meaning and the previous path for a rename. Toggle **Zen** in the upper right beside the theme control, then choose **Full screen** or press F.
+The viewer title shows the file type and, for files in the current comparison, the change status and available line counts. When space is tight, the title stays on one line. Hover the filename for the full path and change details. Hover the status to see its meaning and the previous path for a rename. The two icons beside the theme control toggle **Zen mode** and **Fullscreen** independently. In fullscreen, both icons move to the bottom-right corner of the document, just left of the minimap when visible. To leave fullscreen, click the rightmost icon, click the temporary hint or press **F**.
 
 ## Trace a call
 

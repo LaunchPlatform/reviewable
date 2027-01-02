@@ -193,7 +193,6 @@ pub(super) struct PaintEnv<'a> {
     active_hunk_line: u32,
     /// `0.0..=1.0` arrival highlight on `active_hunk_line`. Zero means the flash has faded.
     hunk_flash: f32,
-    chrome: DocumentChrome,
     line_wrap: LineWrap,
     wrap: wrap::WrapPlan,
     metrics: crate::ui::appearance::CodeMetrics,
@@ -208,8 +207,6 @@ pub(super) enum DocumentChrome {
     #[default]
     Patch,
     ReviewFile,
-    /// Diff or file rows alone. Fullscreen uses this.
-    Code,
 }
 
 pub(super) struct DocumentPaint<'a> {
@@ -349,9 +346,7 @@ fn paint_center_body(
 
                 return None;
             }
-            if env.chrome != DocumentChrome::Code
-                && let Some(note) = parsed.note
-            {
+            if let Some(note) = parsed.note {
                 ui.label(note);
             }
             let diff_layout = if mode == DiffMode::Split {
@@ -488,9 +483,7 @@ fn preview_header(
     change: Option<&crate::git::ChangedFile>,
     code: &mut CodeState,
 ) -> bool {
-    if chrome != DocumentChrome::Code
-        && let Some(super::ai::quotes::Restore { y }) = super::ai::quotes::take_preview(ui.ctx())
-    {
+    if let Some(super::ai::quotes::Restore { y }) = super::ai::quotes::take_preview(ui.ctx()) {
         if y.is_some() != code.preview.active(center) {
             code.preview.toggle(center);
         }
@@ -501,9 +494,8 @@ fn preview_header(
     let mut linked = code.preview.linked;
     let toggle = super::pulls::file_preview::Preview::supported(center)
         .then_some((&mut active, &mut linked));
-    if chrome != DocumentChrome::Code
-        && let Some(super::ai::widgets::ToolbarEvent::Ask) =
-            paint_center_header(ui, history, center, mode, chrome, toggle, change)
+    if let Some(super::ai::widgets::ToolbarEvent::Ask) =
+        paint_center_header(ui, history, center, mode, chrome, toggle, change)
     {
         super::ai::whole(ui.ctx());
     }
@@ -638,7 +630,6 @@ fn paint_document(
         prior_viewport,
         active_hunk_line,
         hunk_flash,
-        chrome,
         line_wrap: view.line_wrap,
         wrap: wrap::WrapPlan::scroll(),
         metrics: crate::ui::appearance::code_metrics(ui.ctx()),

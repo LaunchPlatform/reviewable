@@ -17,6 +17,7 @@ mod command_panel;
 mod commit_graph;
 mod commits;
 mod copy_menu;
+mod document_modes;
 mod drop_overlay;
 mod file_icons;
 pub mod find;
@@ -183,6 +184,7 @@ pub struct ReviewApp {
     nav_mode: NavMode,
     pan_keys: text_view::PanKeys,
     fullscreen: Fullscreen,
+    fullscreen_started_at: f64,
     /// Soft wrap for source lines wider than the code pane.
     line_wrap: text_view::LineWrap,
     os_fullscreen: OsFullscreenSync,

@@ -112,6 +112,7 @@ The new fades use the theme animation duration capped at 140 ms. Setting it to z
 | Review thread (`inline_annotations::thread::show`) | `Controls`, body and replies | Collapse, expand, resolve, reopen | Upstream comments, Pending GitHub review |
 | PR stack (`pulls::view::stack`) | `State`, `Pull`, `Details` | Open a sibling PR inside Reviewable, even if absent from the open list. Ctrl/Cmd-click or middle-click opens a new tab. | PR stack → Open dependencies, Merged dependency, After merge, Long titles and draft |
 | PR review (`pulls::view::review_panel`) | `State`, `Details` | `Summary`, `SetVerdict`, `SubmitReview` | Pending GitHub review |
+| Document modes (`document_modes::show`) | Fullscreen document bounds excluding the minimap and `Props` | Toggle Zen mode, exit fullscreen, open About in a preview build | Fullscreen exit hint |
 | Project menu (`project_menu::show`) | `Header` | Browse, reload, open recent, go to, open page, toggle Zen and full screen, change theme | Review toolbar, Commands and recent projects, Zen toolbar, Open project |
 | Folder picker (`folder_picker::show`) | `FolderPickerProps { folder, pending_label, loading }` | `FolderPickerEvent::{Up, Enter, Choose, Cancel, Close}` | Home folder; Empty folder; Unreadable folder; Long listing; Loading folder |
 | Drop overlay (`drop_overlay::show`) | `DropOverlayProps { rect, preview }` | none (overlay only) | Folder; Unknown path; Not a folder; Multiple items |

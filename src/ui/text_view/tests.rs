@@ -2358,7 +2358,6 @@ fn paint_marked_row(
         prior_viewport: None,
         active_hunk_line: 0,
         hunk_flash: 0.0,
-        chrome: super::DocumentChrome::Full,
         line_wrap: super::LineWrap::Scroll,
         wrap: super::wrap::WrapPlan::scroll(),
         metrics: crate::ui::appearance::CodeMetrics::default(),
@@ -2859,7 +2858,6 @@ fn with_paint_env(ui: &mut egui::Ui, paint: impl FnOnce(&mut egui::Ui, &mut supe
         prior_viewport: None,
         active_hunk_line: 0,
         hunk_flash: 0.0,
-        chrome: super::DocumentChrome::Full,
         line_wrap: super::LineWrap::Scroll,
         wrap: super::wrap::WrapPlan::scroll(),
         metrics: crate::ui::appearance::CodeMetrics::default(),
@@ -3148,6 +3146,55 @@ fn minimap_renders_next_to_scrollbar_and_clicking_hunk_jumps_in_unified_and_spli
     }
     assert!(app.hunk_at > 0);
     assert!(app.session.as_ref().and_then(|s| s.scroll_row).is_some());
+}
+
+#[test]
+fn minimap_last_hunk_is_clickable_at_full_height() {
+    use crate::ui::{Cmd, DiffMode};
+    let diff = format!(
+        "@@ -1,190 +1,200 @@\n{}{}",
+        " context\n".repeat(190),
+        "+added\n".repeat(10)
+    );
+    let mut app = crate::ui::ReviewApp::new(None);
+    let mut session = crate::ui::fixtures::file_session(
+        "/tmp/reviewable-minimap-end".into(),
+        crate::symbols::SymbolIndex::default(),
+        "src/lib.rs",
+        "fn main() {}\n",
+    );
+    session.center = crate::ui::SourceDocument::diff(
+        "src/lib.rs".to_owned(),
+        crate::diff::parse_unified(&diff),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    app.session = Some(session);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 500.));
+    for (mode, time) in [(DiffMode::Unified, 0.), (DiffMode::Split, 1.)] {
+        app.diff_mode = mode;
+        wait_for_minimap(&mut app, &ctx);
+        let _ = paint_center_cmds(&mut app, &ctx, screen, Vec::new(), time);
+        let _ = paint_center_cmds(&mut app, &ctx, screen, Vec::new(), time + 0.6);
+        let pos = screen.right_bottom() - egui::vec2(24., 12.);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let cmds = paint_center_cmds(
+            &mut app,
+            &ctx,
+            screen,
+            vec![egui::Event::PointerMoved(pos), button(true), button(false)],
+            time + 0.7,
+        );
+        assert!(
+            cmds.iter().any(|cmd| matches!(cmd, Cmd::RevealHunk { .. })),
+            "{mode:?}"
+        );
+    }
 }
 
 #[test]

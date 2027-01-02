@@ -4,7 +4,7 @@ use crate::git::{ChangedFile, FileStat};
 use crate::settings::ThemeChoice;
 use crate::ui::inline_annotations::thread::{green, red};
 use crate::ui::kit::accent;
-use crate::ui::{DiffMode, NavMode, ai::widgets, folder_picker, project_menu};
+use crate::ui::{DiffMode, NavMode, ai::widgets, document_modes, folder_picker, project_menu};
 use egui::{RichText, Ui};
 use std::path::{Path, PathBuf};
 
@@ -12,6 +12,13 @@ const GROUP: &str = "Project menu";
 
 pub(super) fn stories() -> Vec<Story> {
     vec![
+        Story {
+            folder: "Components/Navigation",
+            tags: &["commands"],
+            group: "Document modes",
+            name: "Fullscreen exit hint",
+            make: || Box::new(Fixture::new(Surface::Fullscreen)),
+        },
         Story {
             folder: "Components/Navigation",
             tags: &["commands"],
@@ -85,6 +92,7 @@ enum Surface {
 
 struct Fixture {
     surface: Surface,
+    fullscreen_since: Option<f64>,
     ai: Option<Box<super::ai::Example>>,
     project: PathBuf,
     mode: DiffMode,
@@ -115,6 +123,7 @@ impl Fixture {
     fn new(surface: Surface) -> Self {
         Self {
             surface,
+            fullscreen_since: None,
             ai: None,
             project: CURRENT.into(),
             mode: DiffMode::Unified,
@@ -225,18 +234,9 @@ impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut Ui) {
         use egui::ThemePreference;
         use project_menu::{Menu, View};
+        self.fullscreen_key(ui);
         if self.surface == Surface::Fullscreen {
-            if ui.button("Exit fullscreen (F)").clicked()
-                || (!ui.ctx().egui_wants_keyboard_input()
-                    && project_menu::take_key(ui.ctx(), egui::Modifiers::NONE, egui::Key::F))
-            {
-                self.surface = Surface::Review;
-            }
-            if let Some(ai) = &mut self.ai {
-                ai.ui(ui);
-            } else {
-                self.content(ui);
-            }
+            self.destination(ui);
             return;
         }
         let theme = match ui.ctx().options(|o| o.theme_preference) {
@@ -305,14 +305,8 @@ impl StoryState for Fixture {
                 View::Sidebar => self.sidebar = !self.sidebar,
                 View::ToolPanels => self.tool_panels = !self.tool_panels,
             },
-            Some(project_menu::Event::Fullscreen) => self.surface = Surface::Fullscreen,
-            Some(project_menu::Event::Zen) => {
-                self.nav = if self.nav == NavMode::Zen {
-                    NavMode::Off
-                } else {
-                    NavMode::Zen
-                };
-            }
+            Some(project_menu::Event::Fullscreen) => self.toggle_fullscreen(),
+            Some(project_menu::Event::Zen) => self.toggle_zen(),
             Some(project_menu::Event::Page(crate::shell::InternalPage::AiModels, _)) => {
                 self.ai = Some(Box::default());
             }
@@ -328,11 +322,7 @@ impl StoryState for Fixture {
             }),
             _ => {}
         }
-        if let Some(ai) = &mut self.ai {
-            ai.ui(ui);
-        } else {
-            self.document(ui);
-        }
+        self.destination(ui);
         if self.surface == Surface::Picker {
             self.picker(ui);
         }
@@ -340,8 +330,54 @@ impl StoryState for Fixture {
 }
 
 impl Fixture {
+    fn toggle_zen(&mut self) {
+        self.nav = if self.nav == NavMode::Zen {
+            NavMode::Off
+        } else {
+            NavMode::Zen
+        };
+    }
+
+    fn fullscreen_key(&mut self, ui: &Ui) {
+        if !ui.ctx().egui_wants_keyboard_input()
+            && project_menu::take_key(ui.ctx(), egui::Modifiers::NONE, egui::Key::F)
+        {
+            self.toggle_fullscreen();
+        }
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        self.fullscreen_since = None;
+        self.surface = if self.surface == Surface::Fullscreen {
+            Surface::Review
+        } else {
+            Surface::Fullscreen
+        };
+    }
+
+    fn destination(&mut self, ui: &mut Ui) {
+        if self.surface == Surface::Fullscreen {
+            let props = document_modes::Props {
+                nav: self.nav,
+                fullscreen_since: *self
+                    .fullscreen_since
+                    .get_or_insert_with(|| ui.input(|i| i.time)),
+                preview: None,
+            };
+            match document_modes::show(ui, ui.available_rect_before_wrap(), &props) {
+                Some(document_modes::Event::Zen) => self.toggle_zen(),
+                Some(document_modes::Event::Fullscreen) => self.toggle_fullscreen(),
+                _ => {}
+            }
+        }
+        if let Some(ai) = &mut self.ai {
+            ai.ui(ui);
+        } else {
+            self.document(ui);
+        }
+    }
+
     fn document(&mut self, ui: &mut Ui) {
-        ui.separator();
         ui.scope(|ui| {
             widgets::style(ui);
             let mut change = ChangedFile {
@@ -368,10 +404,11 @@ impl Fixture {
                 notice: "",
                 change: Some(&change),
             };
+            let mut controls = crate::ui::tab_bar::HistoryControls::default();
             widgets::document_toolbar(
                 ui,
                 &props,
-                &mut crate::ui::tab_bar::HistoryControls::default(),
+                &mut controls,
                 Some(&mut self.mode),
                 self.markdown
                     .as_mut()
@@ -479,4 +516,25 @@ fn fullscreen_story_leaves_f_to_focused_inputs() {
     }
     assert_eq!(text, "f");
     assert!(fixture.surface == Surface::Fullscreen);
+}
+
+#[test]
+fn fullscreen_hint_story_accepts_the_advertised_shortcut() {
+    let ctx = egui::Context::default();
+    let mut story = Fixture::new(Surface::Fullscreen);
+    ctx.run_ui(
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::F,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |ui| story.ui(ui),
+    )
+    .drop_without_applying_deltas();
+    assert!(story.surface == Surface::Review);
 }

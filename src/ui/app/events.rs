@@ -52,6 +52,20 @@ use crate::ui::sidebar::SidebarRepo;
 use crate::ui::tab_bar::TabBarEvent;
 use crate::ui::tab_bar::TabBarLabels;
 
+fn minimap_edge(ui: &egui::Ui) -> egui::Id {
+    egui::Id::unique(("document-minimap-left", ui.ctx().viewport_id()))
+}
+
+/// Consume the rail measured this pass, including during the split animation.
+/// Views without a minimap use the full document width.
+pub(super) fn overlay_bounds(ui: &egui::Ui, mut document: egui::Rect) -> egui::Rect {
+    let id = minimap_edge(ui);
+    if let Some(left) = ui.data_mut(|data| data.remove_temp::<f32>(id)) {
+        document.max.x = left;
+    }
+    document
+}
+
 /// Draws the code mini-map rail and queues the jump, scroll, scrub, or cancel command.
 pub(in crate::ui) fn minimap(
     ui: &mut egui::Ui,
@@ -59,6 +73,9 @@ pub(in crate::ui) fn minimap(
     cache: &mut MinimapTextureCache,
     cmds: &mut Vec<Cmd>,
 ) {
+    let id = minimap_edge(ui);
+    let left = ui.max_rect().left();
+    ui.data_mut(|data| data.insert_temp(id, left));
     let Some(event) = crate::ui::minimap::show(ui, props, cache) else {
         return;
     };
@@ -268,6 +285,27 @@ fn cli_install(ui: &mut egui::Ui, app: &crate::ui::ReviewApp, cmds: &mut Vec<Cmd
         CliInstallEvent::Refresh => crate::ui::CliAction::Refresh,
         CliInstallEvent::Cancel => crate::ui::CliAction::Cancel,
     }));
+}
+
+pub(super) fn document_modes(
+    ui: &egui::Ui,
+    area: egui::Rect,
+    app: &crate::ui::ReviewApp,
+    cmds: &mut Vec<Cmd>,
+) {
+    use crate::ui::document_modes::{self, Event, Props};
+    let props = Props {
+        nav: app.nav_mode,
+        fullscreen_since: app.fullscreen_started_at,
+        preview: app.preview.as_deref(),
+    };
+    if let Some(event) = document_modes::show(ui, area, &props) {
+        cmds.push(match event {
+            Event::Zen => Cmd::ToggleZen,
+            Event::Fullscreen => Cmd::ToggleFullscreen,
+            Event::About => Cmd::ToggleAbout,
+        });
+    }
 }
 
 /// Draw the tab strip. History belongs to the document below it.

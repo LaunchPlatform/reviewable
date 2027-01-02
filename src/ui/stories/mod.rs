@@ -273,6 +273,7 @@ fn group_icon(group: &str) -> &'static str {
         "Quote pills" => "quotes",
         "File icons" => "files",
         "Sidebar" => "sidebar",
+        "Document modes" => "frame-corners",
         "Project menu" => "list",
         "Pull requests" => "git-pull-request",
         "Markdown" => "markdown-logo",

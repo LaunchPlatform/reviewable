@@ -206,6 +206,7 @@ impl super::ReviewApp {
             nav_mode: super::NavMode::Off,
             pan_keys: super::text_view::PanKeys::default(),
             fullscreen: super::Fullscreen::Off,
+            fullscreen_started_at: 0.,
             line_wrap: super::text_view::LineWrap::Scroll,
             os_fullscreen: super::OsFullscreenSync::Idle,
             nav: super::nav::NavState::new(),
@@ -1193,22 +1194,6 @@ impl super::ReviewApp {
         }
     }
 
-    /// Code column while Fullscreen is active. The exit chip anchors to its
-    /// lower-right, and the progress pill sits just above that chip, so neither covers
-    /// the tool dock or the floating scope headers at the top of the code.
-    /// When a tool panel is expanded it covers the window, and the anchor is the whole area.
-    fn fullscreen_anchor(&self, area: egui::Rect) -> egui::Rect {
-        if let Some(dock_x) = self.dock_boundary_x
-            && dock_x - area.left() > 8.0
-        {
-            return egui::Rect::from_min_max(area.left_top(), egui::pos2(dock_x, area.bottom()));
-        }
-        let widths =
-            layout::fullscreen_widths(area.width(), self.tool_dock_width, self.tool_dock_mode());
-        let center = workspace_rects(area, &widths).document;
-        if center.width() > 8.0 { center } else { area }
-    }
-
     fn paint_sidebar(
         &mut self,
         ui: &mut egui::Ui,
@@ -1235,7 +1220,7 @@ impl super::ReviewApp {
         metrics: &mut metrics::Pass,
         open_path: Option<&str>,
         cmds: &mut Vec<Cmd>,
-    ) -> Option<super::IdentHit> {
+    ) -> (Option<super::IdentHit>, egui::Rect) {
         let (scroll, pulse) = jump;
         let page = self.internal_page();
         let reviewing_file = matches!(
@@ -1255,6 +1240,12 @@ impl super::ReviewApp {
         } else {
             self.tool_dock_mode()
         };
+        // With no document column, leave room below the expanded panel for
+        // the fullscreen exit so it cannot obscure the chat composer.
+        let mut area = area;
+        if self.is_fullscreen() && matches!(tool_dock_mode, layout::ToolDockMode::Expanded) {
+            area.max.y -= super::document_modes::HEIGHT;
+        }
         let hide_sidebar = self.is_fullscreen() || self.sidebar_hidden;
         let widths = if hide_sidebar {
             layout::fullscreen_widths(area.width(), self.tool_dock_width, tool_dock_mode)
@@ -1309,7 +1300,7 @@ impl super::ReviewApp {
             if page_only {
                 metrics.document = start.elapsed();
                 ui.advance_cursor_after_rect(area);
-                return None;
+                return (None, content);
             }
             (None, None)
         } else {
@@ -1342,7 +1333,7 @@ impl super::ReviewApp {
             .map(crate::shell::symbol_name_from_node)
             .map(str::to_owned);
         self.paint_workspace_dividers(ui, area, &rects);
-        hit
+        (hit, rects.document)
     }
 
     fn paint_document_area(
@@ -1379,12 +1370,9 @@ impl super::ReviewApp {
         let nav_line_pulse = self.active_nav_line_pulse(ui.ctx());
         let pulse = pulse.max(self.line_border_arrival(ui.ctx()));
         let nav_split_focus = self.nav_split_focus();
-        let chrome = self.center_chrome();
         let scroll_input = self.code_scroll_input(ui);
         column_ui(ui, rect, "col-center", |ui| {
-            if chrome == super::text_view::DocumentChrome::Full {
-                events::tab_bar(ui, &self.tabs, cmds);
-            }
+            events::tab_bar(ui, &self.tabs, cmds);
             let mut history = super::tab_bar::HistoryControls::new(&self.tabs);
             hit = super::text_view::paint_center(
                 ui,
@@ -1434,7 +1422,7 @@ impl super::ReviewApp {
                         draft_focus: &mut self.inline_draft_flags.draft_focus,
                     },
                     hover_bar: self.hover.as_ref().and_then(|hover| hover.bar),
-                    chrome,
+                    chrome: super::text_view::DocumentChrome::Full,
                     line_wrap: self.line_wrap,
                 },
             );
@@ -1464,15 +1452,6 @@ impl super::ReviewApp {
         let index = session.index_for(pane)?;
         let file = session.source_path(pane, &hit.file);
         index.symbol_address(file, hit.line?, hit.column?, &hit.name)
-    }
-
-    /// Fullscreen is the code rows alone. Every other layout keeps the tabs and diff header.
-    fn center_chrome(&self) -> super::text_view::DocumentChrome {
-        if self.is_fullscreen() {
-            super::text_view::DocumentChrome::Code
-        } else {
-            super::text_view::DocumentChrome::Full
-        }
     }
 
     fn paint_workspace_dividers(
@@ -1954,7 +1933,7 @@ impl super::ReviewApp {
             .as_ref()
             .is_some_and(|draft| draft.source == crate::shell::DraftSource::Zen);
         self.prepare_ai(ui.ctx());
-        let hit = self.paint_workspace(
+        let (hit, document) = self.paint_workspace(
             ui,
             area,
             jump,
@@ -1962,6 +1941,7 @@ impl super::ReviewApp {
             open_path.as_deref(),
             &mut cmds,
         );
+        let document = events::overlay_bounds(ui, document);
         self.finish_ai(ui.ctx());
         if let Some(placement) = super::ai::take_settings(ui.ctx()) {
             cmds.push(events::page_command(
@@ -1970,17 +1950,26 @@ impl super::ReviewApp {
             ));
         }
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
+        let mut map_area = area;
         if fullscreen {
-            let anchor = self.fullscreen_anchor(area);
-            let chip = self.paint_fullscreen_chip(ui, anchor, &mut cmds);
+            let anchor = if document.width() > 0. {
+                document
+            } else {
+                area
+            };
+            if self.picker.is_none() && self.about == super::AboutState::Closed {
+                events::document_modes(ui, anchor, self, &mut cmds);
+                map_area.max.y -= super::document_modes::HEIGHT;
+            }
+            let mut anchor = anchor.intersect(map_area);
+            // Leave room above the buttons for the transient fullscreen hint.
+            anchor.max.y -= 36.;
             if let Some(progress) = self.active_background_progress() {
-                let above = Self::anchor_above_chip(anchor, chip);
-                events::overlay_progress(ui, above, &progress, &mut cmds);
+                events::overlay_progress(ui, anchor, &progress, &mut cmds);
             } else if let Some(crate::shell::InternalPage::PullRequest(n)) = self.internal_page()
                 && self.pulls.has_cleanup_notice(n)
             {
-                let above = Self::anchor_above_chip(anchor, chip);
-                events::overlay_cleanup(ui, above, &self.pulls, n, &mut cmds);
+                events::overlay_cleanup(ui, anchor, &self.pulls, n, &mut cmds);
             }
         }
         self.mirror_composer_mode_to_nav();
@@ -1992,7 +1981,7 @@ impl super::ReviewApp {
         {
             self.nav.finish_composing();
         }
-        self.paint_nav_map(ui, area, &mut cmds);
+        self.paint_nav_map(ui, map_area, &mut cmds);
         self.paint_command_panel(ui, &mut cmds);
         self.apply_frame_commands(ui, cmds);
         self.schedule_pending_progress_repaints(ui.ctx());
