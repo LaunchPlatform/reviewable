@@ -387,7 +387,7 @@ impl ChatAnnotation<'_> {
                     );
                 },
             );
-            ui.add(egui::Label::new(self.question).wrap());
+            user_question(ui, self.question);
             if !matches!(disclosure, Some(Collapsed(true))) {
                 ui.add(egui::Separator::default().spacing(1.));
             }
@@ -541,36 +541,27 @@ pub(in crate::ui) fn pending_reply(ui: &mut Ui) {
     });
 }
 
-pub(super) fn question_frame(ui: &Ui) -> Frame {
-    Frame::new()
-        .inner_margin(12)
-        .corner_radius(10)
-        .fill(ui.visuals().widgets.inactive.bg_fill)
-}
-
-pub(in crate::ui) fn inline_question(ui: &mut Ui, question: &str) {
+pub(super) fn question_block<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
     let color = accent(ui);
-    let row = Frame::new()
+    let block = Frame::new()
         .fill(color.gamma_multiply(0.075))
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(RichText::new(question).size(14.).color(color)).wrap());
-        })
-        .response;
-    ui.painter().vline(
-        row.rect.left() + 1.,
-        row.rect.y_range(),
-        Stroke::new(2., color),
-    );
+            content(ui)
+        });
+    let rect = block.response.rect;
+    ui.painter()
+        .vline(rect.left() + 1., rect.y_range(), Stroke::new(2., color));
+    block.inner
 }
 
-pub(in crate::ui) fn bubble(ui: &mut Ui, question: &str) {
-    ui.with_layout(Layout::top_down(Align::Max), |ui| {
-        question_frame(ui).show(ui, |ui| {
-            ui.add(egui::Label::new(question).halign(Align::LEFT).wrap());
-        });
-    });
+pub(super) fn question_label(ui: &Ui, question: &str) -> egui::Label {
+    egui::Label::new(RichText::new(question).size(14.).color(accent(ui)))
+}
+
+pub(in crate::ui) fn user_question(ui: &mut Ui, question: &str) {
+    question_block(ui, |ui| ui.add(question_label(ui, question).wrap()));
 }
 
 pub(in crate::ui) fn title_bar(

@@ -2200,13 +2200,13 @@ fn narrowing_chat_keeps_the_reader_on_the_same_turn() {
 }
 
 #[test]
-fn pasted_json_lines_share_a_left_margin_in_a_right_aligned_question() {
+fn pasted_json_lines_share_a_left_margin_in_a_left_aligned_question() {
     let question = "Return this JSON:\n```json\n{\n  \"name\": \"&str\"\n}\n```";
     let ctx = egui::Context::default();
     let mut center = 0.;
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         center = ui.max_rect().center().x;
-        super::widgets::bubble(ui, question);
+        super::widgets::user_question(ui, question);
     });
     output.textures_delta.clear();
     let text = output
@@ -2217,7 +2217,7 @@ fn pasted_json_lines_share_a_left_margin_in_a_right_aligned_question() {
             _ => None,
         })
         .unwrap();
-    assert!(text.visual_bounding_rect().left() > center);
+    assert!(text.visual_bounding_rect().left() < center);
     let rows = &text.galley.rows;
     assert_eq!(rows.len(), 6);
     for row in rows {

@@ -44,20 +44,24 @@ pub(in crate::ui) fn queued<'a>(
                         if let Some(value) = edit {
                             action = editor(ui, id, value).or(action);
                         } else {
-                            ui.horizontal(|ui| {
+                            super::question_block(ui, |ui| {
                                 let actions = HoverActions::for_card(ui);
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    action = controls(ui, actions, id).or(action);
-                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                question.lines().next().unwrap_or_default(),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(question);
-                                    });
-                                });
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(ui.available_width(), kit::COMPACT_SIZE),
+                                    Layout::right_to_left(Align::Center),
+                                    |ui| {
+                                        action = controls(ui, actions, id).or(action);
+                                        ui.with_layout(
+                                            Layout::left_to_right(Align::Center),
+                                            |ui| {
+                                                let first =
+                                                    question.lines().next().unwrap_or_default();
+                                                ui.add(super::question_label(ui, first).truncate())
+                                                    .on_hover_text(question);
+                                            },
+                                        );
+                                    },
+                                );
                             });
                         }
                     });
@@ -122,7 +126,7 @@ impl Row<'_> {
             return editor(ui, self.id, value);
         }
         let actions = HoverActions::for_card(ui);
-        super::inline_question(ui, self.question);
+        super::user_question(ui, self.question);
         ui.horizontal(|ui| {
             ui.weak("Queued");
             controls(ui, actions, self.id)

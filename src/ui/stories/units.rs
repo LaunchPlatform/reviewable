@@ -233,7 +233,7 @@ impl StoryState for InlineQuestion {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.text_edit_multiline(&mut self.0);
         ui.set_max_width(ui.available_width().min(340.));
-        crate::ui::ai::widgets::inline_question(ui, &self.0);
+        crate::ui::ai::widgets::user_question(ui, &self.0);
     }
 }
 
@@ -266,7 +266,7 @@ impl StoryState for Question {
                 .inner
                 .is_some();
         } else {
-            crate::ui::ai::widgets::bubble(ui, &self.text);
+            crate::ui::ai::widgets::user_question(ui, &self.text);
         }
         if self.visited {
             ui.monospace("cache.rs:43    let cache_id = key.name;");

@@ -7,7 +7,9 @@ use crate::ui::{call_path::CallPathView, fixtures};
 use egui::{Align, Color32, Frame, Layout, ScrollArea, Ui, vec2};
 
 mod inspection;
-use crate::ui::ai::widgets::{Chat, ChatAnnotation, ToolTab, ToolTabs, Transcript, answer, bubble};
+use crate::ui::ai::widgets::{
+    Chat, ChatAnnotation, ToolTab, ToolTabs, Transcript, answer, user_question,
+};
 use crate::ui::{
     ai::motion::Motion,
     tool_dock::{self as dock, DockTool, ToolDockEvent, ToolDockState},
@@ -302,7 +304,7 @@ impl Preview {
                 match i {
                     0 => self.event(ui),
                     1 => {
-                        bubble(ui, "When does the parser run?");
+                        user_question(ui, "When does the parser run?");
                         ui.label("A cache miss falls through to parse(id) on line 45.");
                     }
                     _ => {}
@@ -328,7 +330,7 @@ impl Preview {
                                 .inner
                                 .is_some();
                         } else {
-                            bubble(ui, &turn.question);
+                            user_question(ui, &turn.question);
                             ui.label(ANSWER);
                         }
                     })
@@ -535,7 +537,7 @@ impl Preview {
                 self.reveal_chat = true;
             }
             Collapsed(self.inline.collapsed).show_body(ui, |ui| {
-                crate::ui::ai::widgets::inline_question(ui, super::QUESTION);
+                user_question(ui, super::QUESTION);
                 ui.scope(|ui| {
                     super::thread::body_text(ui, EXPLANATION);
                     crate::ui::ai::widgets::inline_copy(ui, EXPLANATION, None);

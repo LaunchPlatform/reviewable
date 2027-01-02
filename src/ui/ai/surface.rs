@@ -881,7 +881,7 @@ pub(in crate::ui) fn inline(
                         ui.separator();
                     }
                     if m.status != RequestStatus::Queued {
-                        widgets::inline_question(ui, &m.question);
+                        widgets::user_question(ui, &m.question);
                     }
                     if follow_up {
                         let label = m.attribution(previous);
