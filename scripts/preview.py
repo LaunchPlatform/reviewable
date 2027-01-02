@@ -20,27 +20,36 @@ CARGO = "cargo"
 
 
 def install():
-    """Keep both files in this checkout even when switching to an older PR."""
-    shim = ROOT / "preview.cmd"
+    """Keep the launchers in this checkout even when switching to an older PR."""
     script = ROOT / ".reviewable-preview.py"
-    command = '@echo off\npython -I "%~dp0.reviewable-preview.py" %*\n'
-    if shim.exists() and shim.read_text() != command:
-        sys.exit("Refusing to replace an existing preview.cmd")
+    shims = {
+        ROOT / "preview.cmd": '@echo off\npython -I "%~dp0.reviewable-preview.py" %*\n',
+        ROOT / "preview-storybook.cmd": '@echo off\npython -I "%~dp0.reviewable-preview.py" --storybook %*\n',
+    }
+    for path in (script, *shims):
+        if path.is_symlink():
+            sys.exit(f"Refusing to replace a symbolic link at {path.name}")
+    for shim, command in shims.items():
+        if shim.exists() and shim.read_text() != command:
+            sys.exit(f"Refusing to replace an existing {shim.name}")
     if script.exists() and not script.read_bytes().startswith(b'"""Preview a trusted GitHub'):
         sys.exit("Refusing to replace an existing .reviewable-preview.py")
-    if git("ls-files", "--", shim.name, script.name):
+    names = [script.name, *(shim.name for shim in shims)]
+    if git("ls-files", "--", *names):
         sys.exit("Cannot install over tracked files.")
     exclude = Path(git("rev-parse", "--path-format=absolute", "--git-path", "info/exclude"))
     exclude.parent.mkdir(parents=True, exist_ok=True)
     with exclude.open("a+b") as file:
         file.seek(0)
         lines = file.read().splitlines()
-        for name in (b"/preview.cmd", b"/.reviewable-preview.py"):
+        for filename in names:
+            name = ("/" + filename).encode("ascii")
             if name not in lines:
                 file.write(b"\n" + name + b"\n")
     script.write_bytes(Path(__file__).read_bytes())
-    shim.write_text(command)
-    print("Installed .\\preview.cmd in", ROOT)
+    for shim, command in shims.items():
+        shim.write_text(command)
+        print("Installed", shim)
 
 
 def git(*args, capture=True):
@@ -177,6 +186,20 @@ def label_window(cargo, label):
         time.sleep(0.25)
 
 
+def fast_command(binary):
+    # Older commits can reuse the fast target directory even without a profile.
+    return [CARGO, "run", "--profile", "fast", "--bin", binary,
+            "--config", "profile.fast.inherits='dev'", "--config", "profile.fast.debug=false",
+            "--config", "target.x86_64-pc-windows-msvc.linker='rust-lld.exe'"]
+
+
+def launch_storybook(label, arguments):
+    print("STORYBOOK  " + label, flush=True)
+    command = fast_command("storybook")
+    command.extend(["--config", "env.REVIEWABLE_FAST='1'", "--features", "storybook", "--"])
+    return subprocess.call([*command, *arguments], cwd=ROOT)
+
+
 def launch(label, target, log_file):
     env = {**os.environ, "REVIEWABLE_PREVIEW": label}
     env.pop("REVIEWABLE_PREVIEW_TARGET", None)
@@ -187,10 +210,7 @@ def launch(label, target, log_file):
     aliases = tomllib.loads(config.read_text(encoding="utf-8")).get("alias", {}) if config.exists() else {}
     command = [CARGO, "fast"]
     if "fast" not in aliases:
-        # Commits predating the alias can reuse the same fast target directory.
-        command = [CARGO, "run", "--profile", "fast", "--bin", "reviewable",
-                   "--config", "profile.fast.inherits='dev'", "--config", "profile.fast.debug=false",
-                   "--config", "target.x86_64-pc-windows-msvc.linker='rust-lld.exe'", "--"]
+        command = [*fast_command("reviewable"), "--"]
     if log_file is not None:
         print(f"App diagnostics: {log_file}", flush=True)
         command.extend(["--log-file", str(log_file)])
@@ -300,7 +320,46 @@ def switch(target, gitdir):
         git("update-ref", "-d", temp)
 
 
-def main():
+class Selection(argparse.Action):
+    """Keep a story next to its component, including components without a story."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if not values.strip() or values.startswith("-"):
+            parser.error(f"Expected a name after {option_string}")
+        namespace.selections.append((option_string, values))
+
+
+def storybook_options():
+    parser = argparse.ArgumentParser(prog="preview-storybook", allow_abbrev=False,
+        description="Fetch a trusted PR or branch and run Storybook. Uses the same stash "
+                    "and detached checkout as preview.")
+    parser.add_argument("target", nargs="?", metavar="PR_NUMBER_OR_BRANCH",
+                        help="defaults to the current branch or last detached preview")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--review", action="store_true", help="step through components in order")
+    mode.add_argument("--list", action="store_true", help="list stories without opening a window")
+    parser.set_defaults(selections=[])
+    parser.add_argument("--component", action=Selection, metavar="NAME", help="repeat in review order")
+    parser.add_argument("--story", action=Selection, metavar="NAME", help="select a specific example")
+    args = parser.parse_args(sys.argv[2:])
+    flags = [flag for flag, _ in args.selections]
+    if args.review:
+        if not flags or flags[0] != "--component":
+            parser.error("--review requires --component before any --story")
+        for previous, current in zip(flags, flags[1:]):
+            if previous == current == "--story":
+                parser.error("Repeat --component before each --story")
+    elif len(set(flags)) != len(flags):
+        parser.error("Use --review with one --component per example")
+    if args.list and "--story" in flags:
+        parser.error("Use --component to filter --list")
+    args.arguments = ["--review"] if args.review else ["--list"] if args.list else []
+    for pair in args.selections:
+        args.arguments.extend(pair)
+    return args
+
+
+def app_options():
     parser = argparse.ArgumentParser(prog="preview", description=__doc__,
         epilog="Stashes staged, unstaged and untracked work, checks out the exact "
                "commit detached, then runs cargo fast . Only preview trusted code.")
@@ -311,18 +370,24 @@ def main():
     parser.add_argument("target", nargs="?", metavar="PR_NUMBER_OR_BRANCH",
                         help="defaults to the current branch or last detached preview")
     args = parser.parse_args()
-    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
-                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"):
-        os.environ.pop(key, None)
-    if Path(git("rev-parse", "--show-toplevel")).resolve() != ROOT.resolve():
-        sys.exit("Expected the Reviewable checkout.")
-    if args.install:
-        return install()
     if args.log_file is not None:
         # Resolve relative paths before Cargo starts in the preview checkout.
         args.log_file = args.log_file.expanduser().absolute()
         if os.path.lexists(args.log_file) or not args.log_file.parent.is_dir():
             parser.error("--log-file requires a new file in an existing folder")
+    return args
+
+
+def main():
+    storybook = sys.argv[1:2] == ["--storybook"]
+    args = storybook_options() if storybook else app_options()
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"):
+        os.environ.pop(key, None)
+    if Path(git("rev-parse", "--show-toplevel")).resolve() != ROOT.resolve():
+        sys.exit("Expected the Reviewable checkout.")
+    if not storybook and args.install:
+        return install()
     import msvcrt
     gitdir = Path(git("rev-parse", "--absolute-git-dir"))
     with (gitdir / "preview.lock").open("a+b") as lock:
@@ -331,7 +396,10 @@ def main():
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
             sys.exit("Another preview is active. Close it first.")
-        return launch(*switch(args.target, gitdir), log_file=args.log_file)
+        label, app_target = switch(args.target, gitdir)
+        if storybook:
+            return launch_storybook(label, args.arguments)
+        return launch(label, app_target, log_file=args.log_file)
 
 
 if __name__ == "__main__":
