@@ -71,7 +71,8 @@ impl Boundary {
         self.check(path, Scope::Storage)
     }
 
-    // An installed CLI may live in a package manager's own repository.
+    // An installed CLI may live in the package directories of a package
+    // manager's own repository.
     // The open checkout and every other repository stay excluded.
     pub(crate) fn outside_for_cli(&self, path: &Path) -> Result<(), ()> {
         self.check(path, Scope::Cli)
@@ -80,7 +81,9 @@ impl Boundary {
     fn check(&self, path: &Path, scope: Scope) -> Result<(), ()> {
         let mut current = PathBuf::new();
         self.walk(&mut current, path, &mut 40, scope)?;
-        if current != path.canonicalize().map_err(|_| ())? {
+        if current != path.canonicalize().map_err(|_| ())?
+            || (scope == Scope::Cli && crate::platform::package_repository(&current))
+        {
             return Err(());
         }
         Ok(())
@@ -113,7 +116,9 @@ impl Boundary {
                 _ => current.push(part),
             }
             crate::platform::normalize_component(current).map_err(|_| ())?;
-            if self.contains(current) {
+            if self.contains(current)
+                || (scope == Scope::Cli && crate::platform::outside_packages(current))
+            {
                 return Err(());
             }
             let meta = current.symlink_metadata().map_err(|_| ())?;

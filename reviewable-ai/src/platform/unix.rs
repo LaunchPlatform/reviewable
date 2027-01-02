@@ -69,6 +69,10 @@ pub(crate) fn package_repository(dir: &Path) -> bool {
     homebrew::Homebrew::system().is_some_and(|brew| brew.is_repository(dir))
 }
 
+pub(crate) fn outside_packages(path: &Path) -> bool {
+    homebrew::Homebrew::system().is_some_and(|brew| brew.excludes(path))
+}
+
 pub(crate) fn open_approval(path: &Path, meta: &Metadata) -> Option<File> {
     use std::os::unix::fs::MetadataExt;
     if meta.uid() != rustix::process::geteuid().as_raw()
@@ -107,7 +111,7 @@ fn check_installation(binary: &Path, brew: Option<&homebrew::Homebrew>) -> Resul
         if entry.is_dir() && entry.mode() & 0o1000 != 0 && entry.uid() == system_uid {
             continue;
         }
-        let shared = if brew.is_some_and(|brew| brew.shares(path, &entry)) {
+        let shared = if brew.is_some_and(|brew| brew.shares(binary, path, &entry)) {
             0o002
         } else {
             0o022
