@@ -66,9 +66,8 @@ fn actions(
     models: &super::models::ModelRegistry,
     selection: Option<&super::ModelSelection>,
 ) -> bool {
-    let effort = models.efforts.contains_key(selected);
     let width = ui.available_width();
-    if width < if effort { 374. } else { 238. } {
+    if width < 238. {
         return ui
             .vertical(|ui| {
                 model_picker(
@@ -78,24 +77,20 @@ fn actions(
                     &models.registered_cli_models,
                     selection,
                 );
-                ui.horizontal_wrapped(|ui| {
-                    effort_picker(ui, *selected, models);
-                    send_actions(ui, models.find(*selected).as_ref(), ready)
-                })
-                .inner
+                send_actions(ui, models.find(*selected).as_ref(), ready)
             })
             .inner;
     }
-    model_picker(
-        ui,
-        selected,
-        models,
-        &models.registered_cli_models,
-        selection,
-    );
-    if effort {
-        effort_picker(ui, *selected, models);
-    }
+    let picker_width = (width - 84. - ui.spacing().item_spacing.x).min(244.);
+    ui.allocate_ui(egui::vec2(picker_width, 26.), |ui| {
+        model_picker(
+            ui,
+            selected,
+            models,
+            &models.registered_cli_models,
+            selection,
+        );
+    });
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         send_actions(ui, models.find(*selected).as_ref(), ready)
     })
@@ -126,20 +121,21 @@ fn effort_picker(ui: &mut Ui, model: usize, models: &super::models::ModelRegistr
     };
     let mut selected = effort(ui.ctx(), model, models);
     let previous = selected.clone();
-    egui::ComboBox::from_id_salt("effort")
-        .selected_text(selected.as_deref().unwrap_or("Auto"))
-        .width(86.)
-        .show_ui(ui, |ui| {
-            ui.weak("Reasoning effort");
-            if options.default.is_none() {
-                ui.selectable_value(&mut selected, None, "Auto");
+    ui.separator();
+    ui.label("Reasoning effort");
+    ui.horizontal_wrapped(|ui| {
+        if options.default.is_none() && ui.selectable_value(&mut selected, None, "Auto").clicked() {
+            ui.close();
+        }
+        for level in &options.levels {
+            if ui
+                .selectable_value(&mut selected, Some(level.clone()), level)
+                .clicked()
+            {
+                ui.close();
             }
-            for level in &options.levels {
-                ui.selectable_value(&mut selected, Some(level.clone()), level);
-            }
-        })
-        .response
-        .on_hover_text("Reasoning effort for this model in this window");
+        }
+    });
     if previous != selected {
         let id = egui::Id::unique(("ai-effort", model));
         ui.ctx().data_mut(|d| {
@@ -176,24 +172,35 @@ pub(super) fn model_picker(
     cli_models: &[super::models::RegisteredCliModel],
     selection: Option<&super::ModelSelection>,
 ) {
-    let width = ui.available_width().min(if ui.available_width() < 284. {
-        136.
+    let name = if *selected == super::NO_MODEL && selection.is_none() {
+        "Select model"
     } else {
-        168.
-    });
-    ui.allocate_ui_with_layout(
-        egui::vec2(width, 26.),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            egui::ComboBox::from_id_salt("reply-model")
-                .selected_text(if *selected == super::NO_MODEL && selection.is_none() {
-                    "Select model"
-                } else {
-                    models.label(*selected)
-                })
-                .width(width)
-                .truncate()
-                .show_ui(ui, |ui| {
+        models.label(*selected)
+    };
+    let button = if models.efforts.contains_key(selected) {
+        let level = effort(ui.ctx(), *selected, models).unwrap_or_else(|| "Auto".into());
+        egui::Button::new((egui::RichText::new(name).strong(), level))
+    } else {
+        egui::Button::new(name)
+    };
+    let response = ui
+        .add(kit::animated(
+            button.truncate().min_size(egui::vec2(0., 26.)),
+        ))
+        .on_hover_text(
+            models
+                .find(*selected)
+                .map_or_else(|| "AI model".to_owned(), |m| m.description()),
+        );
+    egui::Popup::menu(&response)
+        .width(210.)
+        .style(egui::style::StyleModifier::default())
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(ui.available_width());
+            egui::ScrollArea::vertical()
+                .max_height(ui.spacing().combo_height)
+                .show(ui, |ui| {
                     use super::models::ModelProvider;
                     for m in cli_models.iter().cloned().map(ModelProvider::Cli).chain(
                         models
@@ -203,32 +210,32 @@ pub(super) fn model_picker(
                             .cloned()
                             .map(ModelProvider::Api),
                     ) {
-                        ui.selectable_value(selected, m.id(), models.picker_label(&m))
-                            .on_hover_text(m.description());
+                        if ui
+                            .selectable_value(selected, m.id(), models.picker_label(&m))
+                            .on_hover_text(m.description())
+                            .clicked()
+                            && !models.efforts.contains_key(selected)
+                        {
+                            ui.close();
+                        }
                     }
-                    ui.separator();
-                    let manage = ui.add(kit::button("Manage AI models…"));
-                    if manage.clicked() || manage.middle_clicked() {
-                        let target = if manage.middle_clicked() {
-                            crate::ui::command_panel::TabPlacement::NewTab
-                        } else {
-                            crate::ui::command_panel::pointer_placement(ui)
-                        };
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(egui::Id::unique("manage-ai"), Some(target))
-                        });
-                        ui.close();
-                    }
-                })
-                .response
-                .on_hover_text(
-                    models
-                        .find(*selected)
-                        .map_or_else(|| "AI model".to_owned(), |m| m.description()),
-                );
-        },
-    );
+                });
+            effort_picker(ui, *selected, models);
+            ui.separator();
+            let manage = ui.add(kit::button("Manage AI models…"));
+            if manage.clicked() || manage.middle_clicked() {
+                let target = if manage.middle_clicked() {
+                    crate::ui::command_panel::TabPlacement::NewTab
+                } else {
+                    crate::ui::command_panel::pointer_placement(ui)
+                };
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(egui::Id::unique("manage-ai"), Some(target)));
+                ui.close();
+            }
+        });
 }
+
 #[derive(Clone, Copy)]
 enum Focus {
     Resume,

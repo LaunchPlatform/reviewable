@@ -105,8 +105,8 @@ Move models from **Available** to **Selected** using the arrow on each row.
 Edit the display name on the right or leave it blank for the suggested name.
 Choose **Save** for a new provider or **Update** when editing.
 Move a model back and choose **Update** to hide it without signing out. Use **Refresh models** to
-check the signed-in account again if a model is missing. In chat and annotations, choose a model
-and, where available, its reasoning effort. Effort applies to this model across
+check the signed-in account again if a model is missing. In chat and annotations, click the model name to choose a model
+and, where available, its reasoning effort in the same popup. Effort applies to this model across
 the window. The picker starts at the provider’s advertised default. If no
 supported default is reported, choose **Auto** to let the provider decide.
 With a remembered Codex sign-in, the picker shows the last verified levels

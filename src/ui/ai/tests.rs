@@ -3577,7 +3577,8 @@ fn composer_keeps_focus_when_the_last_queue_row_leaves() {
 fn effort_can_return_to_automatic_when_the_provider_omits_its_default() {
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
-    let (mut registry, model) = super::models::ModelRegistry::example();
+    let (mut registry, local) = super::models::ModelRegistry::example();
+    let model = registry.register_cli_model(reviewable_ai::CliProvider::Codex, "example-fast");
     registry.efforts.insert(
         model,
         reviewable_ai::connection::ReasoningEfforts {
@@ -3588,7 +3589,7 @@ fn effort_can_return_to_automatic_when_the_provider_omits_its_default() {
     super::with(&ctx, |s| {
         s.chat_and_notes.models = registry.clone();
         let chat = s.chat_and_notes.tool_tabs.create();
-        s.chat_and_notes.tool_tabs.chats[chat].input = question(model);
+        s.chat_and_notes.tool_tabs.chats[chat].input = question(local);
     });
     ctx.data_mut(|d| {
         d.insert_temp(
@@ -3596,7 +3597,8 @@ fn effort_can_return_to_automatic_when_the_provider_omits_its_default() {
             std::sync::Arc::new(registry.clone()),
         )
     });
-    click(&ctx, "Auto");
+    click(&ctx, "Local");
+    click(&ctx, "Example Fast");
     click(&ctx, "high");
     assert_eq!(
         super::surface::effort(&ctx, model, &registry).as_deref(),
