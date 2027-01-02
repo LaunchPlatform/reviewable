@@ -572,6 +572,61 @@ pub(super) fn select_fixture_model(ctx: &Context) {
         });
     });
 }
+#[cfg(feature = "storybook")]
+pub(super) fn ai_annotation_queue(
+    ctx: &Context,
+    model_display_name: &str,
+    questions: &[&str],
+) -> u64 {
+    with(ctx, |s| {
+        s.chat_and_notes.tool_tabs.create();
+        // A synthetic pending chat turn holds the queue without starting a provider.
+        s.chat_and_notes.submit(None, ComposerDraft::default());
+        let document = Document {
+            repo: "/repo".into(),
+            view: super::fixtures::view("cache.rs", ViewKind::File, 43, "load"),
+            blob: None,
+            before_path: None,
+            before_oid: None,
+        };
+        s.document = Some(document.clone());
+        let key = s.chat_and_notes.note(Location {
+            document,
+            lines: Some(Range {
+                source_side: None,
+                start: 43,
+                end: 43,
+            }),
+        });
+        if let Some(note) = s.chat_and_notes.notes.last_mut() {
+            note.editing = false;
+        }
+        for question in questions {
+            let id = s.chat_and_notes.submit(
+                Some(key),
+                ComposerDraft {
+                    text: (*question).into(),
+                    ..ComposerDraft::default()
+                },
+            );
+            if let Some(turn) = s.chat_and_notes.turn(id) {
+                model_display_name.clone_into(&mut turn.model_display_name);
+            }
+            s.enqueue(ctx, id);
+        }
+        key
+    })
+}
+
+#[cfg(feature = "storybook")]
+pub(super) fn ai_annotation_queue_visible(ctx: &Context, key: u64) -> bool {
+    with(ctx, |s| {
+        s.attachments("cache.rs")
+            .iter()
+            .any(|block| block.key == key)
+    })
+}
+
 /// After the event loop stops, release CLI handles and finish credential cleanup.
 pub fn shutdown_cli_providers(ctx: &Context) {
     let cli_providers = with(ctx, |s| {

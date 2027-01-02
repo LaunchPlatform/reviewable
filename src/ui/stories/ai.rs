@@ -91,6 +91,13 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             folder: "Components/Review",
+            tags: &["ai", "chat", "queue"],
+            group: "Code annotations",
+            name: "Queued questions in an AI annotation",
+            make: || Box::new(super::annotations::tool_dock::AiAnnotationQueue::default()),
+        },
+        Story {
+            folder: "Components/Review",
             tags: &["ai", "markdown"],
             group: "Code annotations",
             name: "Quoted handoff",

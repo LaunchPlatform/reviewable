@@ -371,6 +371,57 @@ fn permanent_tab_icons_remain_visible_in_a_narrow_inspection_panel() {
     }
 }
 
+#[test]
+fn queued_question_editors_follow_ai_composer_shortcuts() {
+    use super::widgets::{QueueAction, Row, queued};
+    use egui::{Event, Key, Modifiers};
+
+    for inline in [false, true] {
+        for submit in [Modifiers::NONE, Modifiers::COMMAND] {
+            let ctx = egui::Context::default();
+            let mut edit = Some(String::new());
+            let mut frame = |events| {
+                let mut action = None;
+                ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let row = Row {
+                            id: 7,
+                            question: "Original",
+                            edit: &mut edit,
+                        };
+                        action = if inline {
+                            row.inline(ui)
+                        } else {
+                            queued(ui, std::iter::once(row))
+                        };
+                    },
+                )
+                .drop_without_applying_deltas();
+                (action, edit.clone().unwrap())
+            };
+            frame(vec![]);
+            frame(key(Key::Tab, Modifiers::NONE));
+            let (action, text) = frame(key(Key::Enter, Modifiers::NONE));
+            assert!(action.is_none() && text.is_empty(), "empty edit: {text:?}");
+            frame(vec![Event::Text("First".into())]);
+            let (action, text) = frame(key(Key::Enter, Modifiers::SHIFT));
+            assert!(action.is_none());
+            assert_eq!(text, "First\n");
+            frame(vec![Event::Text("Second".into())]);
+            let (action, text) = frame(key(Key::Enter, submit));
+            assert!(
+                matches!(action, Some(QueueAction::Save(7))),
+                "inline={inline}, {submit:?}"
+            );
+            assert_eq!(text, "First\nSecond");
+        }
+    }
+}
+
 fn key(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
     [true, false]
         .into_iter()

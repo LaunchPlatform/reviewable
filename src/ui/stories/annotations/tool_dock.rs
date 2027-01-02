@@ -125,6 +125,41 @@ struct ChatTurn {
     question: String,
     inline: bool,
 }
+#[derive(Default)]
+pub(in crate::ui::stories) struct AiAnnotationQueue(Option<u64>);
+
+impl StoryState for AiAnnotationQueue {
+    fn ui(&mut self, ui: &mut Ui) {
+        use crate::ui::{ai, inline_annotations};
+        let key = *self.0.get_or_insert_with(|| {
+            ai::ai_annotation_queue(
+                ui.ctx(),
+                EXPLANATION_MODEL,
+                &["Why clone the tree here?", "Can two lookups race?"],
+            )
+        });
+        for (line, code) in SOURCE {
+            code_line(ui, line, code, None);
+            if line == 43 && ai::ai_annotation_queue_visible(ui.ctx(), key) {
+                ai::inline(
+                    ui,
+                    key,
+                    &inline_annotations::InlineAnnotationUi {
+                        threads: &mut inline_annotations::Threads::default(),
+                        mapped: None,
+                        avatar: &|_| None,
+                        comments: &[],
+                        draft: &mut None,
+                        edit_id: &mut None,
+                        draft_scroll: &mut false,
+                        draft_focus: &mut false,
+                    },
+                );
+            }
+        }
+    }
+}
+
 struct Queue(Vec<(u64, String, Option<String>)>);
 impl Queue {
     fn sample() -> Self {
@@ -576,6 +611,138 @@ mod tests {
         let filtered = labels(&mut panel);
         assert!(!filtered.contains("src/other.rs"), "{filtered}");
         assert!(filtered.contains("1 read, 1 write"), "{filtered}");
+    }
+
+    #[test]
+    fn queue_icons_show_edit_before_delete_in_chat_and_code() {
+        use super::super::tests::icon;
+        use super::StoryState;
+
+        let examples: [(Box<dyn StoryState>, &str); 2] = [
+            (
+                Box::new(super::Queue::sample()),
+                "What invalidates the cache?",
+            ),
+            (
+                Box::new(super::AiAnnotationQueue::default()),
+                "Why clone the tree here?",
+            ),
+        ];
+        for (mut story, question) in examples {
+            let ctx = egui::Context::default();
+            crate::ui::kit::install_fonts(&ctx);
+            ctx.global_style_mut(|style| style.animation_time = 0.);
+            let mut frame = |events| {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.set_width(480.);
+                        story.ui(ui);
+                    },
+                );
+                out.textures_delta.clear();
+                move |label: &str| {
+                    out.shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            egui::Shape::Text(t) if t.galley.text().ends_with(label) => {
+                                Some(t.visual_bounding_rect().center())
+                            }
+                            _ => None,
+                        })
+                        .expect("visible label")
+                }
+            };
+            let hover = frame(vec![])(question);
+            let position = frame(vec![egui::Event::PointerMoved(hover)]);
+            let edit = position(&icon("pencil-simple"));
+            let delete = position(&icon("trash"));
+            assert!(
+                edit.x < delete.x,
+                "{question}: edit {edit:?}, delete {delete:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn saving_an_inline_edit_then_deleting_the_last_question_removes_the_card() {
+        use super::super::tests::{click_in, icon};
+        use super::StoryState;
+        use egui::{Event, Key, Modifiers};
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let mut story = super::AiAnnotationQueue(None);
+        let first = "Why clone the tree here?";
+        let frame = |story: &mut super::AiAnnotationQueue, events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| story.ui(ui));
+            out.textures_delta.clear();
+            out.shapes
+        };
+        click_in(&ctx, &mut story, first, &icon("pencil-simple"));
+        click_in(&ctx, &mut story, first, first);
+        frame(
+            &mut story,
+            vec![
+                Event::Key {
+                    key: Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                },
+                Event::Text("Is cloning necessary?".into()),
+            ],
+        );
+        click_in(&ctx, &mut story, "Save", "Save");
+        frame(&mut story, vec![Event::PointerGone]);
+        click_in(&ctx, &mut story, "Is cloning necessary?", &icon("trash"));
+        frame(&mut story, vec![Event::PointerGone]);
+        click_in(&ctx, &mut story, "Can two lookups race?", &icon("trash"));
+        let shapes = frame(&mut story, vec![Event::PointerGone]);
+        assert!(
+            !shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("Ask AI"))
+            ),
+            "empty annotation still visible"
+        );
+    }
+
+    #[test]
+    fn annotation_actions_target_the_hovered_queued_question() {
+        use super::super::tests::{click_in, icon};
+        use super::StoryState;
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let mut story = super::AiAnnotationQueue(None);
+        click_in(&ctx, &mut story, "Can two lookups race?", &icon("trash"));
+        click_in(
+            &ctx,
+            &mut story,
+            "Why clone the tree here?",
+            &icon("pencil-simple"),
+        );
+        click_in(&ctx, &mut story, "Discard edit", "Discard edit");
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| story.ui(ui));
+        out.textures_delta.clear();
+        let visible = |text: &str| {
+            out.shapes.iter().any(|s| {
+                matches!(&s.shape,
+            egui::Shape::Text(t) if t.galley.text().ends_with(text))
+            })
+        };
+        assert!(
+            visible(super::EXPLANATION_MODEL),
+            "missing AI annotation byline"
+        );
+        assert!(visible("Why clone the tree here?"));
+        assert!(!visible("Can two lookups race?"));
     }
 
     #[test]

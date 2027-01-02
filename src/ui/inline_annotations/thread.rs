@@ -414,6 +414,9 @@ pub(in crate::ui) enum InputMode<'a> {
     },
 }
 
+pub(in crate::ui) const AI_NEWLINE: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter);
+
 pub(in crate::ui) fn ask_shortcut(ui: &Ui, edit: &egui::Response) -> bool {
     edit.has_focus()
         && ui.is_enabled()
@@ -461,10 +464,7 @@ pub(in crate::ui) fn composer_with_header<R>(
                 .desired_rows(2);
             let edit = match mode {
                 InputMode::Ai(hint) => {
-                    let input = input.return_key(egui::KeyboardShortcut::new(
-                        egui::Modifiers::SHIFT,
-                        egui::Key::Enter,
-                    ));
+                    let input = input.return_key(AI_NEWLINE);
                     egui::ScrollArea::vertical()
                         .id_salt("ai-input")
                         .max_height(120.)
