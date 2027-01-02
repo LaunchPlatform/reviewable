@@ -133,6 +133,11 @@ run /path/to/repo
 
 `run` builds Reviewable and opens it. Use `storybook` to open the component catalog or `storybook --list` to list stories. To launch Reviewable without staying in the shell, use `devenv shell -- run /path/to/repo`.
 
+The shell includes sccache and Python with psutil. Run
+`python3 -I scripts/preview.py --storybook 123 --list` to preview a PR.
+Only the preview launcher enables sccache. Ordinary Cargo builds and the
+local `storybook` command keep their existing settings.
+
 On Linux, devenv configures a native Cargo runner that supplies Wayland, X11, keyboard and graphics libraries when a binary starts. After updating, open a fresh `devenv shell` or run `direnv reload`. With `cargo run --features storybook --bin storybook`, look for `reviewable-gui-runner` in Cargo’s `Running` line.
 
 With [direnv](https://direnv.net/), `direnv allow` once, then `run /path/to/repo` from the repo directory.
