@@ -45,7 +45,7 @@ pub(crate) fn hover_position(
 
 #[derive(Debug)]
 pub(crate) struct Client {
-    pub(crate) recovery: Arc<super::recovery::Control>,
+    pub(super) recovery: Arc<super::recovery::Control>,
     pub(crate) focus: super::schedule::Focus,
     tx: mpsc::SyncSender<Request>,
     #[cfg(test)]
@@ -94,6 +94,19 @@ struct Request {
 }
 
 impl Client {
+    pub(crate) fn generation(&self) -> u64 {
+        self.recovery.epoch()
+    }
+
+    pub(crate) fn dependency_offer(&self) -> Option<super::recovery::Offer> {
+        self.recovery.offer()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_dependency_offer(&self, offer: super::recovery::Offer) {
+        self.recovery.set_offer(offer);
+    }
+
     // Only the standalone benchmark may wait for shutdown. Dropping a
     // normal client on the UI thread must remain nonblocking.
     #[cfg(test)]

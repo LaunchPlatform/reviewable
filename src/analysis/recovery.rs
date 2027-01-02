@@ -1,12 +1,14 @@
 //! One explicit Cargo operation for the verified Cargo workspace owned by a live Rust server.
-use super::{AnalyzerKind, Conn, Document, DriveError, file_uri, providers::Provider};
+use super::{
+    AnalyzerKind, Conn, Document, DriveError, file_uri, hover::Client, providers::Provider,
+};
 use crate::symbols::SymbolIndex;
 use std::{
     collections::BTreeMap,
     path::Path,
     process::Command,
     sync::{
-        Arc, OnceLock,
+        Arc, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
@@ -14,7 +16,7 @@ use std::{
 };
 
 #[derive(Default, Debug)]
-pub(crate) struct Control {
+pub(super) struct Control {
     missing: AtomicBool,
     locked: AtomicBool,
     epoch: AtomicU64,
@@ -22,16 +24,22 @@ pub(crate) struct Control {
 }
 
 impl Control {
-    pub(crate) fn missing(&self) -> bool {
+    pub(super) fn missing(&self) -> bool {
         self.missing.load(Ordering::Acquire)
     }
 
-    pub(crate) fn epoch(&self) -> u64 {
+    pub(super) fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Acquire)
     }
 
-    pub(crate) fn locked(&self) -> bool {
-        self.locked.load(Ordering::Acquire)
+    pub(super) fn offer(&self) -> Option<Offer> {
+        self.missing().then(|| {
+            if self.locked.load(Ordering::Acquire) {
+                Offer::Download
+            } else {
+                Offer::ReloadOnly
+            }
+        })
     }
 
     pub(super) fn status(&self, workspace: &CargoWorkspace) {
@@ -42,8 +50,9 @@ impl Control {
     }
 
     #[cfg(test)]
-    pub(crate) fn missing_fixture(&self, lockfile: Option<&str>) {
-        self.locked.store(lockfile.is_some(), Ordering::Release);
+    pub(super) fn set_offer(&self, offer: Offer) {
+        self.locked
+            .store(offer == Offer::Download, Ordering::Release);
         self.missing.store(true, Ordering::Release);
     }
 
@@ -59,7 +68,7 @@ impl Control {
         rx
     }
 
-    pub(crate) fn submit(&self, job: Job) -> bool {
+    pub(super) fn submit(&self, job: Job) -> bool {
         self.missing() && self.sender.get().is_some_and(|tx| tx.try_send(job).is_ok())
     }
 }
@@ -70,18 +79,71 @@ pub(crate) enum Mode {
     Reload,
 }
 
+pub(crate) const FETCH_COMMAND: &str = "cargo fetch --locked";
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(crate) enum Offer {
+    Download,
+    ReloadOnly,
+}
+
+/// Bind consent to the service selected for the original source position.
+/// A queued action cannot be retargeted to a replacement service or revision.
+#[derive(Clone)]
+pub(crate) struct Request {
+    client: Weak<Client>,
+    generation: u64,
+    pub(crate) mode: Mode,
+}
+
+impl Request {
+    pub(crate) fn new(client: &Weak<Client>, generation: u64, mode: Mode) -> Option<Self> {
+        let service = client.upgrade()?;
+        let offer = service.dependency_offer()?;
+        if generation != service.generation() || (mode == Mode::Fetch && offer != Offer::Download) {
+            return None;
+        }
+        Some(Self {
+            client: client.clone(),
+            generation,
+            mode,
+        })
+    }
+
+    pub(crate) fn start(
+        &self,
+        index: &Arc<SymbolIndex>,
+        cancel: Arc<AtomicBool>,
+        updates: mpsc::Sender<Update>,
+        wake: impl Fn() + Send + 'static,
+    ) -> bool {
+        let Some(client) = index.rust_hover.as_ref() else {
+            return false;
+        };
+        self.client.ptr_eq(&Arc::downgrade(client))
+            && self.generation == client.generation()
+            && client.recovery.submit(Job {
+                index: Arc::clone(index),
+                mode: self.mode,
+                cancel,
+                updates,
+                wake: Box::new(wake),
+            })
+    }
+}
+
 pub(crate) enum Update {
     Reloading,
     Refreshing,
     Done(Result<Arc<SymbolIndex>, &'static str>),
 }
 
-pub(crate) struct Job {
-    pub(crate) index: Arc<SymbolIndex>,
+pub(super) struct Job {
+    pub(super) index: Arc<SymbolIndex>,
     pub(crate) mode: Mode,
-    pub(crate) cancel: Arc<AtomicBool>,
-    pub(crate) updates: mpsc::Sender<Update>,
-    pub(crate) wake: Box<dyn Fn() + Send>,
+    pub(super) cancel: Arc<AtomicBool>,
+    pub(super) updates: mpsc::Sender<Update>,
+    pub(super) wake: Box<dyn Fn() + Send>,
 }
 
 #[derive(Default)]
@@ -114,8 +176,7 @@ impl Job {
         let provider = Provider::rust(&self.index);
         let verify = || {
             if cancel.load(Ordering::Relaxed)
-                || provider.checkout(root, cancel).as_ref() != Some(&config)
-                || crate::git::commit_id(root, "HEAD") != head
+                || !provider.matches_checkout(root, cancel, &config, head.as_deref())
             {
                 return Err("Cargo workspace changed. Reopen the project or PR.");
             }
@@ -176,7 +237,10 @@ impl Job {
             &provider.queries,
             cancel,
             &mut |_| {},
-            (8, None),
+            (
+                super::definition_window(crate::parallel::workers("REVIEWABLE_RA_THREADS")),
+                None,
+            ),
         )
         .map_err(|_| "Could not refresh Rust navigation. Previous results retained.")?;
         verify()?;

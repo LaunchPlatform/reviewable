@@ -149,17 +149,19 @@ pub(super) fn dependency_action(
         Some(HoverToolbarEvent::Dependencies(action)) => match action {
             DependencyAction::Ask => pending.confirm = true,
             DependencyAction::Cancel => pending.confirm = false,
-            DependencyAction::Copy => ctx.copy_text("cargo fetch --locked".into()),
+            DependencyAction::Copy => {
+                ctx.copy_text(crate::analysis::recovery::FETCH_COMMAND.into())
+            }
             DependencyAction::Allow | DependencyAction::Reload => {
                 pending.confirm = false;
-                cmds.push(Cmd::RecoverDependencies(
-                    std::sync::Weak::clone(&pending.client),
-                    if action == DependencyAction::Allow {
-                        crate::analysis::recovery::Mode::Fetch
-                    } else {
-                        crate::analysis::recovery::Mode::Reload
-                    },
-                ));
+                let mode = if action == DependencyAction::Allow {
+                    crate::analysis::recovery::Mode::Fetch
+                } else {
+                    crate::analysis::recovery::Mode::Reload
+                };
+                if let Some(request) = pending.recovery(mode) {
+                    cmds.push(Cmd::RecoverDependencies(request));
+                }
             }
         },
         _ => return,

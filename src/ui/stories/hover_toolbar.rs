@@ -333,11 +333,11 @@ impl StoryState for Fixture {
             Placement::Project(phase) => Some(Header::Project(phase)),
             Placement::NoLock => Some(Header::Dependencies {
                 confirm: false,
-                locked: false,
+                offer: crate::analysis::recovery::Offer::ReloadOnly,
             }),
             Placement::Missing(confirm) => Some(Header::Dependencies {
                 confirm,
-                locked: true,
+                offer: crate::analysis::recovery::Offer::Download,
             }),
             Placement::Unavailable => Some(Header::Unavailable),
             Placement::Loading | Placement::Updates(1) => Some(Header::Loading),
@@ -352,7 +352,9 @@ impl StoryState for Fixture {
                 DependencyAction::Allow | DependencyAction::Reload => {
                     self.placement = Placement::Typed;
                 }
-                DependencyAction::Copy => ui.ctx().copy_text("cargo fetch --locked".into()),
+                DependencyAction::Copy => ui
+                    .ctx()
+                    .copy_text(crate::analysis::recovery::FETCH_COMMAND.into()),
             }
         }
         if report.event == Some(HoverToolbarEvent::Retry) {

@@ -1,7 +1,6 @@
 use crate::analysis::{
     TrustChoice,
-    hover::Client,
-    recovery::{Job, Mode, Update},
+    recovery::{Mode, Request, Update},
 };
 use crate::symbols::SymbolIndex;
 use crate::ui::ReviewApp;
@@ -42,19 +41,12 @@ impl ReviewApp {
         }
     }
 
-    pub(super) fn recover_dependencies(&mut self, client: &Weak<Client>, mode: Mode) {
+    pub(super) fn recover_dependencies(&mut self, request: &Request) {
         if self.dependency_refresh.is_some() {
             return;
         }
         let Some(index) = self.recovery_index() else {
             self.error = Some("Wait for Rust analysis to finish and try again.".into());
-            return;
-        };
-        let Some(server) = index
-            .rust_hover
-            .as_ref()
-            .filter(|s| Weak::ptr_eq(client, &Arc::downgrade(s)))
-        else {
             return;
         };
         let Some(ctx) = self.repaint_ctx.get().cloned() else {
@@ -63,12 +55,8 @@ impl ReviewApp {
         let (updates, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let wake = ctx.clone();
-        if !server.recovery.submit(Job {
-            index: Arc::clone(index),
-            mode,
-            cancel: Arc::clone(&cancel),
-            updates,
-            wake: Box::new(move || wake.request_repaint()),
+        if !request.start(index, Arc::clone(&cancel), updates, move || {
+            wake.request_repaint()
         }) {
             self.error = Some(
                 "Could not refresh Rust dependencies. Retry or reopen the project or PR.".into(),
@@ -80,7 +68,7 @@ impl ReviewApp {
             cancel,
             rx,
             started: Instant::now(),
-            title: if mode == Mode::Fetch {
+            title: if request.mode == Mode::Fetch {
                 "Downloading Rust dependencies…"
             } else {
                 "Reloading Cargo workspace…"

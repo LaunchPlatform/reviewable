@@ -33,7 +33,10 @@ pub(in crate::ui) struct HoverToolbarReport {
 pub(in crate::ui) enum Header<'a> {
     Project(super::type_hover::Phase),
     Unavailable,
-    Dependencies { confirm: bool, locked: bool },
+    Dependencies {
+        confirm: bool,
+        offer: crate::analysis::recovery::Offer,
+    },
     Loading,
     Ready(&'a crate::analysis::hover::Info),
 }
@@ -374,7 +377,10 @@ fn signature_contents(ui: &mut egui::Ui, top: Header<'_>) -> Option<HoverToolbar
             }
             return event;
         }
-        Header::Dependencies { locked: false, .. } => {
+        Header::Dependencies {
+            offer: crate::analysis::recovery::Offer::ReloadOnly,
+            ..
+        } => {
             ui.weak("Rust dependencies missing");
             ui.label("Automatic downloads require Cargo.toml and Cargo.lock at the project root.");
             if ui

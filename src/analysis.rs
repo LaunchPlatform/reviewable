@@ -776,11 +776,7 @@ where
         started.elapsed().as_millis()
     ));
     drop(loading);
-    let window = std::env::var("REVIEWABLE_RA_WINDOW")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .filter(|&v| v > 0)
-        .map_or(threads * 2, |v| v.min(128));
+    let window = definition_window(threads);
     detail(format_args!("window={window}"));
     query_definitions(
         conn,
@@ -791,6 +787,14 @@ where
         report,
         (window, sweep),
     )
+}
+
+fn definition_window(threads: usize) -> usize {
+    std::env::var("REVIEWABLE_RA_WINDOW")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&v| v > 0)
+        .map_or(threads * 2, |v| v.min(128))
 }
 
 fn initialize_server(
@@ -1018,12 +1022,11 @@ fn query_definitions(
             return Err(DriveError::Cancelled);
         }
         let interactive = conn.inbox.as_mut().is_some_and(hover::Inbox::requested);
-        if interactive && let Some(mut active) = conn.inbox.take() {
+        if interactive {
             for id in pending.keys() {
                 conn.deferred.entry(*id).or_default();
             }
-            active.serve(conn, root);
-            conn.inbox = Some(active);
+            conn.serve_hover(root);
         }
         // Drain before rebuilding so the time spent publishing never counts
         // against the deadline of a request in flight.
@@ -1802,19 +1805,33 @@ mod tests {
         use super::recovery::{Job, Update};
         use std::sync::{Arc, atomic::AtomicBool, mpsc};
         use std::time::Duration;
-        let root = crate::test_support::TempDir::new("dependency-reload");
+        let path = "lib.rs";
         let src = "fn sample(ctx: &egui::Context) { ctx.input(|i| i.time); }";
-        let column = u32::try_from(src.find("i|").unwrap()).unwrap();
+        let root = crate::test_support::TempDir::with_files("closure", &[(path, src)]);
+        let mut index = crate::symbols::index_repo(&root);
+        let line = super::interaction::SourceLine {
+            file: path,
+            number: Some(1),
+            diff_kind: None,
+            text: src,
+            tokens: &[],
+            index: Some(&index),
+        };
+        let target = line.target(src.find("i|").unwrap()).unwrap();
+        assert_eq!(target.name, "i");
+        assert!(target.actions.kind.supports_type());
+        let (row, column) =
+            super::hover::hover_position(&index, line.file, target.name, 1, target.byte_column)
+                .unwrap();
         let (tx, rx) = mpsc::channel();
         let mut conn = test_connection(rx);
         conn.note(&json!({"method":"experimental/serverStatus","params":{
             "quiescent":true, "message":"cargo metadata: no matching package named egui found in offline mode (--offline)"
         }}));
         let client =
-            super::hover::start(conn, root.to_path_buf(), &[("lib.rs".into(), src.into())])
-                .unwrap();
+            super::hover::start(conn, root.to_path_buf(), &[(path.into(), src.into())]).unwrap();
         assert!(client.recovery.missing());
-        let mut index = crate::symbols::SymbolIndex::default();
+
         index.set_hover(super::AnalyzerKind::Rust, Some(Arc::clone(&client)));
         let (updates, changes) = mpsc::channel();
         let submit = |mode| {
@@ -1829,22 +1846,45 @@ mod tests {
         let next = || changes.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(submit(super::recovery::Mode::Fetch));
         assert!(matches!(next(),Update::Done(Err(reason)) if reason.contains("lockfile")));
-        assert!(submit(super::recovery::Mode::Reload));
+        let request = super::recovery::Request::new(
+            &Arc::downgrade(&client),
+            client.generation(),
+            super::recovery::Mode::Reload,
+        )
+        .unwrap();
+        let mut replacement = index.clone();
+        let (other, _) = super::hover::fixture();
+        replacement.set_hover(super::AnalyzerKind::Rust, Some(other));
+        assert!(!request.start(
+            &Arc::new(replacement),
+            Arc::default(),
+            updates.clone(),
+            || {}
+        ));
+        assert!(request.start(&Arc::new(index.clone()), Arc::default(), updates, || {}));
         assert!(matches!(next(), Update::Reloading));
         tx.send(json!({"id":1,"result":null})).unwrap();
         tx.send(json!({"method":"experimental/serverStatus","params":{"quiescent":false,"message":null}})).unwrap();
         tx.send(json!({"method":"experimental/serverStatus","params":{"quiescent":true,"message":null}})).unwrap();
         assert!(matches!(next(), Update::Refreshing));
+        let hover_id = 2 + index.semantic_queries().len();
+        for id in 2..hover_id {
+            tx.send(json!({"id":id,"result":null})).unwrap();
+        }
         assert!(!client.recovery.missing());
         assert_eq!(client.recovery.epoch(), 1);
-        assert!(matches!(next(), Update::Done(Ok(_))));
+        let Update::Done(Ok(updated)) = next() else {
+            panic!("expected refreshed index");
+        };
+        let selected = super::hover::client_for(Some(&updated), None, path).unwrap();
+        assert!(Arc::ptr_eq(selected, &client));
         let (wake, done) = mpsc::channel();
-        let ticket = client
-            .request("lib.rs", 0, column, move || wake.send(()).unwrap())
+        let ticket = selected
+            .request(path, row, column, move || wake.send(()).unwrap())
             .unwrap();
-        tx.send(json!({"id":2,"result":{"contents":{"kind":"markdown","value":"```rust\ni: &InputState\n```"}}})).unwrap();
-        tx.send(json!({"id":3,"result":null})).unwrap();
-        tx.send(json!({"id":4,"result":null})).unwrap();
+        tx.send(json!({"id":hover_id,"result":{"contents":{"kind":"markdown","value":"```rust\ni: &InputState\n```"}}})).unwrap();
+        tx.send(json!({"id":hover_id+1,"result":null})).unwrap();
+        tx.send(json!({"id":hover_id+2,"result":null})).unwrap();
         done.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(ticket.text(), Some("i: &InputState"));
     }

@@ -189,8 +189,8 @@ impl PatchState {
     }
 
     fn symbol_action(&mut self, cmd: &Cmd, path: &str) -> bool {
-        if let Cmd::RecoverDependencies(client, download) = cmd {
-            self.recovery = Some((std::sync::Weak::clone(client), *download));
+        if let Cmd::RecoverDependencies(request) = cmd {
+            self.recovery = Some(request.clone());
             return true;
         }
         if let Cmd::TypeDefinition(target) = cmd {

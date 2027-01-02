@@ -423,8 +423,7 @@ impl Provider {
         let valid = || {
             let matches = !invalid.get()
                 && !cancel.load(Ordering::Relaxed)
-                && self.checkout(root, cancel).as_ref() == Some(&before)
-                && crate::git::commit_id(root, "HEAD") == head;
+                && self.matches_checkout(root, cancel, &before, head.as_deref());
             invalid.set(!matches);
             matches
         };
@@ -499,13 +498,20 @@ impl Provider {
         sources.is_empty().then_some(config)
     }
 
-    // Check indexed directories, including newly added files that could change
-    // resolution in a byte-identical caller. Never follow checkout symlinks.
-    pub(super) fn checkout(
+    pub(super) fn matches_checkout(
         &self,
         root: &Path,
         cancel: &AtomicBool,
-    ) -> Option<BTreeMap<String, String>> {
+        config: &super::recovery::Config,
+        head: Option<&str>,
+    ) -> bool {
+        self.checkout(root, cancel).as_ref() == Some(config)
+            && crate::git::commit_id(root, "HEAD").as_deref() == head
+    }
+
+    // Check indexed directories, including newly added files that could change
+    // resolution in a byte-identical caller. Never follow checkout symlinks.
+    fn checkout(&self, root: &Path, cancel: &AtomicBool) -> Option<BTreeMap<String, String>> {
         let mut expected: BTreeMap<_, _> = self
             .files
             .iter()

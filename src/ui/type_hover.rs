@@ -18,9 +18,9 @@ enum Stage {
 }
 
 pub(super) struct Pending {
-    pub(super) client: Weak<Client>,
+    client: Weak<Client>,
     pub(super) confirm: bool,
-    epoch: u64,
+    generation: u64,
     file: String,
     pub(super) line: u32,
     column: u32,
@@ -110,7 +110,7 @@ pub(super) fn update<'a>(
         *pending = Some(Pending {
             client: Arc::downgrade(client),
             confirm: false,
-            epoch: client.recovery.epoch(),
+            generation: client.generation(),
             file: hover.file.clone(),
             line,
             column,
@@ -121,9 +121,9 @@ pub(super) fn update<'a>(
         });
     }
     let state = pending.as_mut()?;
-    let epoch = client.recovery.epoch();
-    if state.epoch != epoch {
-        state.epoch = epoch;
+    let generation = client.generation();
+    if state.generation != generation {
+        state.generation = generation;
         state.retry();
     }
     if ctx.input(|i| {
@@ -164,7 +164,15 @@ pub(super) fn update<'a>(
 }
 
 impl Pending {
+    pub(super) fn recovery(
+        &self,
+        mode: crate::analysis::recovery::Mode,
+    ) -> Option<crate::analysis::recovery::Request> {
+        crate::analysis::recovery::Request::new(&self.client, self.generation, mode)
+    }
+
     pub(super) fn retry(&mut self) {
+        self.confirm = false;
         self.ticket = None;
         self.visible = Stage::Loading;
     }
@@ -199,15 +207,17 @@ impl Pending {
         let info = match self.visible {
             Stage::Hidden => return None,
             Stage::Unavailable => {
-                let header =
-                    if let Some(client) = self.client.upgrade().filter(|c| c.recovery.missing()) {
-                        Header::Dependencies {
-                            confirm: self.confirm,
-                            locked: client.recovery.locked(),
-                        }
-                    } else {
-                        Header::Unavailable
-                    };
+                let header = match self
+                    .client
+                    .upgrade()
+                    .and_then(|client| client.dependency_offer())
+                {
+                    Some(offer) => Header::Dependencies {
+                        confirm: self.confirm,
+                        offer,
+                    },
+                    None => Header::Unavailable,
+                };
                 return Some((header, false));
             }
             Stage::Loading => return Some((Header::Loading, false)),

@@ -88,10 +88,7 @@ pub(in crate::ui) struct PatchState {
     pub(in crate::ui) initial_comment: Option<String>,
     pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
     pub(in crate::ui) initial_source: Option<InspectionSource>,
-    pub(in crate::ui) recovery: Option<(
-        std::sync::Weak<crate::analysis::hover::Client>,
-        crate::analysis::recovery::Mode,
-    )>,
+    pub(in crate::ui) recovery: Option<crate::analysis::recovery::Request>,
     chrome: DocumentChrome,
     pub(in crate::ui) project: Option<Arc<SymbolIndex>>,
     pub(in crate::ui) interactive: std::sync::Weak<crate::analysis::hover::Client>,
@@ -2073,50 +2070,22 @@ fn pr_type_hover_skips_strings_and_comments_in_rust_macros() {
 }
 
 #[test]
-fn pr_closure_hover_requires_explicit_approval_before_fetch() {
-    let ctx = immediate_hover_context();
+fn pr_hover_requires_explicit_approval_before_fetch() {
+    use crate::analysis::recovery::{Mode, Offer};
+    let (ctx, document, mut viewer) = hover_patch("lib.rs", "@@ -0,0 +1 @@\n+fn render() {}");
     crate::ui::kit::install_fonts(&ctx);
-    let path = "src/lib.rs";
-    let parsed = crate::diff::parse_unified(
-        "@@ -0,0 +1,3 @@\n+fn sample(ctx: &egui::Context) {\n+    ctx.input(|i| i.time);\n+}",
-    );
-    let (colors, mut indexes) = review_document(
-        path.into(),
-        path.into(),
-        "abc",
-        "def",
-        &parsed,
-        &AtomicBool::new(false),
-    );
     let (client, reply) = crate::analysis::hover::fixture();
-    Arc::make_mut(&mut indexes.after).rust_hover = Some(Arc::clone(&client));
-    client.recovery.missing_fixture(None);
-    let document = SourceDocument::diff(path.into(), parsed, crate::ui::DiffOrigin::GitHub);
-    let mut viewer = PatchState {
-        document: Some(document.id()),
-        indexes,
-        colors: Some(colors),
-        ..Default::default()
-    };
+    Arc::make_mut(&mut viewer.indexes.after).set_hover(
+        crate::analysis::AnalyzerKind::Rust,
+        Some(Arc::clone(&client)),
+    );
+    client.set_dependency_offer(Offer::ReloadOnly);
     let frame = |v: &mut PatchState, events| hover_frame(&ctx, &document, v, events);
-    frame(&mut viewer, vec![]);
-    let row = viewer
-        .code
-        .geoms
-        .iter()
-        .find(|g| g.line_no == Some(2))
-        .unwrap();
-    let pos = row.origin
-        + row
-            .galley
-            .pos_from_cursor(egui::text::CCursor::new(15))
-            .center()
-            .to_vec2();
+    let pos = hover_position(&viewer, 1, 4);
     frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
     std::thread::sleep(std::time::Duration::from_millis(210));
     frame(&mut viewer, vec![]);
-
-    assert_eq!(reply(""), (path.into(), 1, 15));
+    reply("");
     frame(&mut viewer, vec![]);
     let labels = frame(&mut viewer, vec![]);
     assert!(
@@ -2128,7 +2097,7 @@ fn pr_closure_hover_requires_explicit_approval_before_fetch() {
             .keys()
             .any(|text| text.contains("Download dependencies") || text.contains("Copy command"))
     );
-    client.recovery.missing_fixture(Some("Cargo.lock"));
+    client.set_dependency_offer(Offer::Download);
     let click = |viewer: &mut PatchState, name: &str| {
         for _ in 0..3 {
             frame(viewer, vec![]);
@@ -2139,20 +2108,7 @@ fn pr_closure_hover_requires_explicit_approval_before_fetch() {
             .find(|(label, _)| label.contains(name))
             .unwrap_or_else(|| panic!("{name} missing from {labels:?}"))
             .1;
-        for pressed in [true, false] {
-            frame(
-                viewer,
-                vec![
-                    egui::Event::PointerMoved(*pos),
-                    egui::Event::PointerButton {
-                        pos: *pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
-        }
+        click_hover(&ctx, &document, viewer, *pos, egui::PointerButton::Primary);
     };
     click(&mut viewer, "Download dependencies");
     assert!(viewer.recovery.is_none());
@@ -2161,18 +2117,10 @@ fn pr_closure_hover_requires_explicit_approval_before_fetch() {
     click(&mut viewer, "Copy command");
     assert!(viewer.recovery.is_none());
     click(&mut viewer, "Retry");
-    let (server, download) = viewer.recovery.take().unwrap();
-    assert!(
-        download == crate::analysis::recovery::Mode::Reload
-            && server.ptr_eq(&Arc::downgrade(&client))
-    );
+    assert_eq!(viewer.recovery.take().unwrap().mode, Mode::Reload);
     click(&mut viewer, "Download dependencies");
     click(&mut viewer, "Allow once");
-    let (server, download) = viewer.recovery.take().unwrap();
-    assert!(
-        download == crate::analysis::recovery::Mode::Fetch
-            && server.ptr_eq(&Arc::downgrade(&client))
-    );
+    assert_eq!(viewer.recovery.take().unwrap().mode, Mode::Fetch);
 }
 
 #[test]

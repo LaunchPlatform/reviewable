@@ -169,8 +169,11 @@ impl State {
     }
 
     pub(in crate::ui) fn take_recovery(&mut self) -> Option<crate::ui::Cmd> {
-        let (client, download) = self.viewer.get_mut().recovery.take()?;
-        Some(crate::ui::Cmd::RecoverDependencies(client, download))
+        self.viewer
+            .get_mut()
+            .recovery
+            .take()
+            .map(crate::ui::Cmd::RecoverDependencies)
     }
 
     pub(in crate::ui) fn recovery_index(&self, trust: TrustChoice) -> Option<&Arc<SymbolIndex>> {
