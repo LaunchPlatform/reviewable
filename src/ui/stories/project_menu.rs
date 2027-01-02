@@ -17,7 +17,7 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &["commands"],
             group: "Document modes",
             name: "Fullscreen exit hint",
-            make: || Box::new(ModeButtons(Fixture::new(Surface::Fullscreen))),
+            make: || Box::new(Fixture::new(Surface::Fullscreen)),
         },
         Story {
             folder: "Components/Navigation",
@@ -305,7 +305,7 @@ impl StoryState for Fixture {
                 View::Sidebar => self.sidebar = !self.sidebar,
                 View::ToolPanels => self.tool_panels = !self.tool_panels,
             },
-            Some(project_menu::Event::Fullscreen) => self.surface = Surface::Fullscreen,
+            Some(project_menu::Event::Fullscreen) => self.toggle_fullscreen(),
             Some(project_menu::Event::Zen) => self.toggle_zen(),
             Some(project_menu::Event::Page(crate::shell::InternalPage::AiModels, _)) => {
                 self.ai = Some(Box::default());
@@ -329,15 +329,6 @@ impl StoryState for Fixture {
     }
 }
 
-struct ModeButtons(Fixture);
-
-impl StoryState for ModeButtons {
-    fn ui(&mut self, ui: &mut Ui) {
-        self.0.fullscreen_key(ui);
-        self.0.buttons(ui);
-    }
-}
-
 impl Fixture {
     fn toggle_zen(&mut self) {
         self.nav = if self.nav == NavMode::Zen {
@@ -351,46 +342,34 @@ impl Fixture {
         if !ui.ctx().egui_wants_keyboard_input()
             && project_menu::take_key(ui.ctx(), egui::Modifiers::NONE, egui::Key::F)
         {
-            self.handle_mode(Some(&document_modes::Event::Fullscreen));
+            self.toggle_fullscreen();
         }
     }
 
-    fn modes(&mut self, ui: &Ui) -> document_modes::Props<'static> {
-        if self.surface == Surface::Fullscreen {
-            self.fullscreen_since
-                .get_or_insert_with(|| ui.input(|i| i.time));
+    fn toggle_fullscreen(&mut self) {
+        self.fullscreen_since = None;
+        self.surface = if self.surface == Surface::Fullscreen {
+            Surface::Review
         } else {
-            self.fullscreen_since = None;
-        }
-        document_modes::Props {
-            nav: self.nav,
-            fullscreen_since: self.fullscreen_since,
-            has_repository: true,
-            preview: None,
-        }
-    }
-
-    fn handle_mode(&mut self, event: Option<&document_modes::Event>) {
-        match event {
-            Some(document_modes::Event::Zen) => self.toggle_zen(),
-            Some(document_modes::Event::Fullscreen) => {
-                self.surface = if self.surface == Surface::Fullscreen {
-                    Surface::Review
-                } else {
-                    Surface::Fullscreen
-                };
-            }
-            _ => {}
-        }
-    }
-
-    fn buttons(&mut self, ui: &Ui) {
-        let event = document_modes::show(ui, ui.available_rect_before_wrap(), &self.modes(ui));
-        self.handle_mode(event.as_ref());
+            Surface::Fullscreen
+        };
     }
 
     fn destination(&mut self, ui: &mut Ui) {
-        self.buttons(ui);
+        if self.surface == Surface::Fullscreen {
+            let props = document_modes::Props {
+                nav: self.nav,
+                fullscreen_since: *self
+                    .fullscreen_since
+                    .get_or_insert_with(|| ui.input(|i| i.time)),
+                preview: None,
+            };
+            match document_modes::show(ui, ui.available_rect_before_wrap(), &props) {
+                Some(document_modes::Event::Zen) => self.toggle_zen(),
+                Some(document_modes::Event::Fullscreen) => self.toggle_fullscreen(),
+                _ => {}
+            }
+        }
         if let Some(ai) = &mut self.ai {
             ai.ui(ui);
         } else {
@@ -542,7 +521,7 @@ fn fullscreen_story_leaves_f_to_focused_inputs() {
 #[test]
 fn fullscreen_hint_story_accepts_the_advertised_shortcut() {
     let ctx = egui::Context::default();
-    let mut story = ModeButtons(Fixture::new(Surface::Fullscreen));
+    let mut story = Fixture::new(Surface::Fullscreen);
     ctx.run_ui(
         egui::RawInput {
             events: vec![egui::Event::Key {
@@ -557,5 +536,5 @@ fn fullscreen_hint_story_accepts_the_advertised_shortcut() {
         |ui| story.ui(ui),
     )
     .drop_without_applying_deltas();
-    assert!(story.0.surface == Surface::Review);
+    assert!(story.surface == Surface::Review);
 }

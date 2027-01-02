@@ -296,8 +296,7 @@ pub(super) fn document_modes(
     use crate::ui::document_modes::{self, Event, Props};
     let props = Props {
         nav: app.nav_mode,
-        has_repository: app.session.is_some(),
-        fullscreen_since: app.is_fullscreen().then_some(app.fullscreen_started_at),
+        fullscreen_since: app.fullscreen_started_at,
         preview: app.preview.as_deref(),
     };
     if let Some(event) = document_modes::show(ui, area, &props) {

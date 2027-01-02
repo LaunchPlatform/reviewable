@@ -1,11 +1,10 @@
-//! Floating controls at the bottom right of the document area. Fullscreen and Zen mode are independent.
+//! Floating controls for fullscreen, where the normal header is hidden.
 use super::{NavMode, about, kit, shortcut::CommandKey};
 use egui::{Align2, Color32, Rect, Ui, pos2, vec2};
 
 pub(super) struct Props<'a> {
     pub nav: NavMode,
-    pub has_repository: bool,
-    pub fullscreen_since: Option<f64>,
+    pub fullscreen_since: f64,
     pub preview: Option<&'a str>,
 }
 
@@ -25,9 +24,7 @@ pub(super) fn show(ui: &Ui, area: Rect, props: &Props<'_>) -> Option<Event> {
     let size = vec2(2. * SIZE + 4., SIZE);
     let corner = area.right_bottom() - vec2(INSET, INSET);
     let bounds = Align2::RIGHT_BOTTOM.anchor_size(corner, size);
-    let hint = props
-        .fullscreen_since
-        .map_or(0., |start| hint_opacity(ui, start));
+    let hint = hint_opacity(ui, props.fullscreen_since);
     egui::Area::new(egui::Id::unique("document-modes"))
         .order(egui::Order::Foreground)
         .pivot(Align2::RIGHT_BOTTOM)
@@ -58,20 +55,13 @@ pub(super) fn show(ui: &Ui, area: Rect, props: &Props<'_>) -> Option<Event> {
 
 fn buttons(ui: &mut Ui, props: &Props<'_>, hint: f32, reveal: kit::HoverActions) -> Option<Event> {
     let mut event = None;
-    let full = props.fullscreen_since.is_some();
-    let (icon, label) = if full {
-        ("corners-in", "Exit fullscreen (F)")
-    } else {
-        ("corners-out", "Enter fullscreen (F)")
-    };
+    let label = "Exit fullscreen (F)";
     let response = ui
-        .add_enabled(
-            props.has_repository,
-            kit::choice::button(ui, full.into(), kit::icon_control(icon, label, 16.))
+        .add(
+            kit::choice::button(ui, true.into(), kit::icon_control("corners-in", label, 16.))
                 .min_size(vec2(SIZE, SIZE)),
         )
         .accessible_name(label)
-        .on_disabled_hover_text("Open a repository first")
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.clicked() {
         event = Some(Event::Fullscreen);
@@ -103,8 +93,7 @@ fn buttons(ui: &mut Ui, props: &Props<'_>, hint: f32, reveal: kit::HoverActions)
     {
         event = Some(Event::Zen);
     }
-    if full
-        && props.preview.is_some()
+    if props.preview.is_some()
         && about::show_version_button(ui, about::AboutProps::current().version, props.preview)
             .is_some()
     {

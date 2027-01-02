@@ -51,7 +51,7 @@ pub(super) fn show(ui: &mut Ui, props: &Header<'_>, initial: Option<Menu>) -> Op
         ui.spacing_mut().button_padding.x = 6.;
         event = headings(ui, props, initial, editor);
         if let Some(root) = props.root {
-            let room = ui.available_width() - 56.;
+            let room = ui.available_width() - 136.;
             if room > 60. {
                 ui.separator();
                 let name = root
@@ -77,6 +77,30 @@ pub(super) fn show(ui: &mut Ui, props: &Header<'_>, initial: Option<Menu>) -> Op
             ui.visuals_mut().interact_cursor = Some(egui::CursorIcon::PointingHand);
             if let Some(choice) = theme_menu(ui, props.theme) {
                 event = Some(Event::Theme(choice));
+            }
+            let zen = props.nav == super::NavMode::Zen;
+            if ui
+                .add_enabled_ui(props.root.is_some(), |ui| {
+                    super::kit::icon_button(ui, "corners-out", "Enter fullscreen (F)")
+                        .on_disabled_hover_text("Open a workspace first")
+                })
+                .inner
+                .clicked()
+            {
+                event = Some(Event::Fullscreen);
+            }
+            let key = CommandKey::current(ui.ctx()).zen_toggle();
+            let color = if zen {
+                accent(ui)
+            } else {
+                ui.visuals().strong_text_color()
+            };
+            if kit::choice::toggle(ui, zen.into(), action_label(ui, "frame-corners", "", color))
+                .accessible_name("Zen mode")
+                .on_hover_text(format!("Zen mode ({key})"))
+                .clicked()
+            {
+                event = Some(Event::Zen);
             }
         });
     });

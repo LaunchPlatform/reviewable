@@ -1950,20 +1950,17 @@ impl super::ReviewApp {
             ));
         }
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
-        let anchor = if document.width() > 0. {
-            document
-        } else {
-            area
-        };
-        let show_modes = (document.width() > 0. || fullscreen)
-            && self.picker.is_none()
-            && self.about == super::AboutState::Closed;
         let mut map_area = area;
-        if show_modes {
-            events::document_modes(ui, anchor, self, &mut cmds);
-            map_area.max.y -= super::document_modes::HEIGHT;
-        }
         if fullscreen {
+            let anchor = if document.width() > 0. {
+                document
+            } else {
+                area
+            };
+            if self.picker.is_none() && self.about == super::AboutState::Closed {
+                events::document_modes(ui, anchor, self, &mut cmds);
+                map_area.max.y -= super::document_modes::HEIGHT;
+            }
             let mut anchor = anchor.intersect(map_area);
             // Leave room above the buttons for the transient fullscreen hint.
             anchor.max.y -= 36.;

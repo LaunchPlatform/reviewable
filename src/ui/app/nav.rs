@@ -4246,20 +4246,58 @@ mod tests {
     }
 
     #[test]
-    fn windowed_mode_icons_dim_in_place_and_still_enter_fullscreen() {
+    fn windowed_mode_icons_only_appear_beside_theme() {
+        let mut app = test_app();
+        app.nav_mode = NavMode::Off;
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 800.));
+        let _ = paint_texts(&ctx, &mut app, 0.);
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.),
+                ..Default::default()
+            },
+            |ui| app.paint_ui(ui),
+        );
+        let rects = painted_text_rects(&output);
+        output.drop_without_applying_deltas();
+        let icon = |name| {
+            let glyph = crate::ui::kit::phosphor_icon(name).unwrap().0.to_string();
+            let mut matches = rects.iter().filter(|(text, _)| text.trim() == glyph);
+            let rect = matches.next().expect("mode icon").1;
+            assert!(matches.next().is_none(), "duplicate {name}");
+            rect.center()
+        };
+        let zen = icon("frame-corners");
+        let full = icon("corners-out");
+        assert!(zen.x < full.x && zen.x > screen.right() - 140.);
+        assert!(zen.y < 40. && full.y < 40.);
+        ctx.run_ui(pointer_click(screen, 1.1, zen), |ui| app.paint_ui(ui))
+            .drop_without_applying_deltas();
+        assert_eq!(app.nav_mode, NavMode::Zen);
+        ctx.run_ui(pointer_click(screen, 1.2, full), |ui| app.paint_ui(ui))
+            .drop_without_applying_deltas();
+        assert!(app.is_fullscreen());
+        assert_eq!(app.nav_mode, NavMode::Zen);
+    }
+
+    #[test]
+    fn fullscreen_icons_dim_in_place_and_still_exit_fullscreen() {
         let mut app = test_app();
         app.nav_mode = NavMode::Off;
         app.tool_dock.open = true;
+        app.toggle_fullscreen();
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 800.));
-        let glyph = crate::ui::kit::phosphor_icon("corners-out")
+        let glyph = crate::ui::kit::phosphor_icon("corners-in")
             .unwrap()
             .0
             .to_string();
         let mut frame = |time, pointer| {
             let input = egui::RawInput {
                 screen_rect: Some(screen),
-                time: Some(time),
+                time: Some(time + 5.),
                 events: vec![egui::Event::PointerMoved(pointer)],
                 ..Default::default()
             };
@@ -4275,9 +4313,9 @@ mod tests {
         };
         let away = screen.center();
         // Let egui finish the area entrance animation before sampling idle opacity.
-        let _ = frame(-0.5, away);
+        let _ = frame(-5., away);
         let _ = frame(0., away);
-        let (button, idle) = frame(0.1, away).expect("windowed fullscreen button");
+        let (button, idle) = frame(0.1, away).expect("exit fullscreen button");
         for i in 1..=8 {
             let _ = frame(0.1 + f64::from(i) * 0.04, button);
         }
@@ -4299,9 +4337,9 @@ mod tests {
         assert!(code_right < dock);
         assert!(button.x < code_right && button.x > code_right - 60.);
         assert!(button.y > screen.bottom() - 100.);
-        ctx.run_ui(pointer_click(screen, 1., button), |ui| app.paint_ui(ui))
+        ctx.run_ui(pointer_click(screen, 6., button), |ui| app.paint_ui(ui))
             .drop_without_applying_deltas();
-        assert!(app.is_fullscreen());
+        assert!(!app.is_fullscreen());
         assert_eq!(app.nav_mode, NavMode::Off);
     }
 
