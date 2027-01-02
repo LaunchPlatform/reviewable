@@ -107,7 +107,7 @@ fn inline_examples() -> Vec<Story> {
         },
         Story {
             folder: "Components/Review",
-            tags: &["ai", "cli", "effort"],
+            tags: &["ai", "cli", "effort", "picker"],
             group: GROUP,
             name: "Model and effort",
             make: || {
