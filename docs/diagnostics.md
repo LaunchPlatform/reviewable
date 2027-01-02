@@ -117,7 +117,7 @@ its current credentials. Before connecting, use the startup records below.
 To investigate a missing selection, capture startup and open **AI models**
 before signing in again. Note which provider is affected and its status.
 If offered, try **Refresh models** once. This checks the connection without
-sending review code. For Windows previews, see the [preview launcher](../README.md#preview-a-trusted-github-branch-or-pull-request-on-windows).
+sending review code. For Windows previews, see the [preview launcher](development.md#preview-a-trusted-github-branch-or-pull-request-on-windows).
 
 Check the `codex` protocol records for these markers.
 

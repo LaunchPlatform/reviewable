@@ -4,7 +4,7 @@ The reported hover depends on standard library sources. On the reviewed revision
 rust-analyzer returned `let mut event: Option<HoverToolbarEvent>` at the declaration
 and its uses with a working sysroot. Disabling the sysroot reproduced the unknown
 type even with cached crates. This reproduces the symptom. It does not establish
-the configuration on the reporting machine. See [Rust type hover](../README.md#rust-type-hover)
+the configuration on the reporting machine. See [Rust type hover](language-setup.md#rust-type-hover)
 for setup and [the audit skill](../.agents/skills/symbol-audit/SKILL.md) for the procedure.
 
 ## Baseline and coverage

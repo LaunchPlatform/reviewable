@@ -25,7 +25,7 @@ For scored navigation results, see the [repeatable language benchmark](language-
 
 ## Repeat the live integration check
 
-Install the [servers](../README.md#optional-language-servers). Run from the
+Install the [servers](language-setup.md#optional-language-servers). Run from the
 repository root on Linux with each tool on PATH.
 
 ```sh

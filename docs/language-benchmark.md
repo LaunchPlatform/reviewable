@@ -28,7 +28,7 @@ both runs. Keep JSON output local. It includes relative paths and symbol names.
 ## Trusted local projects
 
 Only use `--trusted-local` when you trust the directory, project tooling,
-dependencies and [installed server](../README.md#optional-language-servers).
+dependencies and [installed server](language-setup.md#optional-language-servers).
 It can execute project tools. Never enable it for unreviewed downloads. Use
 `--local` with the same arguments to run syntax only. The downloaded corpus
 and local modes are mutually exclusive. Keep a local checkout unchanged across
