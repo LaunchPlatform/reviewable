@@ -56,7 +56,7 @@ impl ReviewApp {
         let cancel = Arc::new(AtomicBool::new(false));
         let wake = ctx.clone();
         if !request.start(index, Arc::clone(&cancel), updates, move || {
-            wake.request_repaint()
+            wake.request_repaint();
         }) {
             self.error = Some(
                 "Could not refresh Rust dependencies. Retry or reopen the project or PR.".into(),

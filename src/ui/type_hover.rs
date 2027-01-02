@@ -204,14 +204,16 @@ impl Pending {
                 Stage::Loading
             };
         }
+        let offer = self
+            .client
+            .upgrade()
+            .and_then(|client| client.dependency_offer());
+        let retry = offer == Some(crate::analysis::recovery::Offer::RetryNavigation);
         let info = match self.visible {
             Stage::Hidden => return None,
             Stage::Unavailable => {
-                let header = match self
-                    .client
-                    .upgrade()
-                    .and_then(|client| client.dependency_offer())
-                {
+                let header = match offer {
+                    _ if retry => Header::RetryNavigation(None),
                     Some(offer) => Header::Dependencies {
                         confirm: self.confirm,
                         offer,
@@ -224,7 +226,14 @@ impl Pending {
             Stage::Signature => ticket.preview()?,
             Stage::Linked => ticket.info()?,
         };
-        Some((Header::Ready(info), false))
+        Some((
+            if retry {
+                Header::RetryNavigation(Some(info))
+            } else {
+                Header::Ready(info)
+            },
+            false,
+        ))
     }
 }
 pub(super) fn shortcut(ui: &egui::Ui, hit: &super::IdentHit, client: Option<&Arc<Client>>) -> bool {

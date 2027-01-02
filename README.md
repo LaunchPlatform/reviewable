@@ -374,7 +374,8 @@ To fetch manually, run the copied command in a trusted checkout matching the
 active file or the **After** revision of the diff. Then choose **Retry**.
 Reviewable reloads the Cargo workspace in the existing rust-analyzer process,
 retries the active hover and refreshes the Rust results in the symbol index.
-You can cancel from the progress indicator.
+You can cancel from the progress indicator. If navigation refresh stops after
+the type appears, choose **Retry navigation** to refresh definitions offline.
 
 For other unavailable types, **Retry** repeats the hover query. If standard
 types such as `Option` are missing, check `rust-src` and reopen the project

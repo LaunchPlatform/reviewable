@@ -239,27 +239,6 @@ enum CommandRun {
     Cancelled,
 }
 
-// Keep cancellation independent of the LSP reader. A hover may be waiting
-// for rust-analyzer even after the user has cancelled the network operation.
-fn run_command_interactive(
-    cmd: &mut Command,
-    cancel: &AtomicBool,
-    mut poll: impl FnMut(),
-) -> Result<CommandRun, std::io::Error> {
-    std::thread::scope(|scope| {
-        let fetch = std::thread::Builder::new()
-            .name("cargo-fetch".into())
-            .spawn_scoped(scope, || run_command_cancellable(cmd, cancel))?;
-        while !fetch.is_finished() && !cancel.load(Ordering::Relaxed) {
-            poll();
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        fetch
-            .join()
-            .map_err(|_| std::io::Error::other("Cargo worker stopped"))?
-    })
-}
-
 fn run_command_cancellable(
     cmd: &mut Command,
     cancel: &AtomicBool,
@@ -1305,6 +1284,8 @@ impl Conn {
         if message.get("method").and_then(Value::as_str) != Some("experimental/serverStatus") {
             return;
         }
+        self.rust.unhealthy =
+            message.pointer("/params/health").and_then(Value::as_str) == Some("error");
         self.rust.missing = message
             .pointer("/params/message")
             .and_then(Value::as_str)
@@ -1316,7 +1297,7 @@ impl Conn {
             self.quiescent = quiescent;
             // During explicit recovery verify the revision before publishing the new epoch.
             if quiescent
-                && self.inbox.is_none()
+                && !self.rust.recovering
                 && let Some(control) = self.rust.control.upgrade()
             {
                 control.status(&self.rust);
@@ -1703,7 +1684,7 @@ mod tests {
         );
     }
 
-    fn test_connection(rx: std::sync::mpsc::Receiver<serde_json::Value>) -> super::Conn {
+    pub(super) fn test_connection(rx: std::sync::mpsc::Receiver<serde_json::Value>) -> super::Conn {
         use std::sync::{Arc, Mutex};
         super::Conn {
             kind: super::AnalyzerKind::Rust,
@@ -1723,26 +1704,55 @@ mod tests {
             stderr: Arc::new(Mutex::new(String::new())),
         }
     }
-    #[cfg(unix)]
     #[test]
-    fn stalled_hover_does_not_delay_fetch_cancellation() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+    fn dependency_reload_rejects_unhealthy_workspace() {
+        interrupted_reload("error");
+    }
+
+    #[test]
+    fn dependency_reload_can_retry_cancelled_navigation_without_fetch() {
+        interrupted_reload("ok");
+    }
+
+    fn interrupted_reload(health: &str) {
+        use super::recovery::{Mode, Request, Update};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
         use std::time::Duration;
-        let root = tempfile::tempdir().unwrap();
-        let mut cmd = std::process::Command::new("sh");
-        cmd.current_dir(root.path())
-            .args(["-c", "touch started; sleep 0.4; touch finished"]);
-        let cancel = AtomicBool::default();
-        let result = super::run_command_interactive(&mut cmd, &cancel, || {
-            if root.path().join("started").exists() {
-                cancel.store(true, Ordering::Relaxed);
-                // The server has not replied to the outstanding hover.
-                std::thread::sleep(Duration::from_millis(700));
+        let root = crate::test_support::TempDir::new("reload-interrupted");
+        let (tx, rx) = mpsc::channel();
+        let mut conn = test_connection(rx);
+        conn.rust.missing = true;
+        let client = super::hover::start(conn, root.to_path_buf(), &[]).unwrap();
+        let mut index = crate::symbols::SymbolIndex::default();
+        index.set_hover(super::AnalyzerKind::Rust, Some(Arc::clone(&client)));
+        let (updates, changes) = mpsc::channel();
+        let request = || Request::new(&Arc::downgrade(&client), client.generation(), Mode::Reload);
+        let cancel = Arc::new(AtomicBool::default());
+        let first = AtomicBool::new(true);
+        let stop = health == "ok";
+        assert!(request().unwrap().start(
+            &Arc::new(index),
+            Arc::clone(&cancel),
+            updates,
+            move || {
+                if stop && !first.swap(false, Ordering::Relaxed) {
+                    cancel.store(true, Ordering::Relaxed);
+                }
             }
-        })
-        .unwrap();
-        assert!(matches!(result, super::CommandRun::Cancelled));
-        assert!(!root.path().join("finished").exists());
+        ));
+        let next = || changes.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(next(), Update::Reloading));
+        tx.send(json!({"id":1,"result":null})).unwrap();
+        tx.send(json!({"method":"experimental/serverStatus","params":{"quiescent":true,"health":health,"message":if stop {None} else {Some("failed to load workspace")}}})).unwrap();
+        if stop {
+            assert!(matches!(next(), Update::Refreshing));
+        }
+        assert!(matches!(next(), Update::Done(Err(_))));
+        assert!(request().is_some(), "offline retry must remain available");
     }
 
     #[test]
@@ -1806,14 +1816,15 @@ mod tests {
         use std::sync::{Arc, atomic::AtomicBool, mpsc};
         use std::time::Duration;
         let path = "lib.rs";
-        let src = "fn sample(ctx: &egui::Context) { ctx.input(|i| i.time); }";
+        let src =
+            "fn sample(ctx: &egui::Context) { ctx.input(|i| i.time); helper(); }\nfn helper() {}";
         let root = crate::test_support::TempDir::with_files("closure", &[(path, src)]);
         let mut index = crate::symbols::index_repo(&root);
         let line = super::interaction::SourceLine {
             file: path,
             number: Some(1),
             diff_kind: None,
-            text: src,
+            text: src.lines().next().unwrap(),
             tokens: &[],
             index: Some(&index),
         };
@@ -1833,6 +1844,18 @@ mod tests {
         assert!(client.recovery.missing());
 
         index.set_hover(super::AnalyzerKind::Rust, Some(Arc::clone(&client)));
+        index.replace_semantic(
+            super::AnalyzerKind::Swift,
+            vec![super::SemanticLink {
+                file: "app.swift".into(),
+                start: 0,
+                end: 4,
+                target_file: "lib.swift".into(),
+                target_line: 1,
+                target_utf16: None,
+                target_name: "show".into(),
+            }],
+        );
         let (updates, changes) = mpsc::channel();
         let submit = |mode| {
             client.recovery.submit(Job {
@@ -1868,15 +1891,21 @@ mod tests {
         tx.send(json!({"method":"experimental/serverStatus","params":{"quiescent":true,"message":null}})).unwrap();
         assert!(matches!(next(), Update::Refreshing));
         let hover_id = 2 + index.semantic_queries().len();
+        let uri = super::file_uri(&root.join(path)).unwrap();
         for id in 2..hover_id {
-            tx.send(json!({"id":id,"result":null})).unwrap();
+            tx.send(
+                json!({"id":id,"result":{"uri":uri,"range":{"start":{"line":1,"character":3}}}}),
+            )
+            .unwrap();
         }
         assert!(!client.recovery.missing());
         assert_eq!(client.recovery.epoch(), 1);
-        let Update::Done(Ok(updated)) = next() else {
+        let Update::Done(Ok(refreshed)) = next() else {
             panic!("expected refreshed index");
         };
-        let selected = super::hover::client_for(Some(&updated), None, path).unwrap();
+        assert!(refreshed.has_semantic(super::AnalyzerKind::Rust));
+        assert!(refreshed.has_semantic(super::AnalyzerKind::Swift));
+        let selected = super::hover::client_for(Some(&refreshed), None, path).unwrap();
         assert!(Arc::ptr_eq(selected, &client));
         let (wake, done) = mpsc::channel();
         let ticket = selected

@@ -150,7 +150,7 @@ pub(super) fn dependency_action(
             DependencyAction::Ask => pending.confirm = true,
             DependencyAction::Cancel => pending.confirm = false,
             DependencyAction::Copy => {
-                ctx.copy_text(crate::analysis::recovery::FETCH_COMMAND.into())
+                ctx.copy_text(crate::analysis::recovery::FETCH_COMMAND.into());
             }
             DependencyAction::Allow | DependencyAction::Reload => {
                 pending.confirm = false;

@@ -39,13 +39,16 @@ pub(in crate::ui) enum Header<'a> {
     },
     Loading,
     Ready(&'a crate::analysis::hover::Info),
+    RetryNavigation(Option<&'a crate::analysis::hover::Info>),
 }
 
 impl<'a> Header<'a> {
     fn action(self) -> Option<HoverToolbarEvent> {
         match self {
             Self::Unavailable => Some(HoverToolbarEvent::Retry),
-            Self::Ready(info) if info.targets.first().is_some_and(|t| t.primary) => {
+            Self::Ready(info) | Self::RetryNavigation(Some(info))
+                if info.targets.first().is_some_and(|t| t.primary) =>
+            {
                 Some(HoverToolbarEvent::TypeDefinition(0))
             }
             _ => None,
@@ -53,7 +56,7 @@ impl<'a> Header<'a> {
     }
 
     pub(super) fn info(self) -> Option<&'a crate::analysis::hover::Info> {
-        if let Self::Ready(info) = self {
+        if let Self::Ready(info) | Self::RetryNavigation(Some(info)) = self {
             Some(info)
         } else {
             None
@@ -370,6 +373,23 @@ fn dependencies(ui: &mut egui::Ui, prompt: Header<'_>) -> Option<DependencyActio
 
 fn signature_contents(ui: &mut egui::Ui, top: Header<'_>) -> Option<HoverToolbarEvent> {
     match top {
+        Header::RetryNavigation(info) => {
+            if let Some(info) = info
+                && let Some(event) = signature_contents(ui, Header::Ready(info))
+            {
+                return Some(event);
+            }
+            if ui
+                .add(super::kit::button((
+                    super::kit::icon_control("arrow-clockwise", "", 15.),
+                    "Retry navigation",
+                )))
+                .on_hover_text("Refresh symbol definitions offline")
+                .clicked()
+            {
+                return Some(HoverToolbarEvent::Dependencies(DependencyAction::Reload));
+            }
+        }
         Header::Ready(info) => {
             let event = header(ui, info);
             if let Some(module) = &info.module {

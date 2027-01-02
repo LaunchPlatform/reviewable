@@ -58,6 +58,13 @@ pub(super) fn stories() -> Vec<Story> {
             folder: "Components/Code",
             tags: &["inspection", "hover"],
             group: "Type hover",
+            name: "Interrupted navigation refresh",
+            make: || Box::new(Fixture::new(Placement::Interrupted)),
+        },
+        Story {
+            folder: "Components/Code",
+            tags: &["inspection", "hover"],
+            group: "Type hover",
             name: "Missing Cargo workspace lockfile",
             make: || Box::new(Fixture::new(Placement::NoLock)),
         },
@@ -136,6 +143,7 @@ enum Placement {
     Unavailable,
     Missing(bool),
     NoLock,
+    Interrupted,
     Project(Phase),
     Loading,
     Inline,
@@ -314,8 +322,8 @@ impl StoryState for Fixture {
             previous: self.previous,
             offer: self.offer,
         };
-        let info =
-            matches!(self.placement, Placement::Typed).then(|| crate::analysis::hover::Info {
+        let info = matches!(self.placement, Placement::Typed | Placement::Interrupted).then(|| {
+            crate::analysis::hover::Info {
                 text: "let result: Result<User, Error>".into(),
                 module: Some("app::model".into()),
                 targets: ["Result", "User", "Error"]
@@ -326,11 +334,13 @@ impl StoryState for Fixture {
                     })
                     .into(),
                 ..Default::default()
-            });
+            }
+        });
         let signature = self.signature();
         let status = match self.placement {
             Placement::Script | Placement::Updates(2 | 3) => Some(Header::Ready(&signature)),
             Placement::Project(phase) => Some(Header::Project(phase)),
+            Placement::Interrupted => Some(Header::RetryNavigation(info.as_ref())),
             Placement::NoLock => Some(Header::Dependencies {
                 confirm: false,
                 offer: crate::analysis::recovery::Offer::ReloadOnly,

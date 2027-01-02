@@ -5489,6 +5489,7 @@ dependencies = [
  "reviewable-ai",
  "reviewable-model",
  "roxmltree",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",
@@ -5502,6 +5503,7 @@ dependencies = [
  "url",
  "uuid",
  "webbrowser",
+ "win32job",
 ]
 
 [[package]]

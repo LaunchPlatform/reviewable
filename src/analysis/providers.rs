@@ -511,7 +511,11 @@ impl Provider {
 
     // Check indexed directories, including newly added files that could change
     // resolution in a byte-identical caller. Never follow checkout symlinks.
-    fn checkout(&self, root: &Path, cancel: &AtomicBool) -> Option<BTreeMap<String, String>> {
+    pub(super) fn checkout(
+        &self,
+        root: &Path,
+        cancel: &AtomicBool,
+    ) -> Option<BTreeMap<String, String>> {
         let mut expected: BTreeMap<_, _> = self
             .files
             .iter()
