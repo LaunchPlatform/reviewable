@@ -349,7 +349,12 @@ pub(super) fn show(ctx: &Context) {
             .filter(|&id| state.owns(ctx, id))
     };
     let (Some(response), Some(text)) = (
-        target.and_then(|id| ctx.read_response(id)),
+        target.and_then(|id| ctx.read_response(id)).or_else(|| {
+            // Moving to a lower item can dismiss the source tooltip. Its fixed-position
+            // menu can still use the settled selection and its own area as the anchor.
+            ctx.read_response(menu_id())
+                .filter(|r| open && r.layer_id.order == egui::Order::Tooltip)
+        }),
         state.text.clone(),
     ) else {
         if open {
@@ -374,6 +379,14 @@ pub(super) fn show(ctx: &Context) {
     let nested = state.nested;
     drop(selections);
     let mut popup = Popup::context_menu(&response).id(menu_id());
+    if response.layer_id.order == egui::Order::Tooltip {
+        // egui normally puts menus below tooltips. Match the source order and
+        // keep the menu on top for both painting and pointer hit testing.
+        popup = popup
+            .kind(egui::PopupKind::Tooltip)
+            .info(egui::UiStackInfo::new(egui::UiKind::Menu));
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Tooltip, menu_id()));
+    }
     let mut visible = true;
     if let Some(pos) = nested {
         popup = popup.at_position(pos).open_bool(&mut visible);
@@ -706,6 +719,64 @@ mod tests {
                 copy(&mut frame, &opened, "First\nA wider middle label\nThird");
             }
         }
+    }
+
+    #[test]
+    fn selected_tooltip_text_has_a_reachable_context_menu() {
+        let ctx = Context::default();
+        let mut time = 0.;
+        let mut frame = |events: Vec<Event>| {
+            time += if events.is_empty() { 0.5 } else { 0.02 };
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600., 400.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.label("Release notes").on_hover_ui(|ui| {
+                        ui.add(egui::Label::new("stable").selectable(true));
+                        ui.label("After");
+                        ui.label("https://doc.rust-lang.org/beta/releases.html");
+                    });
+                    super::show(ui.ctx());
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let link = text_rect(&frame(vec![]), "Release notes").unwrap().center();
+        frame(vec![Event::PointerMoved(link)]);
+        for _ in 0..5 {
+            frame(vec![]);
+        }
+        let pos = text_rect(&frame(vec![]), "stable").unwrap().center();
+        for _ in 0..2 {
+            click(&mut frame, pos, PointerButton::Primary);
+        }
+        frame(vec![]);
+        click(&mut frame, pos, PointerButton::Secondary);
+        frame(vec![]);
+        let opened = frame(vec![]);
+        let item = text_rect(&opened, "Copy").unwrap().center();
+        assert_eq!(
+            ctx.layer_id_at(item).unwrap().id,
+            super::menu_id(),
+            "Copy must be above the tooltip"
+        );
+        let last = text_rect(
+            &opened,
+            &crate::ui::kit::menu_text("chat-text", "Add to chat"),
+        )
+        .unwrap()
+        .center();
+        frame(vec![Event::PointerMoved(last)]);
+        for _ in 0..4 {
+            frame(vec![]);
+        }
+        let frame_after_move = frame(vec![]);
+        copy(&mut frame, &frame_after_move, "stable");
     }
 
     #[test]
