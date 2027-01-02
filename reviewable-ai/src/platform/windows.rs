@@ -74,6 +74,10 @@ pub(crate) fn normalize_component(current: &mut PathBuf) -> std::io::Result<()> 
     Ok(())
 }
 
+pub(crate) fn package_repository(_: &Path) -> bool {
+    false
+}
+
 pub(crate) fn approval_directory(path: &Path) -> bool {
     path.is_dir()
 }

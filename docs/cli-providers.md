@@ -87,6 +87,13 @@
   identity check and process creation are separate operations. Trust the
   local account and installer, and avoid updating the CLI during launch.
 
+- On macOS, Reviewable accepts Homebrew's default layout. Directories under
+  `/opt/homebrew` and `/usr/local` may be writable by the `admin` group, and
+  Homebrew's own Git repository at `/opt/homebrew` does not count as a
+  checkout. Other administrators of the Mac can replace a CLI installed
+  there. Group-writable executables, world-writable directories and
+  repositories nested inside Homebrew are still rejected.
+
 - Codex uses App Server v2 without a release allowlist. **Test protocol**
   checks initialization and the isolated home. Sign-in then verifies the
   browser flow, account, subscription usage and available models. If the

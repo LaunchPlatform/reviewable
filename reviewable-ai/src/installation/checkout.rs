@@ -53,6 +53,12 @@ impl From<&Path> for Checkout {
 
 pub(crate) struct Boundary(Option<PathBuf>);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Storage,
+    Cli,
+}
+
 impl Boundary {
     pub(crate) fn contains(&self, path: &Path) -> bool {
         self.0.as_ref().is_some_and(|root| path.starts_with(root))
@@ -62,15 +68,31 @@ impl Boundary {
     // link, including relative targets, checking for Git directories or
     // worktree pointer files without reading any repository configuration.
     pub(crate) fn outside(&self, path: &Path) -> Result<(), ()> {
+        self.check(path, Scope::Storage)
+    }
+
+    // An installed CLI may live in a package manager's own repository.
+    // The open checkout and every other repository stay excluded.
+    pub(crate) fn outside_for_cli(&self, path: &Path) -> Result<(), ()> {
+        self.check(path, Scope::Cli)
+    }
+
+    fn check(&self, path: &Path, scope: Scope) -> Result<(), ()> {
         let mut current = PathBuf::new();
-        self.walk(&mut current, path, &mut 40)?;
+        self.walk(&mut current, path, &mut 40, scope)?;
         if current != path.canonicalize().map_err(|_| ())? {
             return Err(());
         }
         Ok(())
     }
 
-    fn walk(&self, current: &mut PathBuf, path: &Path, links: &mut u8) -> Result<(), ()> {
+    fn walk(
+        &self,
+        current: &mut PathBuf,
+        path: &Path,
+        links: &mut u8,
+        scope: Scope,
+    ) -> Result<(), ()> {
         for part in path.components() {
             match part {
                 // A bare "C:" refers to the drive's current directory. Wait for
@@ -99,7 +121,7 @@ impl Boundary {
                 *links = links.checked_sub(1).ok_or(())?;
                 let target = current.read_link().map_err(|_| ())?;
                 current.pop();
-                self.walk(current, &target, links)?;
+                self.walk(current, &target, links, scope)?;
             } else if meta.is_dir() {
                 let git = current.join(".git");
                 match git.symlink_metadata() {
@@ -107,6 +129,10 @@ impl Boundary {
                     // Some sandboxes reserve an empty .git directory in
                     // writable mounts. It cannot describe a worktree.
                     Ok(m) if m.is_dir() && git.read_dir().map_err(|_| ())?.next().is_none() => {}
+                    Ok(m)
+                        if m.is_dir()
+                            && scope == Scope::Cli
+                            && crate::platform::package_repository(current) => {}
                     _ => return Err(()),
                 }
             }
