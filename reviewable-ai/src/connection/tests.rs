@@ -41,6 +41,7 @@ info='{"methodId":"grok.com","principalId":"fixture","teamBlockedReasons":[]}'
 credits='{"on_demand_enabled":false,"subscription_tier":"SuperGrok","config":{"creditUsagePercent":10}}'
 opts='{"sessionId":"s","configOptions":[{"type":"select","id":"model","category":"model","currentValue":"example","options":[{"value":"example"}]}]}'
 test "$GROK_AGENT" = "$HOME/reviewable.md"
+test "$GROK_TURN_SUMMARY" = false
 grep -q 'id: GrokBuild:ask_user_question' reviewable.md
 grep -q 'disallowedTools: .*GrokBuild:ask_user_question' reviewable.md
 reply initialize 1 '{"protocolVersion":1,"agentCapabilities":{},"authMethods":[{"id":"grok.com"}]}'

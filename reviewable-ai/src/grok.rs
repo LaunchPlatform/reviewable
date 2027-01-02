@@ -34,7 +34,7 @@ const NOTICES: usize = 64;
 const SESSIONS: usize = 32;
 const BILLING_RETRIES: usize = 10;
 const BILLING_DELAY: std::time::Duration =
-    std::time::Duration::from_millis(if cfg!(test) { 1 } else { 500 });
+    std::time::Duration::from_millis(if cfg!(test) { 1 } else { 1000 });
 
 /// Bind a trusted Grok Build process to one attempt. No code is sent on setup.
 ///
@@ -430,9 +430,10 @@ impl<T: Transport> Grok<T> {
         self.request(101, "_x.ai/billing", &json!({}), cancel)?;
         let mut billing = self.reply(101, cancel)?;
         // Grok answers `authenticate` before it has fetched the account
-        // settings that supply this field.
+        // settings that supply both fields. The wait covers one timed-out
+        // settings request and a retry.
         for _ in 0..BILLING_RETRIES {
-            if !billing["on_demand_enabled"].is_null() {
+            if !billing["on_demand_enabled"].is_null() || !billing["subscription_tier"].is_null() {
                 break;
             }
             std::thread::sleep(BILLING_DELAY);

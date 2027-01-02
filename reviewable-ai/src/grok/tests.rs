@@ -738,5 +738,7 @@ fn sign_in_waits_briefly_for_billing_settings() {
         Ok((10.0, url.to_owned()))
     );
     assert_eq!(with(&[metered, known]), Err(UNKNOWN));
+    let settled = json!({"subscription_tier":"SuperGrok","config":{"creditUsagePercent":10.0}});
+    assert_eq!(with(&[settled]), Err(UNKNOWN));
     assert_eq!(with(&vec![pending; 30]), Err(UNKNOWN));
 }

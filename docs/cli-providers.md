@@ -2,7 +2,9 @@
 
 ## Using the experimental connection
 
-1. Install the official CLI on Unix or Windows. With or without a repository open, go to
+1. Install the official CLI on Unix or Windows. For Grok Build, use the 1.x
+   installer at `https://x.ai/cli/install.sh` (`install.ps1` on Windows),
+   because 2.x and the Homebrew cask are not supported. With or without a repository open, go to
    **Project → AI models… → Add model** and select **Codex CLI** or **Grok Build**. **Find codex** or **Find grok**
    checks your saved choice first, then searches absolute `PATH` entries
    in order, skipping unsafe candidates. Desktop fallback directories
@@ -100,7 +102,7 @@
   and billing extensions, and flat model options. The adapter accepts SuperGrok
   and Heavy tiers with available included usage and on-demand billing disabled.
   It disables the shared leader and pins a dedicated profile through both the CLI flag and GROK_AGENT. The profile disables automatic CLI tools. Reviewable handles model lookup requests outside the CLI process.
-  The adapter targets Grok Build 1.x from `https://x.ai/cli/install.sh`.
+  The adapter targets Grok Build 1.x from `https://x.ai/cli/install.sh` or `install.ps1`.
   Grok Build 2.x, including the Homebrew `grok-build` cask, uses another
   sign-in flow and has no billing extension, so sign-in fails.
 - Each exchange has a 120-second deadline, an 8 MiB traffic limit and a
