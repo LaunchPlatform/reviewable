@@ -1256,10 +1256,7 @@ impl super::ReviewApp {
         // An expanded tool dock leaves no document column for the exit button.
         let area =
             if self.is_fullscreen() && matches!(tool_dock_mode, layout::ToolDockMode::Expanded) {
-                let mut controls = super::tab_bar::HistoryControls::new(&self.tabs)
-                    .with_modes(self.document_modes());
-                controls.page(ui);
-                events::document_events(controls, cmds);
+                events::tab_bar(ui, self, cmds);
                 ui.available_rect_before_wrap()
             } else {
                 area
@@ -1310,7 +1307,7 @@ impl super::ReviewApp {
                 }
             }
             column_ui(ui, content, "col-center", |ui| {
-                events::tab_bar(ui, &self.tabs, cmds);
+                events::tab_bar(ui, self, cmds);
                 ui.push_id(self.tabs.active().id, |ui| {
                     events::internal_page(ui, page, self, cmds);
                 });
@@ -1354,15 +1351,6 @@ impl super::ReviewApp {
         hit
     }
 
-    fn document_modes(&self) -> super::document_modes::Props<'_> {
-        super::document_modes::Props {
-            nav: self.nav_mode,
-            has_repository: self.session.is_some(),
-            fullscreen_since: self.is_fullscreen().then_some(self.fullscreen_started_at),
-            preview: self.preview.as_deref(),
-        }
-    }
-
     fn paint_document_area(
         &mut self,
         ui: &mut egui::Ui,
@@ -1397,20 +1385,10 @@ impl super::ReviewApp {
         let nav_line_pulse = self.active_nav_line_pulse(ui.ctx());
         let pulse = pulse.max(self.line_border_arrival(ui.ctx()));
         let nav_split_focus = self.nav_split_focus();
-        let fullscreen = self.is_fullscreen();
         let scroll_input = self.code_scroll_input(ui);
         column_ui(ui, rect, "col-center", |ui| {
-            if !fullscreen {
-                events::tab_bar(ui, &self.tabs, cmds);
-            }
-            let mut history = super::tab_bar::HistoryControls::new(&self.tabs).with_modes(
-                super::document_modes::Props {
-                    nav: self.nav_mode,
-                    has_repository: self.session.is_some(),
-                    fullscreen_since: fullscreen.then_some(self.fullscreen_started_at),
-                    preview: self.preview.as_deref(),
-                },
-            );
+            events::tab_bar(ui, self, cmds);
+            let mut history = super::tab_bar::HistoryControls::new(&self.tabs);
             hit = super::text_view::paint_center(
                 ui,
                 &mut history,
@@ -1463,7 +1441,7 @@ impl super::ReviewApp {
                     line_wrap: self.line_wrap,
                 },
             );
-            events::document_events(history, cmds);
+            events::tab_event(history.event, cmds);
         });
         if scroll.is_none()
             && mode == self.diff_mode

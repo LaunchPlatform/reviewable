@@ -271,14 +271,16 @@ fn cli_install(ui: &mut egui::Ui, app: &crate::ui::ReviewApp, cmds: &mut Vec<Cmd
 }
 
 /// Draw the tab strip. History belongs to the document below it.
-pub(in crate::ui) fn tab_bar(
-    ui: &mut egui::Ui,
-    tabs: &crate::shell::TabStrip,
-    cmds: &mut Vec<Cmd>,
-) {
-    let labels = TabBarLabels::of(tabs);
-    let props = labels.props(tabs);
-    tab_event(crate::ui::tab_bar::show(ui, &props), cmds);
+pub(super) fn tab_bar(ui: &mut egui::Ui, app: &crate::ui::ReviewApp, cmds: &mut Vec<Cmd>) {
+    let labels = TabBarLabels::of(&app.tabs);
+    let props = labels.props(&app.tabs);
+    let modes = crate::ui::document_modes::Props {
+        nav: app.nav_mode,
+        has_repository: app.session.is_some(),
+        fullscreen_since: app.is_fullscreen().then_some(app.fullscreen_started_at),
+        preview: app.preview.as_deref(),
+    };
+    tab_event(crate::ui::tab_bar::show(ui, &props, &modes), cmds);
 }
 
 pub(super) fn tab_event(event: Option<TabBarEvent>, cmds: &mut Vec<Cmd>) {
@@ -286,6 +288,14 @@ pub(super) fn tab_event(event: Option<TabBarEvent>, cmds: &mut Vec<Cmd>) {
         return;
     };
     cmds.push(match event {
+        TabBarEvent::Mode(event) => {
+            use crate::ui::document_modes::Event;
+            match event {
+                Event::Zen => Cmd::ToggleZen,
+                Event::Fullscreen => Cmd::ToggleFullscreen,
+                Event::About => Cmd::ToggleAbout,
+            }
+        }
         TabBarEvent::Back => Cmd::Back,
         TabBarEvent::Forward => Cmd::Forward,
         TabBarEvent::Earlier(index) => Cmd::SelectEarlier(index),
@@ -1008,29 +1018,13 @@ pub(super) fn page_command(
     )
 }
 
-pub(super) fn document_events(
-    history: crate::ui::tab_bar::HistoryControls<'_>,
-    cmds: &mut Vec<Cmd>,
-) {
-    use crate::ui::document_modes::Event;
-    tab_event(history.event, cmds);
-    if let Some(event) = history.mode_event {
-        cmds.push(match event {
-            Event::Fullscreen => Cmd::ToggleFullscreen,
-            Event::Zen => Cmd::ToggleZen,
-            Event::About => Cmd::ToggleAbout,
-        });
-    }
-}
-
 pub(super) fn internal_page(
     ui: &mut egui::Ui,
     page: crate::shell::InternalPage,
     app: &crate::ui::ReviewApp,
     cmds: &mut Vec<Cmd>,
 ) {
-    let mut history =
-        crate::ui::tab_bar::HistoryControls::new(&app.tabs).with_modes(app.document_modes());
+    let mut history = crate::ui::tab_bar::HistoryControls::new(&app.tabs);
     if !matches!(page, crate::shell::InternalPage::PullRequest(n) if app.pulls.number() == Some(n))
     {
         history.page(ui);
@@ -1061,7 +1055,7 @@ pub(super) fn internal_page(
             }
         }
     }
-    document_events(history, cmds);
+    tab_event(history.event, cmds);
 }
 
 pub(super) fn preview(ctx: &egui::Context, action: crate::ui::pulls::file_preview::Action) -> Cmd {

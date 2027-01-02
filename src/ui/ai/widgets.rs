@@ -1014,19 +1014,13 @@ pub(in crate::ui) fn document_toolbar(
     mode: Option<&mut DiffMode>,
     preview: Option<(&mut bool, &mut bool)>,
 ) -> Option<ToolbarEvent> {
-    history.narrow_preview(ui);
     ui.horizontal(|ui| {
         ui.set_min_height(30.);
-        let narrow = ui.available_width() < 410.;
-        if narrow {
-            ui.spacing_mut().item_spacing.x = 2.;
-        }
         history.show(ui);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = if narrow { 2. } else { 4. };
-            ui.spacing_mut().button_padding.x = if narrow { 3. } else { 6. };
+            ui.spacing_mut().item_spacing.x = 4.;
+            ui.spacing_mut().button_padding.x = 6.;
             ui.visuals_mut().interact_cursor = Some(egui::CursorIcon::PointingHand);
-            history.show_modes(ui);
             // Reserve space for the filename when Markdown diffs have all four actions.
             let compact = preview.is_some() && mode.is_some() && ui.available_width() < 360.;
             let ask = if compact || ui.available_width() < 220. {
@@ -1075,12 +1069,7 @@ pub(in crate::ui) fn document_toolbar(
                                 mode_label(ui, icon, label),
                             )
                         };
-                        if kit::describe(
-                            ui.add(button.min_size(vec2(if narrow { 25. } else { 30. }, 30.))),
-                            label,
-                        )
-                        .clicked()
-                        {
+                        if kit::describe(ui.add(button.min_size(vec2(30., 30.))), label).clicked() {
                             crate::ui::pulls::file_preview::remember_mode(ui.ctx(), view);
                             *active = matches!(view, Linked | Preview);
                             *linked = view == Linked;

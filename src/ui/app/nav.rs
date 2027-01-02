@@ -732,7 +732,7 @@ impl crate::ui::ReviewApp {
     }
 
     /// True while fullscreen is active (native monitor fullscreen hiding the top
-    /// bar, the left sidebar and file tabs). The tool dock keeps its open, collapsed, or expanded width.
+    /// bar and the left sidebar). The tool dock keeps its open, collapsed, or expanded width.
     pub(super) fn is_fullscreen(&self) -> bool {
         self.session.is_some() && self.fullscreen == Fullscreen::Active
     }
@@ -4209,6 +4209,12 @@ mod tests {
         };
         let exit = icon("corners-in");
         let zen = icon("frame-corners");
+        let tab = rects
+            .iter()
+            .find(|(text, _)| text == "lib.rs diff")
+            .expect("active tab")
+            .1;
+        assert!(tab.right() < zen.left() && (tab.center().y - zen.center().y).abs() < 6.);
         assert!(exit.right() < dock_x && exit.left() > dock_x - 60.);
         assert!(zen.right() < exit.left() && (zen.center().y - exit.center().y).abs() < 2.);
         assert!(exit.bottom() < app.code.viewport.unwrap().top());
@@ -4334,7 +4340,7 @@ mod tests {
     }
 
     #[test]
-    fn fullscreen_hides_tabs_but_keeps_the_document_toolbar() {
+    fn fullscreen_keeps_the_tab_bar_and_document_toolbar() {
         let mut app = test_app();
         app.diff_mode = DiffMode::Split;
         let ctx = egui::Context::default();
@@ -4363,8 +4369,7 @@ mod tests {
         app.toggle_fullscreen();
         let full = paint_texts(&ctx, &mut app, 1.2);
         assert!(app.is_fullscreen());
-        assert!(!full.iter().any(|text| text == "lib.rs diff"));
-        for label in ["Unified", "Split"] {
+        for label in chrome {
             assert!(full.iter().any(|text| text == label), "missing {label}");
         }
         assert!(
@@ -4378,7 +4383,7 @@ mod tests {
         let full_viewport = app.code.viewport.expect("Fullscreen paints the code");
         assert!(
             full_viewport.top() + 24.0 < normal_top,
-            "code should start higher without the tabs and project menu: {} vs {normal_top}",
+            "code should start higher without the project menu: {} vs {normal_top}",
             full_viewport.top()
         );
         assert!(full_viewport.height() > 100.0);

@@ -57,6 +57,7 @@ pub(in crate::ui) enum TabBarEvent {
     Select(usize),
     Close(usize),
     Menu(u64, TabAction),
+    Mode(super::document_modes::Event),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,13 +131,29 @@ const STRIP_PAD_X: f32 = 10.0;
 const TAB_RADIUS: u8 = 10;
 const HISTORY_H: f32 = 30.;
 
-pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<TabBarEvent> {
-    let mut event = None;
+pub(in crate::ui) fn show(
+    ui: &mut egui::Ui,
+    props: &TabBarProps<'_>,
+    modes: &super::document_modes::Props<'_>,
+) -> Option<TabBarEvent> {
     let width = ui.available_width();
     let (strip, _) = ui.allocate_exact_size(egui::vec2(width, TAB_H), egui::Sense::hover());
     // The next row is the open file. Cancelling the gap lets the active tab sit on that page.
     ui.add_space(-ui.spacing().item_spacing.y);
     ui.painter().rect_filled(strip, 0.0, strip_fill(ui));
+
+    // Reserve the actual width of the pinned actions (including the preview badge)
+    // before sizing tabs, close buttons and drag targets.
+    let mut actions = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("tab-modes")
+            .max_rect(strip.shrink2(egui::vec2(STRIP_PAD_X, 0.)))
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    actions.spacing_mut().item_spacing.x = 4.;
+    let mut event = super::document_modes::show(&mut actions, modes).map(TabBarEvent::Mode);
+    let mut tab_area = strip;
+    tab_area.set_right(actions.min_rect().left().max(strip.left()));
 
     let mut font = tab_font(ui);
     font.size = font.size.max(14.);
@@ -146,7 +163,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
     } else {
         CloseButton::Hidden
     };
-    let slots = place_tabs(strip, &text_widths, close_button);
+    let slots = place_tabs(tab_area, &text_widths, close_button);
     let hits = collect_tab_hits(ui, &slots, props.entries, &mut event);
 
     for (index, slot) in slots.iter().enumerate() {
@@ -198,7 +215,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
         }
     }
     if let Some(from) = hits.iter().position(|hit| hit.dragging || hit.dropped) {
-        let (to, marker) = drop_target(ui, strip, &slots, from)?;
+        let (to, marker) = drop_target(ui, tab_area, &slots, from)?;
         if hits[from].dropped {
             return Some(TabBarEvent::Move(
                 props.entries.get(from)?.id,
@@ -275,21 +292,14 @@ fn measure_tabs(ui: &egui::Ui, props: &TabBarProps<'_>, font: &egui::FontId) -> 
 pub(in crate::ui) struct HistoryControls<'a> {
     tabs: Option<&'a crate::shell::TabStrip>,
     pub event: Option<TabBarEvent>,
-    modes: Option<super::document_modes::Props<'a>>,
-    pub mode_event: Option<super::document_modes::Event>,
 }
 
 impl<'a> HistoryControls<'a> {
     pub(in crate::ui) fn new(tabs: &'a crate::shell::TabStrip) -> Self {
         Self {
             tabs: Some(tabs),
-            ..Default::default()
+            event: None,
         }
-    }
-
-    pub(in crate::ui) fn with_modes(mut self, modes: super::document_modes::Props<'a>) -> Self {
-        self.modes = Some(modes);
-        self
     }
 
     pub(in crate::ui) fn show(&mut self, ui: &mut egui::Ui) {
@@ -299,34 +309,9 @@ impl<'a> HistoryControls<'a> {
         }
     }
 
-    // In a narrow document the preview build label would displace the filename
-    // and push Markdown actions into the history buttons.
-    pub(in crate::ui) fn narrow_preview(&mut self, ui: &mut egui::Ui) {
-        if ui.available_width() < 520.
-            && let Some(props) = &mut self.modes
-            && props.fullscreen_since.is_some()
-            && let Some(identity) = props.preview.take()
-            && super::about::show_version_button(
-                ui,
-                super::about::AboutProps::current().version,
-                Some(identity),
-            )
-            .is_some()
-        {
-            self.mode_event = Some(super::document_modes::Event::About);
-        }
-    }
-
-    pub(in crate::ui) fn show_modes(&mut self, ui: &mut egui::Ui) {
-        if let Some(props) = &self.modes {
-            self.mode_event = super::document_modes::show(ui, props).or(self.mode_event.take());
-            ui.separator();
-        }
-    }
-
     fn buttons(&mut self, ui: &mut egui::Ui) {
         let Some(tabs) = self.tabs else { return };
-        let width = if ui.available_width() < 360. {
+        let width = if ui.available_width() < 320. {
             25.
         } else {
             32.
@@ -364,17 +349,7 @@ impl<'a> HistoryControls<'a> {
     ) {
         Self::inset(ui, |ui| {
             self.show(ui);
-            if self.modes.is_some() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    self.show_modes(ui);
-                    ui.with_layout(
-                        egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
-                        content,
-                    );
-                });
-            } else {
-                content(ui);
-            }
+            content(ui);
         });
     }
 
@@ -390,14 +365,7 @@ impl<'a> HistoryControls<'a> {
     /// directly below their tabs, even while a destination is loading.
     pub(in crate::ui) fn page(&mut self, ui: &mut egui::Ui) {
         if self.tabs.is_some() {
-            Self::inset(ui, |ui| {
-                self.buttons(ui);
-                if let Some(props) = &self.modes {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.mode_event = super::document_modes::show(ui, props);
-                    });
-                }
-            });
+            Self::inset(ui, |ui| self.buttons(ui));
         }
     }
 }
@@ -985,7 +953,13 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| event = super::show(ui, &labels.props(strip)),
+                |ui| {
+                    event = super::show(
+                        ui,
+                        &labels.props(strip),
+                        &crate::ui::document_modes::Props::default(),
+                    );
+                },
             );
             let mut text = Vec::new();
             for shape in &out.shapes {
@@ -1078,7 +1052,11 @@ mod tests {
         let mut icon = String::new();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             icon = icon_glyph_and_color(ui, FileIcon::File).0.to_string();
-            let _ = super::show(ui, &labels.props(&strip));
+            let _ = super::show(
+                ui,
+                &labels.props(&strip),
+                &crate::ui::document_modes::Props::default(),
+            );
         });
         output.textures_delta.clear();
         let mut painted = Vec::new();
@@ -1094,7 +1072,7 @@ mod tests {
     }
 
     #[test]
-    fn arrows_share_the_file_header_and_leave_the_tab_strip_free() {
+    fn mode_buttons_share_the_tab_row_and_history_stays_with_the_file() {
         use crate::shell::{TabStrip, ViewKind};
         use crate::ui::{ai::widgets, fixtures::view, kit};
         let ctx = egui::Context::default();
@@ -1104,7 +1082,11 @@ mod tests {
         let labels = super::TabBarLabels::of(&strip);
         let out = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(500.);
-            let _ = super::show(ui, &labels.props(&strip));
+            let _ = super::show(
+                ui,
+                &labels.props(&strip),
+                &crate::ui::document_modes::Props::default(),
+            );
             widgets::document_header(
                 ui,
                 &widgets::Title {
@@ -1136,7 +1118,12 @@ mod tests {
         let forward = center(&kit::phosphor_icon("arrow-right").unwrap().0.to_string());
         let file = center("src/cache.rs");
         assert!(back.x < forward.x && forward.x < file.x);
-        assert!(center("cache.rs").y < back.y);
+        let tab = center("cache.rs");
+        let zen = center(&kit::phosphor_icon("frame-corners").unwrap().0.to_string());
+        let fullscreen = center(&kit::phosphor_icon("corners-out").unwrap().0.to_string());
+        assert!(tab.x < zen.x && zen.x < fullscreen.x && fullscreen.x > 450.);
+        assert!((tab.y - zen.y).abs() < 6. && (zen.y - fullscreen.y).abs() < 1.);
+        assert!(tab.y < back.y);
         assert!((back.y - file.y).abs() <= 1. && (forward.y - file.y).abs() <= 1.);
     }
 
@@ -1149,13 +1136,6 @@ mod tests {
         let strip = TabStrip::new(view("doc.md", ViewKind::File, 0, ""));
         let out = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(360.);
-            let mut controls =
-                super::HistoryControls::new(&strip).with_modes(crate::ui::document_modes::Props {
-                    nav: crate::ui::NavMode::Off,
-                    has_repository: true,
-                    fullscreen_since: Some(0.),
-                    preview: Some("preview"),
-                });
             widgets::document_header(
                 ui,
                 &widgets::Title {
@@ -1163,7 +1143,7 @@ mod tests {
                     notice: "",
                     change: None,
                 },
-                &mut controls,
+                &mut super::HistoryControls::new(&strip),
                 Some(&mut DiffMode::Split),
                 Some((&mut false, &mut false)),
             );
@@ -1334,7 +1314,7 @@ mod tests {
                 ui.ctx().set_visuals(egui::Visuals::dark());
                 ui.spacing_mut().item_spacing.y = 8.0;
                 let top = ui.cursor().min.y;
-                let _ = super::show(ui, &props);
+                let _ = super::show(ui, &props, &crate::ui::document_modes::Props::default());
                 cursor_gap = ui.cursor().min.y - top;
             },
         );

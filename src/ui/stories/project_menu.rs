@@ -394,8 +394,23 @@ impl Fixture {
     }
 
     fn destination(&mut self, ui: &mut Ui) {
-        if self.ai.is_some() {
-            self.buttons(ui);
+        use crate::ui::tab_bar::{TabBarEvent, TabBarLabels};
+        let view = if self.ai.is_some() {
+            crate::shell::InternalPage::AiModels.snapshot()
+        } else {
+            let path = if self.markdown.is_some() {
+                "docs/review.md"
+            } else {
+                "src/cache.rs"
+            };
+            crate::ui::fixtures::view(path, crate::shell::ViewKind::Diff, 0, "")
+        };
+        let strip = crate::shell::TabStrip::new(view);
+        let labels = TabBarLabels::of(&strip);
+        if let Some(TabBarEvent::Mode(event)) =
+            crate::ui::tab_bar::show(ui, &labels.props(&strip), &self.modes(ui))
+        {
+            self.handle_mode(Some(&event));
         }
         if let Some(ai) = &mut self.ai {
             ai.ui(ui);
@@ -405,7 +420,6 @@ impl Fixture {
     }
 
     fn document(&mut self, ui: &mut Ui) {
-        ui.separator();
         ui.scope(|ui| {
             widgets::style(ui);
             let mut change = ChangedFile {
@@ -432,8 +446,7 @@ impl Fixture {
                 notice: "",
                 change: Some(&change),
             };
-            let mut controls =
-                crate::ui::tab_bar::HistoryControls::default().with_modes(self.modes(ui));
+            let mut controls = crate::ui::tab_bar::HistoryControls::default();
             widgets::document_toolbar(
                 ui,
                 &props,
@@ -443,7 +456,6 @@ impl Fixture {
                     .as_mut()
                     .map(|v| (v, &mut self.preview.linked)),
             );
-            self.handle_mode(controls.mode_event.as_ref());
         });
         ui.separator();
         self.content(ui);

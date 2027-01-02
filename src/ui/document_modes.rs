@@ -1,7 +1,8 @@
-//! Right edge of the document toolbar. Fullscreen and Zen mode are independent.
+//! Right edge of the tab bar. Fullscreen and Zen mode are independent.
 use super::{NavMode, about, kit, shortcut::CommandKey};
 use egui::{Align2, Color32, Rect, Ui, pos2, vec2};
 
+#[derive(Default)]
 pub(super) struct Props<'a> {
     pub nav: NavMode,
     pub has_repository: bool,
@@ -9,6 +10,7 @@ pub(super) struct Props<'a> {
     pub preview: Option<&'a str>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Event {
     Zen,
     Fullscreen,
