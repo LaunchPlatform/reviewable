@@ -4,8 +4,8 @@ use egui::{Align2, Color32, Rect, Ui, pos2, vec2};
 
 pub(super) struct Props<'a> {
     pub nav: NavMode,
-    pub workspace: bool,
-    pub fullscreen: bool,
+    pub has_repository: bool,
+    pub fullscreen_since: Option<f64>,
     pub preview: Option<&'a str>,
 }
 
@@ -18,7 +18,7 @@ pub(super) enum Event {
 /// Called in right-to-left order, before any variable-width actions.
 pub(super) fn show(ui: &mut Ui, props: &Props<'_>) -> Option<Event> {
     let mut event = None;
-    let full = props.fullscreen;
+    let full = props.fullscreen_since.is_some();
     let (icon, label) = if full {
         ("corners-in", "Exit fullscreen (F)")
     } else {
@@ -26,17 +26,20 @@ pub(super) fn show(ui: &mut Ui, props: &Props<'_>) -> Option<Event> {
     };
     let response = ui
         .add_enabled(
-            props.workspace,
+            props.has_repository,
             kit::choice::button(ui, full.into(), kit::icon_control(icon, label, 16.))
                 .min_size(vec2(30., 30.)),
         )
         .accessible_name(label)
-        .on_disabled_hover_text("Open a workspace first")
+        .on_disabled_hover_text("Open a repository first")
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.clicked() {
         event = Some(Event::Fullscreen);
     }
-    if !exit_hint(ui, response.rect, props) {
+    if !props
+        .fullscreen_since
+        .is_some_and(|start| exit_hint(ui, response.rect, start))
+    {
         response.on_hover_text(label);
     }
 
@@ -66,17 +69,11 @@ pub(super) fn show(ui: &mut Ui, props: &Props<'_>) -> Option<Event> {
     event
 }
 
-fn exit_hint(ui: &Ui, button: Rect, props: &Props<'_>) -> bool {
+fn exit_hint(ui: &Ui, button: Rect, start: f64) -> bool {
     const HOLD: f64 = 2.5;
     const FADE: f64 = 0.45;
-    // One timer per window, shared across documents and toolbar layout changes.
     let id = egui::Id::unique("fullscreen-entry");
-    if !props.fullscreen {
-        ui.data_mut(|data| data.remove::<f64>(id));
-        return false;
-    }
     let now = ui.input(|input| input.time);
-    let start = ui.data_mut(|data| *data.get_temp_mut_or_insert_with(id, || now));
     let elapsed = now - start;
     if elapsed >= HOLD + FADE {
         return false;

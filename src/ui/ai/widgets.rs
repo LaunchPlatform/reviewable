@@ -1014,6 +1014,7 @@ pub(in crate::ui) fn document_toolbar(
     mode: Option<&mut DiffMode>,
     preview: Option<(&mut bool, &mut bool)>,
 ) -> Option<ToolbarEvent> {
+    history.narrow_preview(ui);
     ui.horizontal(|ui| {
         ui.set_min_height(30.);
         let narrow = ui.available_width() < 410.;

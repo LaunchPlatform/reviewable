@@ -206,6 +206,7 @@ impl super::ReviewApp {
             nav_mode: super::NavMode::Off,
             pan_keys: super::text_view::PanKeys::default(),
             fullscreen: super::Fullscreen::Off,
+            fullscreen_started_at: 0.,
             line_wrap: super::text_view::LineWrap::Scroll,
             os_fullscreen: super::OsFullscreenSync::Idle,
             nav: super::nav::NavState::new(),
@@ -1356,8 +1357,8 @@ impl super::ReviewApp {
     fn document_modes(&self) -> super::document_modes::Props<'_> {
         super::document_modes::Props {
             nav: self.nav_mode,
-            workspace: self.session.is_some(),
-            fullscreen: self.is_fullscreen(),
+            has_repository: self.session.is_some(),
+            fullscreen_since: self.is_fullscreen().then_some(self.fullscreen_started_at),
             preview: self.preview.as_deref(),
         }
     }
@@ -1405,8 +1406,8 @@ impl super::ReviewApp {
             let mut history = super::tab_bar::HistoryControls::new(&self.tabs).with_modes(
                 super::document_modes::Props {
                     nav: self.nav_mode,
-                    workspace: self.session.is_some(),
-                    fullscreen,
+                    has_repository: self.session.is_some(),
+                    fullscreen_since: fullscreen.then_some(self.fullscreen_started_at),
                     preview: self.preview.as_deref(),
                 },
             );

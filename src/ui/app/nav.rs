@@ -815,7 +815,10 @@ impl crate::ui::ReviewApp {
             return;
         }
         self.fullscreen = match self.fullscreen {
-            Fullscreen::Off => Fullscreen::Active,
+            Fullscreen::Off => {
+                self.fullscreen_started_at = self.frame_time;
+                Fullscreen::Active
+            }
             Fullscreen::Active => Fullscreen::Off,
         };
     }
@@ -4256,6 +4259,9 @@ mod tests {
         assert!(!hint(&mut app, 6.));
         app.toggle_zen_without_ctx();
         assert!(!hint(&mut app, 7.));
+        // The document column disappears while the tool dock is expanded.
+        app.tool_dock.open = true;
+        app.tool_dock.expanded = true;
         app.toggle_fullscreen();
         assert!(!hint(&mut app, 8.));
         app.toggle_fullscreen();

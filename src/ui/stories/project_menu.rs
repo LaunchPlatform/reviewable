@@ -92,6 +92,7 @@ enum Surface {
 
 struct Fixture {
     surface: Surface,
+    fullscreen_since: Option<f64>,
     ai: Option<Box<super::ai::Example>>,
     project: PathBuf,
     mode: DiffMode,
@@ -122,6 +123,7 @@ impl Fixture {
     fn new(surface: Surface) -> Self {
         Self {
             surface,
+            fullscreen_since: None,
             ai: None,
             project: CURRENT.into(),
             mode: DiffMode::Unified,
@@ -232,12 +234,8 @@ impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut Ui) {
         use egui::ThemePreference;
         use project_menu::{Menu, View};
+        self.fullscreen_key(ui);
         if self.surface == Surface::Fullscreen {
-            if !ui.ctx().egui_wants_keyboard_input()
-                && project_menu::take_key(ui.ctx(), egui::Modifiers::NONE, egui::Key::F)
-            {
-                self.surface = Surface::Review;
-            }
             self.destination(ui);
             return;
         }
@@ -335,6 +333,7 @@ struct ModeButtons(Fixture);
 
 impl StoryState for ModeButtons {
     fn ui(&mut self, ui: &mut Ui) {
+        self.0.fullscreen_key(ui);
         self.0.buttons(ui);
     }
 }
@@ -348,16 +347,30 @@ impl Fixture {
         };
     }
 
-    fn modes(&self) -> document_modes::Props<'static> {
+    fn fullscreen_key(&mut self, ui: &Ui) {
+        if !ui.ctx().egui_wants_keyboard_input()
+            && project_menu::take_key(ui.ctx(), egui::Modifiers::NONE, egui::Key::F)
+        {
+            self.handle_mode(Some(&document_modes::Event::Fullscreen));
+        }
+    }
+
+    fn modes(&mut self, ui: &Ui) -> document_modes::Props<'static> {
+        if self.surface == Surface::Fullscreen {
+            self.fullscreen_since
+                .get_or_insert_with(|| ui.input(|i| i.time));
+        } else {
+            self.fullscreen_since = None;
+        }
         document_modes::Props {
             nav: self.nav,
-            fullscreen: self.surface == Surface::Fullscreen,
-            workspace: true,
+            fullscreen_since: self.fullscreen_since,
+            has_repository: true,
             preview: None,
         }
     }
 
-    fn handle_mode(&mut self, event: Option<document_modes::Event>) {
+    fn handle_mode(&mut self, event: Option<&document_modes::Event>) {
         match event {
             Some(document_modes::Event::Zen) => self.toggle_zen(),
             Some(document_modes::Event::Fullscreen) => {
@@ -374,8 +387,8 @@ impl Fixture {
     fn buttons(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let event = document_modes::show(ui, &self.modes());
-                self.handle_mode(event);
+                let event = document_modes::show(ui, &self.modes(ui));
+                self.handle_mode(event.as_ref());
             });
         });
     }
@@ -420,7 +433,7 @@ impl Fixture {
                 change: Some(&change),
             };
             let mut controls =
-                crate::ui::tab_bar::HistoryControls::default().with_modes(self.modes());
+                crate::ui::tab_bar::HistoryControls::default().with_modes(self.modes(ui));
             widgets::document_toolbar(
                 ui,
                 &props,
@@ -430,7 +443,7 @@ impl Fixture {
                     .as_mut()
                     .map(|v| (v, &mut self.preview.linked)),
             );
-            self.handle_mode(controls.mode_event);
+            self.handle_mode(controls.mode_event.as_ref());
         });
         ui.separator();
         self.content(ui);
@@ -533,4 +546,25 @@ fn fullscreen_story_leaves_f_to_focused_inputs() {
     }
     assert_eq!(text, "f");
     assert!(fixture.surface == Surface::Fullscreen);
+}
+
+#[test]
+fn fullscreen_hint_story_accepts_the_advertised_shortcut() {
+    let ctx = egui::Context::default();
+    let mut story = ModeButtons(Fixture::new(Surface::Fullscreen));
+    ctx.run_ui(
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::F,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |ui| story.ui(ui),
+    )
+    .drop_without_applying_deltas();
+    assert!(story.0.surface == Surface::Review);
 }

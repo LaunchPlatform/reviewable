@@ -299,9 +299,27 @@ impl<'a> HistoryControls<'a> {
         }
     }
 
+    // In a narrow document the preview build label would displace the filename
+    // and push Markdown actions into the history buttons.
+    pub(in crate::ui) fn narrow_preview(&mut self, ui: &mut egui::Ui) {
+        if ui.available_width() < 520.
+            && let Some(props) = &mut self.modes
+            && props.fullscreen_since.is_some()
+            && let Some(identity) = props.preview.take()
+            && super::about::show_version_button(
+                ui,
+                super::about::AboutProps::current().version,
+                Some(identity),
+            )
+            .is_some()
+        {
+            self.mode_event = Some(super::document_modes::Event::About);
+        }
+    }
+
     pub(in crate::ui) fn show_modes(&mut self, ui: &mut egui::Ui) {
         if let Some(props) = &self.modes {
-            self.mode_event = super::document_modes::show(ui, props);
+            self.mode_event = super::document_modes::show(ui, props).or(self.mode_event.take());
             ui.separator();
         }
     }
@@ -1134,9 +1152,9 @@ mod tests {
             let mut controls =
                 super::HistoryControls::new(&strip).with_modes(crate::ui::document_modes::Props {
                     nav: crate::ui::NavMode::Off,
-                    workspace: true,
-                    fullscreen: false,
-                    preview: None,
+                    has_repository: true,
+                    fullscreen_since: Some(0.),
+                    preview: Some("preview"),
                 });
             widgets::document_header(
                 ui,
