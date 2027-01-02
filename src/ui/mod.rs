@@ -78,9 +78,7 @@ pub struct ReviewApp {
     diff_mode: DiffMode,
     tool_dock: tool_dock::ToolDockState,
     jump: Option<JumpMotion>,
-    picker: Option<PickerState>,
-    picker_wait: Option<PickerWait>,
-    picker_generation: u64,
+    picker: app::FolderPicker,
     about: AboutState,
     github: app::github::Connection,
     cli: CliState,
@@ -197,27 +195,6 @@ pub struct ReviewApp {
     line_border_fade: Option<LineBorderFade>,
     /// egui frame timestamp captured at the start of `ui()`.
     frame_time: f64,
-}
-
-struct PickerState {
-    input: folder_picker::Input,
-    browse: Option<app::FolderBrowse>,
-    pending_label: String,
-}
-
-enum PickerUpdate {
-    Progress(String),
-    Done(app::FolderBrowse),
-    Cancelled,
-}
-
-struct PickerWait {
-    started_at: std::time::Instant,
-    generation: u64,
-    title: &'static str,
-    detail: String,
-    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    rx: mpsc::Receiver<PickerUpdate>,
 }
 
 struct TrustPersistRequest {

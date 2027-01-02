@@ -108,6 +108,8 @@ comes from **Before**, even when you open it in the Unified popup.
 - An **internal page** has an app route such as `reviewable://settings/ai-models` for **AI models**. A **source address** identifies a commit or working-tree file and optionally a line, range or symbol. A **view snapshot** holds additional restoration state such as the diff layout.
 - The **PR workspace** is a pull request’s view in the [document area](#window-and-tools). Its **PR tabs** are Overview, Commits and Review. A **PR diff** is a separate file destination within the PR workspace.
 - **Find** searches loaded text in the focused pane. **Project search** scans the active file tree. The **command panel** opens files, diffs or commands. **Zen search** filters the active navigation list, such as branches, PRs or hunks.
+- The **folder picker** is the Open project window for browsing folders and choosing a repository.
+- A **background job** is work that runs off the UI thread and reports back to the part of the app that started it. Starting a newer job for the same purpose, or cancelling, discards the older job's result.
 - **Zen mode** enables keyboard navigation and the **navigation map**. A **level** sets what you move through, such as hunks or lines. At hunk level, **Split left** and **Split right** select focus within Split. At line level, **Lines** and **Free-form** control cursor movement and selection. **Fullscreen** changes the window display independently of panel expansion.
 
 ## AI panel and model settings

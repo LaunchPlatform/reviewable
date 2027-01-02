@@ -1,6 +1,5 @@
 //! Applying queued UI commands.
 
-use super::picker::PickerTarget;
 use crate::ui::Cmd;
 use crate::ui::tabs::JumpSource;
 use crate::ui::tabs::TabTarget;
@@ -559,12 +558,26 @@ impl crate::ui::ReviewApp {
     }
 
     fn apply_picker(&mut self, action: crate::ui::PickerAction) {
-        match action {
-            crate::ui::PickerAction::Up => self.picker_up(),
-            crate::ui::PickerAction::Enter(path) => self.picker_enter(path),
-            crate::ui::PickerAction::Choose => self.picker_choose(),
-            crate::ui::PickerAction::Cancel => self.cancel_picker_load(),
-            crate::ui::PickerAction::Close => self.close_picker(),
+        let result = match action {
+            crate::ui::PickerAction::Up => self.picker.up(),
+            crate::ui::PickerAction::Enter(path) => self.picker.enter(path),
+            crate::ui::PickerAction::Choose => {
+                if let Some(dir) = self.picker.chosen() {
+                    self.start_open_repo(dir, crate::ui::OpenKind::AnyPath);
+                }
+                Ok(())
+            }
+            crate::ui::PickerAction::Cancel => {
+                self.picker.cancel_load();
+                Ok(())
+            }
+            crate::ui::PickerAction::Close => {
+                self.picker.close();
+                Ok(())
+            }
+        };
+        if let Err(message) = result {
+            self.error = Some(message);
         }
     }
 
@@ -577,21 +590,9 @@ impl crate::ui::ReviewApp {
             .and_then(std::path::Path::to_str)
             .unwrap_or(self.path_input.trim())
             .to_owned();
-        let pending_label = if input.is_empty() {
-            "Locating home folder…".to_owned()
-        } else {
-            input.clone()
-        };
-        if let Some(state) = &mut self.picker {
-            state.pending_label = pending_label;
-        } else {
-            self.picker = Some(crate::ui::PickerState {
-                input: crate::ui::folder_picker::Input::default(),
-                browse: None,
-                pending_label,
-            });
+        if let Err(message) = self.picker.open(input) {
+            self.error = Some(message);
         }
-        self.start_picker_load(PickerTarget::FromInput(input), "Opening folder");
     }
 
     fn toggle_about(&mut self) {
@@ -615,45 +616,6 @@ impl crate::ui::ReviewApp {
             crate::diagnostics::event(crate::diagnostics::Level::Info, "repository", "refresh");
             self.start_open_repo(session.root.clone(), crate::ui::OpenKind::AnyPath);
         }
-    }
-
-    fn picker_up(&mut self) {
-        let Some(parent) = self
-            .picker
-            .as_ref()
-            .and_then(|state| state.browse.as_ref())
-            .and_then(|browse| browse.dir.parent())
-            .map(std::path::Path::to_path_buf)
-        else {
-            return;
-        };
-        self.picker_enter(parent);
-    }
-
-    fn picker_enter(&mut self, path: std::path::PathBuf) {
-        if self.picker.is_none() {
-            self.picker = Some(crate::ui::PickerState {
-                input: crate::ui::folder_picker::Input::default(),
-                browse: None,
-                pending_label: path.display().to_string(),
-            });
-        }
-        self.start_picker_load(PickerTarget::Directory(path), "Loading folder");
-    }
-
-    fn picker_choose(&mut self) {
-        let Some(state) = &self.picker else {
-            return;
-        };
-        let Some(browse) = &state.browse else {
-            return;
-        };
-        let dir = state
-            .input
-            .selected
-            .clone()
-            .unwrap_or_else(|| browse.dir.clone());
-        self.start_open_repo(dir, crate::ui::OpenKind::AnyPath);
     }
 
     pub(super) fn open_nav_target(&mut self, path: &str, source: JumpSource, target: TabTarget) {

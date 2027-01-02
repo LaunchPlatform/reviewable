@@ -22,7 +22,7 @@ use super::zen_search::Source;
 
 impl crate::ui::ReviewApp {
     pub(super) fn take_command_panel_shortcut(&mut self, ctx: &egui::Context) {
-        if self.picker.is_some() {
+        if self.picker.is_open() {
             return;
         }
         let Some(mode) = ctx.input_mut(consume_palette_shortcut) else {

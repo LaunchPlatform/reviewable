@@ -1,8 +1,14 @@
 //! One outstanding result per slot. Dropping a slot stops the producer.
+//! [`StreamWorker`] also carries updates sent before that result.
+mod stream;
+
 use crate::diagnostics::{Level, event, scope};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+#[cfg(test)]
+pub(super) use stream::Fixture;
+pub(super) use stream::{Reporter, StreamWorker};
 
 fn run_job<T>(flag: &AtomicBool, sender: &mpsc::Sender<T>, work: impl FnOnce(&AtomicBool) -> T) {
     let _scope = scope("worker", "start");
@@ -35,6 +41,16 @@ impl<T: Send + 'static> Worker<T> {
         wake: impl FnOnce() + Send + 'static,
         work: impl FnOnce(&Arc<AtomicBool>) -> T + Send + 'static,
     ) -> std::io::Result<Self> {
+        Self::spawn_thread(name, wake, move |flag, sender| {
+            run_job(flag, sender, |_| work(flag));
+        })
+    }
+
+    fn spawn_thread(
+        name: &str,
+        wake: impl FnOnce() + Send + 'static,
+        run: impl FnOnce(&Arc<AtomicBool>, &mpsc::Sender<T>) + Send + 'static,
+    ) -> std::io::Result<Self> {
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
@@ -44,7 +60,7 @@ impl<T: Send + 'static> Worker<T> {
                 // Drop the channel before waking on unwind as well as success.
                 let _wake = WakeOnDrop(Some(wake));
                 let sender = tx;
-                run_job(&flag, &sender, |_| work(&flag));
+                run(&flag, &sender);
             })
             .inspect_err(|_| event(Level::Error, "worker", "spawn_failed"))?;
         Ok(Self {
@@ -202,7 +218,7 @@ mod tests {
     use super::Worker;
     use std::sync::mpsc;
     use std::time::Duration;
-
+    #[cfg(test)]
     #[test]
     fn disconnected_is_terminal_and_distinct_from_pending() {
         let (tx, rx) = mpsc::channel::<()>();

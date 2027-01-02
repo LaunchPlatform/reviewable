@@ -750,7 +750,7 @@ impl super::ReviewApp {
     /// roll the close back. Shift and Alt stay free. The folder picker keeps
     /// the key. The last tab stays open.
     pub(super) fn take_close_tab_shortcut(&self, ctx: &egui::Context) -> bool {
-        if self.picker.is_some() {
+        if self.picker.is_open() {
             return false;
         }
         let pressed = ctx.input_mut(consume_close_tab_key);
@@ -1583,11 +1583,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = crate::ui::ReviewApp::new(None);
         open_tabs(&mut app, &["src/kept.rs", "src/active.rs"]);
-        app.picker = Some(crate::ui::PickerState {
-            input: crate::ui::folder_picker::Input::default(),
-            browse: None,
-            pending_label: String::new(),
-        });
+        app.picker.show_fixture(None);
         run_frame(
             &ctx,
             &mut app,
