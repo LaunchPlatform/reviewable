@@ -14,6 +14,14 @@ pub(crate) fn extend_fallback_dirs(_: &mut Vec<PathBuf>, _: Option<&Path>) {}
 pub(crate) fn search_dirs(_: CliProvider, _: PathBuf) -> std::iter::Empty<PathBuf> {
     std::iter::empty()
 }
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "Unix can reject a package launcher without a native binary"
+)]
+pub(crate) fn packaged_binary(_: CliProvider, _: &Path) -> Result<Option<PathBuf>> {
+    Ok(None)
+}
+
 pub(crate) fn executable(_: &Path) -> bool {
     false
 }

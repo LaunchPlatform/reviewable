@@ -103,7 +103,11 @@ impl SessionPaths {
     }
 }
 
-pub(crate) fn resolve(executable: &Path, checkout: &Checkout) -> Result<PathBuf> {
+pub(crate) fn resolve(
+    provider: CliProvider,
+    executable: &Path,
+    checkout: &Checkout,
+) -> Result<PathBuf> {
     if !executable.is_absolute()
         || executable
             .components()
@@ -112,14 +116,21 @@ pub(crate) fn resolve(executable: &Path, checkout: &Checkout) -> Result<PathBuf>
         return Err(LAUNCH);
     }
     let boundary = checkout.boundary().map_err(|()| LAUNCH)?;
-    let binary = executable.canonicalize().map_err(|_| LAUNCH)?;
-    boundary.outside(executable).map_err(|()| LAUNCH)?;
-    boundary.outside(&binary).map_err(|()| LAUNCH)?;
-    if !binary.is_file() {
-        return Err(LAUNCH);
+    let checked = |entry: &Path| {
+        let binary = entry.canonicalize().map_err(|_| LAUNCH)?;
+        boundary.outside(entry).map_err(|()| LAUNCH)?;
+        boundary.outside(&binary).map_err(|()| LAUNCH)?;
+        if !binary.is_file() {
+            return Err(LAUNCH);
+        }
+        platform::check_binary(entry, &binary)?;
+        Ok(binary)
+    };
+    let binary = checked(executable)?;
+    match platform::packaged_binary(provider, &binary)? {
+        Some(packaged) => checked(&packaged),
+        None => Ok(binary),
     }
-    platform::check_binary(executable, &binary)?;
-    Ok(binary)
 }
 
 impl Process {
@@ -163,7 +174,7 @@ impl Process {
         }
         let preparing = Instant::now();
         let generation = repository.generation();
-        let binary = resolve(executable, repository)?;
+        let binary = resolve(provider, executable, repository)?;
         // Ignore TMPDIR from the invoking environment. Never nest in a checkout.
         let temp = platform::home_root()?;
         repository
