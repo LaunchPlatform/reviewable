@@ -5,10 +5,11 @@ use super::{
     AtomicBool, Checkout, CliProvider, Installation, Ordering, Path, PathBuf, Record, Result,
     directory, load, location, lock, select, write,
 };
-use crate::codex::trace::event;
+use crate::codex::trace::{event, startup};
 use crate::connection::Connection;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::time::Instant;
 
 #[cfg(windows)]
 mod dpapi;
@@ -179,7 +180,10 @@ fn restore(
     vault: Box<dyn Vault>,
     id: &str,
 ) -> Result<Connection> {
-    let record = load(&dir, root, CliProvider::Codex).ok_or_else(|| {
+    let start = Instant::now();
+    let record = load(&dir, root, CliProvider::Codex);
+    startup("approval", start.elapsed());
+    let record = record.ok_or_else(|| {
         event("login approval_unavailable");
         CHANGED
     })?;
@@ -191,16 +195,20 @@ fn restore(
         event("login reference_changed");
         return Err(CHANGED);
     };
-    let cli = select(CliProvider::Codex, None, root, cancel, Some(&record))
+    let start = Instant::now();
+    let discovery = select(CliProvider::Codex, None, root, cancel, Some(&record));
+    startup("inspect", start.elapsed());
+    let cli = discovery
         .candidate
         .inspect_err(|_| event("login executable_unavailable"))?;
     if !cli.approved() {
         event("login executable_unapproved");
         return Err(CHANGED);
     }
-    let value = vault
-        .read(id)
-        .inspect_err(|_| event("login storage_read_failed"))?;
+    let start = Instant::now();
+    let value = vault.read(id);
+    startup("credential_read", start.elapsed());
+    let value = value.inspect_err(|_| event("login storage_read_failed"))?;
     let secret: Secret = serde_json::from_str(&value).map_err(|_| {
         event("login invalid_record");
         UNAVAILABLE

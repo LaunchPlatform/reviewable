@@ -161,6 +161,7 @@ impl Process {
         {
             return Err(LAUNCH);
         }
+        let preparing = Instant::now();
         let generation = repository.generation();
         let binary = resolve(executable, repository)?;
         // Ignore TMPDIR from the invoking environment. Never nest in a checkout.
@@ -224,20 +225,36 @@ impl Process {
             // Explicit operator choice takes precedence over model-specific harnesses.
             command.env("GROK_AGENT", home.path().join("reviewable.md"));
         }
-        let (mut child, group) =
-            platform::spawn(command, provider, &binary, home.path(), |command| {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(CANCELLED);
-                }
-                let _guard = runtime.enter();
-                // Check the approved file after all potentially slow setup.
-                verify(&binary)?;
-                paths.check()?;
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(CANCELLED);
-                }
-                command.spawn().map_err(|_| LAUNCH)
-            })?;
+        let mut verifying = None;
+        let mut spawning = None;
+        let result = platform::spawn(command, provider, &binary, home.path(), |command| {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(CANCELLED);
+            }
+            let _guard = runtime.enter();
+            // Check the approved file after all potentially slow setup.
+            verifying = Some(Instant::now());
+            verify(&binary)?;
+            paths.check()?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(CANCELLED);
+            }
+            spawning = Some(Instant::now());
+            command.spawn().map_err(|_| LAUNCH)
+        });
+        // Emit after launch so tracing cannot delay spawn after verification.
+        if provider == CliProvider::Codex {
+            use crate::codex::trace::startup;
+            let end = Instant::now();
+            startup("prepare", verifying.unwrap_or(end) - preparing);
+            if let Some(start) = verifying {
+                startup("verify", spawning.unwrap_or(end) - start);
+            }
+            if let Some(start) = spawning {
+                startup("spawn", end - start);
+            }
+        }
+        let (mut child, group) = result?;
         let input = child.stdin.take().ok_or(LAUNCH)?;
         let output = BufReader::new(child.stdout.take().ok_or(LAUNCH)?);
         Ok(Self {

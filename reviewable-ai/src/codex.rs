@@ -9,7 +9,8 @@ pub use trace::set_trace_sink;
 type Result<T> = std::result::Result<T, &'static str>;
 const INVALID: &str = "Unexpected Codex protocol response.";
 const LOGIN: &str = "Codex could not start browser sign-in (account/login/start). Close other pending Codex logins and retry.";
-const ACCOUNT: &str = "Codex could not verify the signed-in user (account/read). Sign in again.";
+const ACCOUNT: &str =
+    "Codex could not verify the signed-in user (account/read). Retry the request.";
 const LIMITS: &str = "Codex could not verify subscription usage (account/rateLimits/read). Check connectivity and retry.";
 const MODELS: &str =
     "Codex returned no usable model list (model/list). Check account access and retry.";
@@ -348,6 +349,12 @@ impl<W: Wire> Client<W> {
                 return Err(
                     "Codex reported a configuration warning (configWarning). Check the CLI configuration and sandbox setup.",
                 );
+            }
+            // A global skill list invalidation has no thread or turn. It
+            // carries no instructions and never satisfies a pending RPC.
+            if event.get("id").is_none() && event["method"] == "skills/changed" {
+                dispatch.ignore();
+                continue;
             }
             // App catalog updates do not change the account, model or execution policy.
             if event.get("id").is_none()

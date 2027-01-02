@@ -135,6 +135,18 @@ Check the `codex` protocol records for these markers.
   DPAPI, or the OS keyring on other platforms. Older builds used
   `keyring_` in place of `storage_` for these events.
 
+For a slow reconnect, compare the `duration_ms` fields on the `startup` lines.
+`approval` loads the saved reference, `inspect` checks the executable and
+`credential_read` reads the saved login. The worker reports `prepare` for
+isolated process setup, `verify` for the final executable and path checks,
+and `spawn` for starting the process. Windows hashes the executable during
+both `inspect` and `verify`. The worker emits these timings after the launch
+attempt. Use the protocol timestamps from `initialize` to `session authenticated`
+for the remaining connection time.
+
+A `skills/changed` notification invalidates a skill list that Reviewable
+does not use. The client ignores it even during account checks and streaming.
+
 For a failed turn, find the last `reject` or `transport` line
 before `session closing`. For example, `invalid stream_thread_mismatch`
 means a notification carried a different thread ID. An `account/read`

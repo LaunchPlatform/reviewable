@@ -329,6 +329,10 @@ echo '{"method":"PRIVATE-method","params":{"threadId":"PRIVATE-id","delta":"PRIV
             assert!(log.contains("login approval_unavailable"));
             assert!(log.contains("login reference_found"));
             assert!(log.contains("login executable_unavailable"));
+            assert!(log.contains("startup inspect duration_ms="));
+        }
+        for stage in ["prepare", "verify", "spawn"] {
+            assert!(log.contains(&format!("startup {stage} duration_ms=")));
         }
         assert!(log.contains("out request initialize"));
         assert!(log.contains("in notification unknown") && log.contains(" reject"));

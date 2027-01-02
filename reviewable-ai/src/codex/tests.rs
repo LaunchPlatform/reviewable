@@ -687,3 +687,45 @@ fn reports_current_turn_usage_instead_of_the_thread_total() {
     assert_eq!(client.usage.input, Some(55));
     assert_eq!(client.usage.cached, Some(34));
 }
+
+// Global skill catalog invalidations can arrive before account/read replies
+// and between the final text delta and turn/completed.
+fn skills_changed_at(index: usize) {
+    let mut f = transcript();
+    f.replies
+        .insert(index, json!({"method":"skills/changed","params":{}}));
+    let answer = cli_backend(&choice(), Client::new(&mut f)).answer(
+        "private",
+        &AtomicBool::new(false),
+        |_| {},
+    );
+    assert_eq!(answer.as_deref(), Ok("λ"));
+    assert!(f.replies.is_empty());
+}
+
+#[test]
+fn skills_changed_during_account_read() {
+    skills_changed_at(1);
+}
+
+#[test]
+fn skills_changed_during_stream() {
+    skills_changed_at(8);
+}
+
+#[test]
+fn skills_changed_request_is_still_rejected_before_sending_code() {
+    let mut f = transcript();
+    f.replies
+        .insert(1, json!({"method":"skills/changed","id":2,"params":{}}));
+    let answer = cli_backend(&choice(), Client::new(&mut f)).answer(
+        "private",
+        &AtomicBool::new(false),
+        |_| {},
+    );
+    assert_eq!(
+        answer.unwrap_err(),
+        "Codex sent an unexpected server request."
+    );
+    assert!(!f.sent.iter().any(|m| m["method"] == "turn/start"));
+}
