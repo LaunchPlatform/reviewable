@@ -1,0 +1,751 @@
+//! Session-only proposals. The host binds each operation to one annotation,
+//! chat and model. No tool can modify an editor or send a GitHub write.
+use super::{
+    ChatTurn, ToolCall,
+    actions::{Actions, DENIED, INVALID, definition, field},
+};
+use crate::shell::{InlineDraft, ReviewComment};
+use crate::ui::kit::{self, AnnotationKind};
+use reviewable_ai::provider::{Permission, Result, tools::Outcome};
+use serde_json::{Value, json};
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
+
+#[derive(Clone)]
+pub(super) struct Anchor {
+    draft: InlineDraft,
+    roots: Vec<u64>,
+}
+
+impl Anchor {
+    pub(super) fn capture(draft: &InlineDraft, comments: &[ReviewComment]) -> Self {
+        let mut target = InlineDraft::from_lines(
+            &draft.path,
+            draft.start_line,
+            draft.end_line,
+            draft.source_side,
+        );
+        target.address.clone_from(&draft.address);
+        let roots = comments
+            .iter()
+            .filter(|c| matches_root(c, draft))
+            .filter_map(|c| c.database_id)
+            .collect();
+        Self {
+            draft: target,
+            roots,
+        }
+    }
+
+    fn root<'a>(
+        &self,
+        change: &Change,
+        comments: &'a [ReviewComment],
+    ) -> Option<(usize, &'a ReviewComment)> {
+        let root = change.root?;
+        comments
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.database_id == Some(root) && matches_root(c, &self.draft))
+    }
+
+    pub(super) fn draft(&self, change: &Change, comments: &[ReviewComment]) -> Option<InlineDraft> {
+        if !change.active() {
+            return None;
+        }
+        let mut draft = if change.root.is_some() {
+            let (index, comment) = self.root(change, comments)?;
+            InlineDraft::reply(index, comment)
+        } else {
+            let d = &self.draft;
+            let mut fresh =
+                InlineDraft::from_lines(&d.path, d.start_line, d.end_line, d.source_side);
+            fresh.address.clone_from(&d.address);
+            fresh
+        };
+        draft.body.clone_from(change.body.as_ref()?);
+        Some(draft)
+    }
+}
+
+fn matches_root(c: &ReviewComment, d: &InlineDraft) -> bool {
+    c.root_comment_index.is_none()
+        && c.submitted
+        && !c.resolved
+        && c.path == d.path
+        && c.source_side == d.source_side
+        && c.start_line <= d.end_line
+        && c.end_line >= d.start_line
+}
+
+pub(in crate::ui) struct Change {
+    id: String,
+    root: Option<u64>,
+    previous: Option<String>,
+    body: Option<String>,
+    applied: OnceLock<()>,
+    superseded: OnceLock<()>,
+}
+
+impl Change {
+    fn active(&self) -> bool {
+        self.applied.get().is_some() && self.superseded.get().is_none() && self.body.is_some()
+    }
+}
+
+pub(super) struct Scope {
+    turn: u64,
+    anchor: Anchor,
+    items: Vec<Arc<Change>>,
+}
+
+impl super::ChatAndNoteState {
+    pub(super) fn review_scope(
+        &self,
+        chat: usize,
+        key: u64,
+        id: u64,
+        model: usize,
+    ) -> Option<Scope> {
+        let note = self.notes.iter().find(|n| n.key == key && !n.dismissed)?;
+        let anchor = note.review.clone()?;
+        let prior = self.tool_tabs.chats[chat]
+            .turns
+            .iter()
+            .filter(|m| m.id < id && m.note_key == Some(key) && m.model == model);
+        Some(Scope::capture(id, anchor, prior))
+    }
+}
+
+impl Scope {
+    pub(super) fn capture<'a>(
+        turn: u64,
+        anchor: Anchor,
+        prior: impl Iterator<Item = &'a ChatTurn>,
+    ) -> Self {
+        let items = prior
+            .filter_map(|m| m.activity.as_ref())
+            .flat_map(|a| a.iter())
+            .filter_map(|slot| slot.get()?.review.get())
+            .filter(|change| change.active())
+            .cloned()
+            .collect();
+        Self {
+            turn,
+            anchor,
+            items,
+        }
+    }
+
+    pub(super) fn definitions(tools: &mut Vec<Value>) {
+        let string = json!({"type":"string"});
+        tools.push(definition("propose_review_comment", "Propose local review wording for these lines. Set reply_to to an empty string for a new comment, 'here' for the sole overlapping thread, or its root GitHub comment ID. Never publishes.", &json!({"body":string,"reply_to":string})));
+        tools.push(definition(
+            "list_review_proposals",
+            "List active local proposals for this annotation, chat and model.",
+            &json!({}),
+        ));
+        tools.push(definition(
+            "update_review_proposal",
+            "Replace a local proposal's body by ID, keeping its target.",
+            &json!({"id":string,"body":string}),
+        ));
+        tools.push(definition(
+            "delete_review_proposal",
+            "Remove a local proposal by ID. Does not affect comments or drafts.",
+            &json!({"id":string}),
+        ));
+    }
+
+    fn prepare(
+        &self,
+        name: &str,
+        args: &Value,
+        index: usize,
+    ) -> Result<(Arc<Change>, Option<usize>)> {
+        let (id, root, previous, position) = if name == "propose_review_comment" {
+            if self.items.len() >= 6 {
+                return Err("Six active proposals already exist.");
+            }
+            let root = match args["reply_to"].as_str().ok_or(INVALID)? {
+                "" => None,
+                "here" if self.anchor.roots.len() == 1 => Some(self.anchor.roots[0]),
+                id => Some(
+                    self.anchor
+                        .roots
+                        .iter()
+                        .copied()
+                        .find(|r| r.to_string() == id)
+                        .ok_or("Select one review thread or specify its root comment ID.")?,
+                ),
+            };
+            (format!("p{}-{index}", self.turn), root, None, None)
+        } else {
+            let id = field(args, "id")?;
+            let pos = self
+                .items
+                .iter()
+                .position(|item| item.id == id && item.active())
+                .ok_or(DENIED)?;
+            let old = &self.items[pos];
+            (old.id.clone(), old.root, old.body.clone(), Some(pos))
+        };
+        let body = if name == "delete_review_proposal" {
+            None
+        } else {
+            let text = field(args, "body")?;
+            if text.len() > 4096
+                || text
+                    .chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+                || previous.as_deref() == Some(text)
+            {
+                return Err(INVALID);
+            }
+            Some(text.to_owned())
+        };
+        Ok((
+            Arc::new(Change {
+                id,
+                root,
+                previous,
+                body,
+                applied: OnceLock::new(),
+                superseded: OnceLock::new(),
+            }),
+            position,
+        ))
+    }
+}
+
+impl Actions {
+    pub(super) fn review_allowed(&self) -> bool {
+        self.reviews.is_some()
+            && !self.explain
+            && self.current.is_none()
+            && self.access.is_some_and(|a| a.reviews != Permission::Off)
+    }
+
+    pub(super) fn review(
+        &mut self,
+        name: &str,
+        args: &Value,
+        call: &ToolCall,
+        cancel: &AtomicBool,
+    ) -> Result<Outcome> {
+        if !self.review_allowed() || cancel.load(Ordering::Relaxed) {
+            return Err(DENIED);
+        }
+        let permission = self.access.ok_or(DENIED)?.reviews;
+        let scope = self.reviews.as_ref().ok_or(DENIED)?;
+        if name == "list_review_proposals" {
+            if !self.authorize(
+                permission,
+                "Share local review proposals from this annotation with the model?",
+                call,
+                cancel,
+            )? {
+                return Ok(Outcome::Evidence("User declined.".into()));
+            }
+            let items: Vec<_> = scope
+                .items
+                .iter()
+                .map(|p| json!({"id":p.id,"reply_to":p.root.map(|r|r.to_string()),"body":p.body}))
+                .collect();
+            return Ok(Outcome::Evidence(json!(items).to_string()));
+        }
+        let (change, position) = scope.prepare(
+            name,
+            args,
+            self.activity.iter().filter(|s| s.get().is_some()).count(),
+        )?;
+        call.review.set(Arc::clone(&change)).map_err(|_| DENIED)?;
+        if !self.authorize(permission, "Local review proposal", call, cancel)? {
+            return Ok(Outcome::Evidence(
+                "User rejected the change. Do not retry.".into(),
+            ));
+        }
+        let scope = self.reviews.as_mut().ok_or(DENIED)?;
+        if let Some(pos) = position {
+            scope
+                .items
+                .remove(pos)
+                .superseded
+                .set(())
+                .map_err(|()| DENIED)?;
+        }
+        let _ = change.applied.set(());
+        if change.body.is_some() {
+            scope.items.push(Arc::clone(&change));
+        }
+        Ok(Outcome::Evidence(format!(
+            "Applied locally: {}. Nothing was posted.",
+            change.id
+        )))
+    }
+}
+
+enum Event {
+    Decide(bool),
+    Draft,
+}
+
+impl Change {
+    fn card(
+        &self,
+        ui: &mut egui::Ui,
+        decision: Option<&super::Approval>,
+        status: super::RequestStatus,
+        editor: Option<&str>,
+    ) -> Option<Event> {
+        let pending = status == super::RequestStatus::Pending;
+        let title = match (&self.previous, &self.body, self.root) {
+            (_, None, _) => "Delete review proposal?",
+            (Some(_), _, _) => "Update review proposal",
+            (_, _, Some(_)) => "Proposed review reply",
+            _ => "Proposed review comment",
+        };
+        AnnotationKind::Review
+            .frame(ui)
+            .show(ui, |ui| {
+                AnnotationKind::Review.heading(ui, title);
+                if let Some(root) = self.root {
+                    ui.weak(format!("Reply to comment #{root}"));
+                }
+                if let Some(old) = &self.previous {
+                    if self.body.is_some() {
+                        ui.weak("Current");
+                    }
+                    crate::ui::inline_annotations::thread::body_text(ui, old);
+                    if self.body.is_some() {
+                        ui.strong("Proposed");
+                    }
+                }
+                if let Some(text) = &self.body {
+                    crate::ui::inline_annotations::thread::body_text(ui, text);
+                }
+                if self.active() {
+                    ui.weak("Saved locally · Not posted");
+                    if let Some(reason) = editor {
+                        if reason.is_empty() {
+                            if ui.add(kit::button("Open review draft")).clicked() {
+                                return Some(Event::Draft);
+                            }
+                        } else {
+                            ui.weak(reason);
+                        }
+                    }
+                } else if self.applied.get().is_some() {
+                    ui.weak(if self.body.is_none() {
+                        "Deleted locally"
+                    } else {
+                        "Superseded"
+                    });
+                } else if let Some(approval) = decision
+                    && approval.decision.get() == Some(&false)
+                {
+                    ui.weak("Rejected");
+                } else if pending && decision.is_some_and(|a| a.decision.get().is_none()) {
+                    ui.weak("Local only · Approval won’t post to GitHub");
+                    return ui
+                        .horizontal_wrapped(|ui| {
+                            if kit::primary(ui, "check", "Approve", kit::Readiness::Ready) {
+                                Some(Event::Decide(true))
+                            } else if ui
+                                .add(kit::button(kit::action_label(
+                                    ui,
+                                    "x",
+                                    "Reject",
+                                    ui.visuals().text_color(),
+                                )))
+                                .clicked()
+                            {
+                                Some(Event::Decide(false))
+                            } else {
+                                None
+                            }
+                        })
+                        .inner;
+                } else {
+                    ui.weak(if pending { "Saving…" } else { "Not applied" });
+                }
+                None
+            })
+            .inner
+    }
+}
+
+pub(super) fn show(
+    ui: &mut egui::Ui,
+    turn: &ChatTurn,
+    inline: Option<(
+        &Anchor,
+        &crate::ui::inline_annotations::InlineAnnotationUi<'_>,
+    )>,
+) -> Option<InlineDraft> {
+    let activity = turn.activity.as_ref()?;
+    for (i, call) in activity.iter().filter_map(OnceLock::get).enumerate() {
+        let Some(change) = call.review.get() else {
+            continue;
+        };
+        let approval = call.approval.get();
+        let status = if call.status.get().is_some() {
+            super::RequestStatus::Complete
+        } else {
+            turn.status
+        };
+        let editor = inline.filter(|_| change.active()).map(|(anchor, state)| {
+            if state.draft.is_some() {
+                "Finish the current draft first."
+            } else if change.root.is_some()
+                && (state.threads.read_only || anchor.root(change, state.comments).is_none())
+            {
+                "Reply unavailable for this thread."
+            } else {
+                ""
+            }
+        });
+        match ui
+            .push_id(("review", i), |ui| {
+                change.card(ui, approval, status, editor)
+            })
+            .inner
+        {
+            Some(Event::Decide(value)) => {
+                if let Some(a) = approval {
+                    let _ = a.decision.set(value);
+                }
+            }
+            Some(Event::Draft) => {
+                let (anchor, state) = inline?;
+                return anchor.draft(change, state.comments);
+            }
+            None => (),
+        }
+    }
+    None
+}
+
+#[cfg(feature = "storybook")]
+fn sample(root: Option<u64>, decision: Option<bool>) -> (Change, super::Approval) {
+    let body = if root.is_some() {
+        "Agreed. Could we also test an empty path so this case stays covered?"
+    } else {
+        "Could we check the path before opening the file? An empty path currently skips the fallback."
+    };
+    let change = Change {
+        id: "p1".into(),
+        root,
+        previous: None,
+        body: Some(body.into()),
+        applied: OnceLock::new(),
+        superseded: OnceLock::new(),
+    };
+    let approval = super::Approval {
+        detail: String::new(),
+        decision: OnceLock::new(),
+    };
+    if let Some(value) = decision {
+        let _ = approval.decision.set(value);
+        if value {
+            let _ = change.applied.set(());
+        }
+    }
+    (change, approval)
+}
+
+#[cfg(feature = "storybook")]
+pub(in crate::ui) fn example(ui: &mut egui::Ui, root: Option<u64>, decision: &mut Option<bool>) {
+    let (change, approval) = sample(root, *decision);
+    if let Some(Event::Decide(value)) =
+        change.card(ui, Some(&approval), super::RequestStatus::Pending, None)
+    {
+        *decision = Some(value);
+    }
+    if decision.is_some() && ui.button("Reset").clicked() {
+        *decision = None;
+    }
+}
+
+#[cfg(feature = "storybook")]
+pub(in crate::ui) fn linked_example(
+    ui: &mut egui::Ui,
+    decision: &mut Option<bool>,
+    editor: &mut Option<InlineDraft>,
+) {
+    let mut notes = super::ChatAndNoteState::default();
+    notes.tool_tabs.create();
+    let question = "Propose a comment about the fallback.";
+    let id = notes.submit(
+        None,
+        super::ComposerDraft {
+            text: question.into(),
+            ..super::ComposerDraft::default()
+        },
+    );
+    let Some(turn) = notes.turn(id) else { return };
+    let draft = InlineDraft::from_lines("cache.rs", 43, 43, crate::diff::SourceSide::After);
+    let anchor = Anchor::capture(&draft, &[]);
+    let activity = super::actions::Activity::default();
+    let (change, approval) = sample(None, *decision);
+    let call = activity[0].get_or_init(|| ToolCall {
+        approval: OnceLock::from(approval),
+        review: OnceLock::from(Arc::new(change)),
+        name: "propose_review_comment",
+        status: OnceLock::new(),
+    });
+    turn.activity = Some(Arc::clone(&activity));
+    turn.status = super::RequestStatus::Pending;
+    ui.columns(2, |cols| {
+        cols[0].monospace("43  let file = File::open(path)?;");
+        AnnotationKind::Ai.frame(&cols[0]).show(&mut cols[0], |ui| {
+            AnnotationKind::Ai.heading(ui, question);
+            let state = crate::ui::inline_annotations::InlineAnnotationUi {
+                threads: &mut crate::ui::inline_annotations::Threads::default(),
+                mapped: None,
+                avatar: &|_| None,
+                comments: &[],
+                draft: editor,
+                edit_id: &mut None,
+                draft_scroll: &mut false,
+                draft_focus: &mut false,
+            };
+            if let Some(draft) = show(ui, turn, Some((&anchor, &state))) {
+                *editor = Some(draft);
+            }
+        });
+        cols[1].strong("AI chat");
+        super::widgets::ChatAnnotation {
+            question,
+            source: "cache.rs:43",
+            collapsible: false,
+        }
+        .show(&mut cols[1], |ui, _| {
+            show(ui, turn, None);
+        });
+    });
+    if let Some(draft) = editor {
+        ui.text_edit_multiline(&mut draft.body);
+    }
+    *decision = call.approval.get().and_then(|a| a.decision.get().copied());
+    if decision.is_some() && ui.button("Reset").clicked() {
+        *decision = None;
+        *editor = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reviewable_ai::provider::{Access, tools::Host};
+
+    fn host(permission: Permission, comments: &[ReviewComment]) -> Actions {
+        let draft = InlineDraft::from_lines("main.rs", 3, 4, crate::diff::SourceSide::After);
+        Actions {
+            reviews: Some(Scope::capture(
+                12,
+                Anchor::capture(&draft, comments),
+                std::iter::empty(),
+            )),
+            access: Some(Access {
+                reviews: permission,
+                ..Access::default()
+            }),
+            ..Actions::default()
+        }
+    }
+
+    fn invoke(host: &mut Actions, name: &str, args: &Value) -> Result<String> {
+        match host.invoke(name, args, &AtomicBool::new(false))? {
+            Outcome::Evidence(text) => Ok(text),
+            _ => Err("Expected tool evidence"),
+        }
+    }
+
+    #[test]
+    fn off_blocks_forged_calls_and_legacy_settings_ask() {
+        let access: Access =
+            serde_json::from_value(json!({"files":"Allow","web":"Allow"})).unwrap();
+        assert_eq!(access.reviews, Permission::Ask);
+        let mut h = host(Permission::Off, &[]);
+        assert!(
+            !json!(h.definitions())
+                .to_string()
+                .contains("review_proposal")
+        );
+        assert!(
+            invoke(
+                &mut h,
+                "propose_review_comment",
+                &json!({"body":"x","reply_to":""})
+            )
+            .is_err()
+        );
+        assert!(invoke(&mut h, "list_review_proposals", &json!({})).is_err());
+    }
+
+    #[test]
+    fn reply_survives_reordering_but_cannot_be_retargeted_or_resurrected() {
+        let mut root = crate::ui::fixtures::note("main.rs", 4, 5, "Question");
+        root.database_id = Some(81);
+        root.submitted = true;
+        let mut h = host(Permission::Allow, std::slice::from_ref(&root));
+        assert!(
+            invoke(
+                &mut h,
+                "propose_review_comment",
+                &json!({"body":"x","reply_to":"91"})
+            )
+            .is_err()
+        );
+        invoke(
+            &mut h,
+            "propose_review_comment",
+            &json!({"body":"Yes","reply_to":"here"}),
+        )
+        .unwrap();
+        let list: Value =
+            serde_json::from_str(&invoke(&mut h, "list_review_proposals", &json!({})).unwrap())
+                .unwrap();
+        assert_eq!(list[0]["reply_to"], "81");
+        let id = &list[0]["id"];
+        invoke(
+            &mut h,
+            "update_review_proposal",
+            &json!({"id":id,"body":"Yes, thanks!"}),
+        )
+        .unwrap();
+        let scope = h.reviews.as_ref().unwrap();
+        let current = Arc::clone(&scope.items[0]);
+        let mut other = root.clone();
+        other.database_id = Some(91);
+        assert!(
+            scope
+                .anchor
+                .draft(&current, std::slice::from_ref(&other))
+                .is_none()
+        );
+        let draft = scope.anchor.draft(&current, &[other, root]).unwrap();
+        assert_eq!(draft.root_comment_index, Some(1));
+        assert_eq!(draft.body, "Yes, thanks!");
+        invoke(&mut h, "delete_review_proposal", &json!({"id":id})).unwrap();
+        assert_eq!(
+            invoke(&mut h, "list_review_proposals", &json!({})).unwrap(),
+            "[]"
+        );
+        assert!(!current.active());
+        assert!(
+            invoke(
+                &mut h,
+                "update_review_proposal",
+                &json!({"id":id,"body":"stale"})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn rejected_update_preserves_the_approved_draft() {
+        let draft = InlineDraft::from_lines("main.rs", 3, 4, crate::diff::SourceSide::Before);
+        let mut host = Actions {
+            reviews: Some(Scope::capture(
+                1,
+                Anchor::capture(&draft, &[]),
+                std::iter::empty(),
+            )),
+            access: Some(Access::default()),
+            ..Actions::default()
+        };
+        let activity = Arc::clone(&host.activity);
+        let ctx = egui::Context::default();
+        kit::install_fonts(&ctx);
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let key = super::super::with(&ctx, |s| {
+            let key = s.chat_and_notes.note(super::super::Location {
+                document: super::super::tests::document(),
+                lines: Some(super::super::Range {
+                    source_side: Some(draft.source_side),
+                    start: 3,
+                    end: 4,
+                }),
+            });
+            s.chat_and_notes.notes[0].review = Some(Anchor::capture(&draft, &[]));
+            let id = s.chat_and_notes.submit(
+                Some(key),
+                super::super::ComposerDraft {
+                    text: "Propose a comment".into(),
+                    ..Default::default()
+                },
+            );
+            s.chat_and_notes.turn(id).unwrap().activity = Some(Arc::clone(&activity));
+            key
+        });
+        let worker = std::thread::spawn(move || {
+            let cancel = AtomicBool::new(false);
+            host.invoke(
+                "propose_review_comment",
+                &json!({"body":"Original","reply_to":""}),
+                &cancel,
+            )
+            .unwrap();
+            let id = host.reviews.as_ref().unwrap().items[0].id.clone();
+            host.invoke(
+                "update_review_proposal",
+                &json!({"body":"Edited","id":id}),
+                &cancel,
+            )
+            .unwrap();
+            host
+        });
+        for (index, decision) in [true, false].into_iter().enumerate() {
+            let start = std::time::Instant::now();
+            loop {
+                if let Some(call) = activity[index].get()
+                    && let Some(a) = call.approval.get()
+                {
+                    assert!(call.review.get().unwrap().applied.get().is_none());
+                    let (icon, label) = if decision {
+                        ("check", "Approve")
+                    } else {
+                        ("x", "Reject")
+                    };
+                    let glyph = kit::phosphor_icon(icon).unwrap().0;
+                    super::super::tests::click(&ctx, &format!("{glyph}{label}"));
+                    assert_eq!(a.decision.get(), Some(&decision));
+                    break;
+                }
+                assert!(start.elapsed().as_secs() < 5);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        let scope = worker.join().unwrap().reviews.unwrap();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let state = crate::ui::inline_annotations::InlineAnnotationUi {
+                threads: &mut crate::ui::inline_annotations::Threads::default(),
+                mapped: None,
+                avatar: &|_| None,
+                comments: &[],
+                draft: &mut None,
+                edit_id: &mut None,
+                draft_scroll: &mut false,
+                draft_focus: &mut false,
+            };
+            super::super::inline(ui, key, &state);
+        });
+        output.textures_delta.clear();
+        for label in ["Open review draft", "Rejected"] {
+            assert!(
+                output.shapes.iter().any(
+                    |shape| matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()==label)
+                ),
+                "missing {label} inline"
+            );
+        }
+        let opened = scope.anchor.draft(&scope.items[0], &[]).unwrap();
+        assert_eq!(opened.body, "Original");
+        assert_eq!(opened.source_side, crate::diff::SourceSide::Before);
+        assert_eq!(opened.delivery, crate::shell::Delivery::Unavailable);
+    }
+}

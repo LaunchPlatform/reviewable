@@ -878,6 +878,8 @@ impl State {
             Err(reason) => return self.fail_live(id, reason),
         };
         let access = target.access();
+        let reviews =
+            note_key.and_then(|key| self.chat_and_notes.review_scope(chat, key, id, model));
         match Worker::start("ai-prepare", ctx.clone(), move |cancel| {
             if question.len() > MAX {
                 return Err(LARGE);
@@ -946,6 +948,7 @@ impl State {
                         explore::ReviewFiles::capture(doc, source, tree, lookup_range.as_ref())
                     });
                 let actions = Actions {
+                    reviews: reviews.filter(|_| valid && prepared.source.is_some()),
                     history: (provider_kind == ProviderKind::Cli || !history.is_empty())
                         .then(|| history.clone()),
                     explain: prepared.explain_only(),

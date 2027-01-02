@@ -736,6 +736,7 @@ impl Example {
                     &mut None,
                     crate::ui::inline_annotations::RangeStatus::Inline,
                     crate::ui::inline_annotations::Posting::PendingOrImmediate,
+                    &[],
                 )
             });
             if action.inner.is_some() {

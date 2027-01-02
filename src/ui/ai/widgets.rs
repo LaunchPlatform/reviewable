@@ -467,6 +467,7 @@ pub(super) fn approval(
     if status == super::RequestStatus::Pending
         && let Some(call) = calls.iter().rev().find_map(std::sync::OnceLock::get)
         && call.status.get().is_none()
+        && call.review.get().is_none()
         && let Some(approval) = call.approval.get()
         && approval.decision.get().is_none()
     {

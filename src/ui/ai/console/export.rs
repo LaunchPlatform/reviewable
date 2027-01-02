@@ -369,6 +369,7 @@ mod tests {
                     access: Access {
                         files: Permission::Allow,
                         web: Permission::Off,
+                        reviews: Permission::Ask,
                     },
                     ..Default::default()
                 },

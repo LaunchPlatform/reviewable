@@ -11,6 +11,7 @@ pub(super) mod models;
 pub(super) mod motion;
 
 pub(super) mod quotes;
+pub(super) mod reviews;
 mod surface;
 pub(super) mod widgets;
 use super::worker::Worker;
@@ -168,6 +169,7 @@ pub(in crate::ui) struct Approval {
     pub decision: std::sync::OnceLock<bool>,
 }
 pub(in crate::ui) struct ToolCall {
+    pub review: std::sync::OnceLock<Arc<reviews::Change>>,
     pub approval: std::sync::OnceLock<Approval>,
     pub name: &'static str,
     pub status: std::sync::OnceLock<&'static str>,
@@ -245,6 +247,8 @@ struct ChatTurn {
 }
 #[derive(Serialize, Deserialize, Clone)]
 struct LocalNote {
+    #[serde(skip)]
+    review: Option<reviews::Anchor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     created: Option<jiff::Timestamp>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -289,6 +293,7 @@ impl ChatAndNoteState {
         let key = self.next;
         self.next += 1;
         self.notes.push(LocalNote {
+            review: None,
             created: None,
             versions: vec![],
             revision_target: None,

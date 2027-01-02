@@ -254,6 +254,7 @@ mod tests {
             access: Some(Access {
                 files: Permission::Allow,
                 web: Permission::Off,
+                reviews: Permission::Ask,
             }),
             ..Actions::default()
         };
@@ -306,6 +307,7 @@ mod tests {
             access: Some(Access {
                 files: Permission::Allow,
                 web: Permission::Off,
+                reviews: Permission::Ask,
             }),
             ..Actions::default()
         };
@@ -352,6 +354,7 @@ mod tests {
             access: Some(Access {
                 files: Permission::Allow,
                 web: Permission::Off,
+                reviews: Permission::Ask,
             }),
             ..Actions::default()
         };

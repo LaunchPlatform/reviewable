@@ -591,6 +591,7 @@ mod tests {
                     &mut None,
                     RangeStatus::Inline,
                     crate::ui::inline_annotations::Posting::PendingOrImmediate,
+                    &[],
                 )
                 .is_some();
             });

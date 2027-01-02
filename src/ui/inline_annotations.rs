@@ -378,6 +378,7 @@ pub(super) fn composer(
     edit_id: &mut Option<egui::Id>,
     status: RangeStatus,
     posting: Posting,
+    comments: &[ReviewComment],
 ) -> Option<Action> {
     let reply = draft.root_comment_index.is_some();
     let id = egui::Id::unique(("annotation", draft.editor));
@@ -457,7 +458,7 @@ pub(super) fn composer(
                     return None;
                 }
                 if ask {
-                    if super::ai::ask(ui, draft, submit.map(|_| ())) {
+                    if super::ai::ask(ui, draft, submit.map(|_| ()), comments) {
                         return Some(Action::Asked);
                     }
                     return None;
@@ -529,7 +530,20 @@ pub(super) fn paint_inline_block(
     child.set_clip_rect(rect.expand2(egui::vec2(1., 0.)).intersect(ui.clip_rect()));
     let mut animating = false;
     if super::ai::is_note(key) {
-        animating = super::ai::inline(&mut child, key, state);
+        let (motion, proposed) = super::ai::inline(&mut child, key, state);
+        animating = motion;
+        if let Some(mut draft) = proposed
+            && state.draft.is_none()
+        {
+            if let Some(root) = draft.root_comment_index {
+                state.threads.collapsed.remove(&root);
+                draft.delivery = Delivery::Ready;
+            }
+            *state.draft = Some(draft);
+            *state.draft_focus = true;
+            *state.draft_scroll = true;
+            ui.ctx().request_repaint();
+        }
     } else if key == DRAFT_KEY {
         if let Some(draft) = state.draft.as_ref() {
             draft_kind(draft.mode).show(&mut child, |ui| edit(ui, state));
@@ -582,6 +596,7 @@ fn edit(ui: &mut Ui, state: &mut InlineAnnotationUi<'_>) {
         state.edit_id,
         status,
         state.threads.posting,
+        state.comments,
     );
     if draft.mode == ComposerMode::ReviewComment
         && !draft.confirming
@@ -1545,6 +1560,7 @@ fn undo_history_follows_the_draft_across_modes_but_not_reopening() {
                 &mut id,
                 RangeStatus::Inline,
                 crate::ui::inline_annotations::Posting::PendingOrImmediate,
+                &[],
             );
         })
         .drop_without_applying_deltas();
@@ -1575,6 +1591,7 @@ fn discard_stays_at_the_top_right_when_the_header_wraps() {
                 &mut None,
                 RangeStatus::Inline,
                 crate::ui::inline_annotations::Posting::PendingOrImmediate,
+                &[],
             );
         };
         ctx.run_ui(egui::RawInput::default(), &mut paint)

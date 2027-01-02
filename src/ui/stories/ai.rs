@@ -83,6 +83,27 @@ impl StoryState for ToolPermissions {
 pub(super) fn stories() -> Vec<Story> {
     let mut stories = vec![
         Story {
+            folder: "Integrations/Review",
+            tags: &["ai", "review", "approval"],
+            group: "Tool dock",
+            name: "Linked review proposal",
+            make: || Box::new(LinkedProposal::default()),
+        },
+        Story {
+            folder: "Components/Review",
+            tags: &["ai", "review", "approval"],
+            group: "Review proposal",
+            name: "New comment",
+            make: || Box::new(ReviewProposal(None, None)),
+        },
+        Story {
+            folder: "Components/Review",
+            tags: &["ai", "review", "approval"],
+            group: "Review proposal",
+            name: "Reply",
+            make: || Box::new(ReviewProposal(Some(317), None)),
+        },
+        Story {
             folder: "Components/Review",
             tags: &["ai", "markdown", "chat"],
             group: "Code annotations",
@@ -316,6 +337,7 @@ impl StoryState for Lookup {
         ui.set_max_width(360.);
         ui.weak("Offline example · No network request");
         let call = self.call.get_or_init(|| ToolCall {
+            review: OnceLock::new(),
             name: "fetch_url",
             status: OnceLock::new(),
             approval: OnceLock::from(Approval {
@@ -505,5 +527,24 @@ impl StoryState for ChatPath {
                 )
             }).ok();
         }
+    }
+}
+
+struct ReviewProposal(Option<u64>, Option<bool>);
+impl StoryState for ReviewProposal {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.set_max_width(
+            ui.available_width()
+                .min(if self.0.is_some() { 320. } else { 520. }),
+        );
+        crate::ui::ai::reviews::example(ui, self.0, &mut self.1);
+    }
+}
+
+#[derive(Default)]
+struct LinkedProposal(Option<bool>, Option<crate::shell::InlineDraft>);
+impl StoryState for LinkedProposal {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        crate::ui::ai::reviews::linked_example(ui, &mut self.0, &mut self.1);
     }
 }
