@@ -144,7 +144,7 @@ class PreviewTests(unittest.TestCase):
         upstream = self.folder / "upstream"
         local = self.folder / "checkout with spaces"
         git(self.folder, "init", "-qb", "main", str(upstream))
-        commit(upstream, "initial")
+        original = commit(upstream, "initial")
         git(self.folder, "clone", "-q", str(upstream), str(local))
         preview.ROOT = local
         run("--install")
@@ -153,10 +153,17 @@ class PreviewTests(unittest.TestCase):
         selection = ["--review", "--component", "PR stack", "--component", "Git view",
                      "--story", "Two commits compared", "--component", "PR stack",
                      "--story", "Open dependencies"]
-        with patch.object(subprocess, "call", return_value=7) as cargo:
+        launched = []
+
+        def capture(command, cwd):
+            launched.append(git(cwd, "rev-parse", "HEAD"))
+            return 7
+
+        with patch.object(subprocess, "call", side_effect=capture) as cargo:
             self.assertEqual(run("--storybook", "123", *selection), 7)
-            self.assertEqual(git(local, "rev-parse", "HEAD"), head)
-            self.assertEqual(cargo.call_args.kwargs["cwd"], local)
+            self.assertEqual(launched, [head])
+            self.assertEqual(git(local, "rev-parse", "HEAD"), original)
+            self.assertFalse(cargo.call_args.kwargs["cwd"].exists())
             command = cargo.call_args.args[0]
             self.assertEqual(command[:4], ["cargo", "run", "--profile", "fast"])
             self.assertEqual(command[command.index("--bin") + 1], "storybook")
@@ -165,11 +172,52 @@ class PreviewTests(unittest.TestCase):
             newer = commit(upstream, "update")
             git(upstream, "update-ref", "refs/pull/123/head", newer)
             run("--storybook", "--list", "--component", "PR stack")
-            self.assertEqual(git(local, "rev-parse", "HEAD"), newer)
+            self.assertEqual(launched, [head, newer])
             self.assertEqual(cargo.call_args.args[0][-4:], ["--", "--list", "--component", "PR stack"])
             run("--storybook", "main")
             self.assertEqual(cargo.call_args.args[0][-1], "--")
             self.assertFalse(git(local, "status", "--porcelain"))
+
+    def test_app_and_two_storybooks_keep_independent_checkouts(self):
+        upstream = self.folder / "upstream"
+        local = self.folder / "local"
+        git(self.folder, "init", "-qb", "main", str(upstream))
+        main = commit(upstream, "main")
+        git(self.folder, "clone", "-q", str(upstream), str(local))
+        preview.ROOT = local
+        git(upstream, "switch", "-qc", "topic")
+        topic = commit(upstream, "topic")
+        git(upstream, "update-ref", "refs/pull/123/head", topic)
+        started = []
+
+        def story(command, cwd):
+            cache = command[command.index("--target-dir") + 1]
+            started.append((cwd, cache))
+            if len(started) == 1:
+                self.assertEqual(git(cwd, "rev-parse", "HEAD"), topic)
+                run("--storybook", "main")
+                self.assertEqual(git(cwd, "rev-parse", "HEAD"), topic)
+            else:
+                self.assertEqual(git(cwd, "rev-parse", "HEAD"), main)
+                self.assertNotEqual(started[0][0], cwd)
+                self.assertNotEqual(started[0][1], cache)
+            return 0
+
+        def app(*args, **kwargs):
+            (local / "a").write_text("unsaved")
+            with patch.object(subprocess, "call", side_effect=story):
+                run("--storybook", "123")
+            self.assertEqual(git(local, "rev-parse", "HEAD"), main)
+            self.assertEqual((local / "a").read_text(), "unsaved")
+            self.assertFalse(git(local, "stash", "list"))
+            self.assertEqual(preview.read_preview(local / ".git/preview-target.json")["target"],
+                             "refs/heads/main")
+
+        with patch.object(preview, "launch", side_effect=app):
+            run("main")
+        self.assertEqual(len(started), 2)
+        self.assertTrue(all(not cwd.exists() for cwd, _ in started))
+        self.assertEqual(git(local, "worktree", "list", "--porcelain").count("worktree "), 1)
 
     def test_bad_storybook_selection_never_switches(self):
         with patch.object(preview, "switch") as switch:

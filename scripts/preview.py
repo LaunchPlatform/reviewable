@@ -1,7 +1,9 @@
 """Preview a trusted GitHub PR head or branch in the local Reviewable checkout."""
 import argparse
+from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -193,11 +195,57 @@ def fast_command(binary):
             "--config", "target.x86_64-pc-windows-msvc.linker='rust-lld.exe'"]
 
 
-def launch_storybook(label, arguments):
-    print("STORYBOOK  " + label, flush=True)
-    command = fast_command("storybook")
-    command.extend(["--config", "env.REVIEWABLE_FAST='1'", "--features", "storybook", "--"])
-    return subprocess.call([*command, *arguments], cwd=ROOT)
+@contextmanager
+def storybook_checkout(gitdir, commit):
+    """Reserve a private checkout and reusable Cargo output for this window."""
+    for index in count():
+        slot = gitdir / "storybook" / str(index)
+        busy = slot / "active"
+        try:
+            busy.mkdir(parents=True)
+        except FileExistsError:
+            continue
+        break
+    checkout = busy / "src"
+    try:
+        git("worktree", "add", "--detach", str(checkout), commit, capture=False)
+        try:
+            yield checkout, slot / "target"
+        finally:
+            # Never force removal if the preview created files or was interrupted.
+            try:
+                git("worktree", "remove", str(checkout), capture=False)
+            except subprocess.CalledProcessError:
+                print(f"Kept Storybook checkout at {checkout}. Check git status there.",
+                      file=sys.stderr)
+    finally:
+        if not checkout.exists():
+            busy.rmdir()
+
+
+def launch_storybook(args, gitdir):
+    head = git("rev-parse", "--verify", "HEAD")
+    branch = git("branch", "--show-current")
+    state = gitdir / "storybook-target.json"
+    saved = read_preview(state)
+    if saved.get("commit") == head and saved.get("branch") == branch:
+        branch_hint = ""
+    else:
+        branch_hint = branch
+        saved = read_preview(gitdir / "preview-target.json")
+    remote, target, source = resolve_target(args.target, branch_hint, head, saved)
+    with fetched(remote, source) as commit, storybook_checkout(gitdir, commit) as (checkout, cache):
+        label = identity(target, commit, github_repository(remote))
+        print("STORYBOOK  " + label, flush=True)
+        # Associate refresh with the unchanged source checkout, not the temporary HEAD.
+        pending = state.with_suffix(f".{uuid.uuid4().hex}.tmp")
+        pending.write_text(json.dumps({"commit": head, "branch": branch, "remote": remote,
+                                       "target": target}), encoding="utf-8")
+        pending.replace(state)
+        command = fast_command("storybook")
+        command.extend(["--config", "env.REVIEWABLE_FAST='1'", "--features", "storybook",
+                        "--target-dir", str(cache), "--"])
+        return subprocess.call([*command, *args.arguments], cwd=checkout)
 
 
 def launch(label, target, log_file):
@@ -270,6 +318,18 @@ def resolve_target(target, branch, old, saved):
     return remote, target, source
 
 
+@contextmanager
+def fetched(remote, source):
+    temp = "refs/preview-fetch/" + uuid.uuid4().hex
+    print(f"Fetching {remote} {source} …", flush=True)
+    git("fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
+        "--refmap=", remote, f"{source}:{temp}", capture=False)
+    try:
+        yield git("rev-parse", "--verify", temp + "^{commit}")
+    finally:
+        git("update-ref", "-d", temp)
+
+
 def switch(target, gitdir):
     check_state(gitdir)
     old = git("rev-parse", "--verify", "HEAD")
@@ -278,12 +338,7 @@ def switch(target, gitdir):
     saved = read_preview(state)
     remote, target, source = resolve_target(target, branch, old, saved)
     previous = saved.get("commit")
-    temp = "refs/preview-fetch/" + uuid.uuid4().hex
-    print(f"Fetching {remote} {source} …", flush=True)
-    git("fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
-        "--refmap=", remote, f"{source}:{temp}", capture=False)
-    try:
-        commit = git("rev-parse", "--verify", temp + "^{commit}")
+    with fetched(remote, source) as commit:
         check_state(gitdir)
         if old != git("rev-parse", "HEAD") or branch != git("branch", "--show-current"):
             sys.exit("Checkout changed while fetching. Retry preview.")
@@ -316,8 +371,6 @@ def switch(target, gitdir):
             sys.exit("Checkout changed while resolving preview details.")
         # The app may list a different remote (it prefers origin).
         return label, target if repo.lower() == "launchplatform/reviewable" else None
-    finally:
-        git("update-ref", "-d", temp)
 
 
 class Selection(argparse.Action):
@@ -331,10 +384,9 @@ class Selection(argparse.Action):
 
 def storybook_options():
     parser = argparse.ArgumentParser(prog="preview-storybook", allow_abbrev=False,
-        description="Fetch a trusted PR or branch and run Storybook. Uses the same stash "
-                    "and detached checkout as preview.")
+        description="Run Storybook for a trusted PR or branch in a separate worktree.")
     parser.add_argument("target", nargs="?", metavar="PR_NUMBER_OR_BRANCH",
-                        help="defaults to the current branch or last detached preview")
+                        help="refresh the last Storybook target or follow the current checkout")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--review", action="store_true", help="step through components in order")
     mode.add_argument("--list", action="store_true", help="list stories without opening a window")
@@ -388,8 +440,10 @@ def main():
         sys.exit("Expected the Reviewable checkout.")
     if not storybook and args.install:
         return install()
-    import msvcrt
     gitdir = Path(git("rev-parse", "--absolute-git-dir"))
+    if storybook:
+        return launch_storybook(args, gitdir)
+    import msvcrt
     with (gitdir / "preview.lock").open("a+b") as lock:
         lock.seek(0)
         try:
@@ -397,8 +451,6 @@ def main():
         except OSError:
             sys.exit("Another preview is active. Close it first.")
         label, app_target = switch(args.target, gitdir)
-        if storybook:
-            return launch_storybook(label, args.arguments)
         return launch(label, app_target, log_file=args.log_file)
 
 
