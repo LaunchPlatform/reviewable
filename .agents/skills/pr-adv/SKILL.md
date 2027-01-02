@@ -139,20 +139,22 @@ is entirely new, show it and explain how to reach it. If capture fails,
 share any available images and explain what prevented the comparison.
 Only commit screenshots or publish them on GitHub if explicitly requested.
 
-Alongside the screenshots, give the user one copyable Storybook command
-with `--review`. List the affected examples in review order, repeating
-`--component` and its `--story` for each. Use exact names from
-`cargo run --features storybook --bin storybook -- --list`. Explain that
-**Next** and **Previous** step through the list.
+Alongside the screenshots, give the user one copyable, single-line
+Storybook preview command per UI PR. Use the actual PR number in place of
+`123` so the launcher fetches the published head. Verify the exact names
+with `.\preview-storybook 123 --list`. For the review command, use `--review`
+and repeat `--component` and `--story` for each example in review order.
+Explain that **Next** and **Previous** step through the list.
 
-Prefer a single line so the command works in both PowerShell and Bash.
-If you split it across lines for PowerShell, remind the user that each
-continued line must end with a backtick (`` ` ``) with no trailing spaces.
-PowerShell treats Bash's continuation backslash (`\`) as a literal argument.
+```powershell
+.\preview-storybook 123 --review --component "PR stack" --story "Open dependencies" --component "Pull requests" --story "Overview and changed files"
+```
 
-```
-cargo run --features storybook --bin storybook -- --review --component "PR stack" --story "Open dependencies" --component "Pull requests" --story "Overview and changed files"
-```
+Run from the checkout root with Python 3.11+ and `psutil` available in
+isolated mode (`-I`). If the Windows launcher is missing or outdated, run
+`python -I scripts/preview.py --install` first. On Linux or macOS,
+use `python3 -I scripts/preview.py --storybook` in place of `.\preview-storybook`
+for both listing and review.
 
 After the briefing, mark each draft ready for review (`gh pr ready <url>`)
 only when its review and verification are complete and the user can review
