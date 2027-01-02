@@ -8,8 +8,8 @@ use std::{
 #[derive(Clone, Default)]
 struct Memory(Arc<Mutex<HashMap<String, String>>>, &'static str);
 impl Vault for Memory {
-    fn write_id(&self, id: &str) -> String {
-        format!("{}{}", self.1, id.strip_prefix(self.1).unwrap_or(id))
+    fn prefix(&self) -> &'static str {
+        self.1
     }
 
     fn read(&self, id: &str) -> Result<String> {
@@ -192,9 +192,15 @@ fn exercise(scenario: &str) {
                 .contains("fixture-token"),
             "lost the original token"
         );
+        // Simulate interruption between publishing the new reference and
+        // deleting the old credential. Sign-out must clean up both copies.
+        vault
+            .put(id, &original)
+            .expect("legacy cleanup interrupted");
         drop(migrated);
         drop(restart().expect("retry using the original reference"));
-        clear(&dir, &root, &vault, id).expect("disconnect after migration");
+        clear(&dir, &root, &vault, &updated).expect("disconnect after migration");
+        assert!(vault.read(id).is_err(), "legacy copy survived disconnect");
         assert!(
             vault.read(&updated).is_err(),
             "migrated entry survived disconnect"

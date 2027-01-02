@@ -29,13 +29,38 @@ struct Secret {
 }
 
 trait Vault: Send {
+    fn prefix(&self) -> &'static str {
+        ""
+    }
+    fn new_id(&self) -> String {
+        format!("{}{}", self.prefix(), uuid::Uuid::new_v4())
+    }
+
     // A backend change retains the UUID so a pending retry or sign-out
     // still identifies the same login, even after a failed catalog check.
     fn write_id(&self, id: &str) -> String {
-        id.to_owned()
+        if id.starts_with(self.prefix()) {
+            id.to_owned()
+        } else {
+            format!("{}legacy:{id}", self.prefix())
+        }
     }
     fn matches(&self, saved: &str, expected: &str) -> bool {
         saved == expected || saved == self.write_id(expected)
+    }
+
+    // Publication can outlive an interrupted migration. Retry legacy cleanup
+    // on explicit removal, never when rolling back an unpublished file.
+    fn revoke(&self, id: &str) -> Result<()> {
+        if !self.prefix().is_empty()
+            && let Some(old) = id
+                .strip_prefix(self.prefix())
+                .and_then(|s| s.strip_prefix("legacy:"))
+        {
+            uuid::Uuid::parse_str(old).map_err(|_| UNAVAILABLE)?;
+            self.remove(old)?;
+        }
+        self.remove(id)
     }
 
     fn read(&self, id: &str) -> Result<String>;
@@ -78,7 +103,7 @@ pub(super) fn delete(dir: &Path, root: &Checkout, provider: CliProvider) -> Resu
     if provider == CliProvider::Codex
         && let Some(id) = load(dir, root, provider).and_then(|r| r.login)
     {
-        vault(dir, root).remove(&id)?;
+        vault(dir, root).revoke(&id)?;
     }
     Ok(())
 }
@@ -140,7 +165,7 @@ fn clear(dir: &Path, root: &Checkout, vault: &dyn Vault, expected: &str) -> Resu
         && let Some(id) = record.login.as_deref()
         && vault.matches(id, expected)
     {
-        vault.remove(id)?;
+        vault.revoke(id)?;
         record.login = None;
         write(&location(dir, root, CliProvider::Codex)?, &record)?;
     }
@@ -257,7 +282,7 @@ impl Login {
             location(&self.dir, &self.root, CliProvider::Codex)?;
             id
         } else {
-            self.vault.write_id(&uuid::Uuid::new_v4().to_string())
+            self.vault.new_id()
         };
         let mut installation = self.record.clone();
         let old = installation.login.replace(id.clone());
@@ -293,7 +318,7 @@ impl Login {
             return Err(UNAVAILABLE);
         }
         if let Some(old) = old {
-            let _ = self.vault.remove(&old);
+            let _ = self.vault.revoke(&old);
         }
         self.record.clone_from(&secret.installation);
         self.previous = Some(secret);

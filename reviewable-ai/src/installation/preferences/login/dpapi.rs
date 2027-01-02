@@ -26,7 +26,8 @@ impl Store {
     }
 
     fn path(&self, id: &str) -> Result<PathBuf> {
-        let uuid = uuid::Uuid::parse_str(id.strip_prefix(PREFIX).ok_or(UNAVAILABLE)?)
+        let suffix = id.strip_prefix(PREFIX).ok_or(UNAVAILABLE)?;
+        let uuid = uuid::Uuid::parse_str(suffix.strip_prefix("legacy:").unwrap_or(suffix))
             .map_err(|_| UNAVAILABLE)?;
         location(&self.dir, &self.root, CliProvider::Codex)?;
         Ok(self.dir.join(format!("codex-{uuid}.dpapi")))
@@ -34,12 +35,8 @@ impl Store {
 }
 
 impl Vault for Store {
-    fn write_id(&self, id: &str) -> String {
-        if id.starts_with(PREFIX) {
-            id.to_owned()
-        } else {
-            format!("{PREFIX}{id}")
-        }
+    fn prefix(&self) -> &'static str {
+        PREFIX
     }
 
     fn read(&self, id: &str) -> Result<String> {
@@ -110,7 +107,7 @@ mod tests {
         assert_eq!(reopened.read(&id).unwrap(), value);
         reopened.put(&id, "rotated").unwrap();
         assert_eq!(store.read(&id).unwrap(), "rotated");
-        let other = store.write_id(&uuid::Uuid::new_v4().to_string());
+        let other = store.new_id();
         fs::write(store.path(&other).unwrap(), bytes).unwrap();
         assert!(store.read(&other).is_err());
         fs::write(&path, "corrupt").unwrap();
