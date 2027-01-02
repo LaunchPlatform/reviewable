@@ -2520,7 +2520,7 @@ fn typing_after_quoting_appends_below_the_new_quote() {
 }
 
 #[test]
-fn completed_inline_turns_keep_each_question_and_link_only_display_names() {
+fn inline_turns_align_questions_and_link_only_display_names() {
     use crate::ui::inline_annotations;
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
@@ -2549,6 +2549,9 @@ fn completed_inline_turns_keep_each_question_and_link_only_display_names() {
         turn.thinking = "Finished reading".into();
         turn.model_display_name = "Local · Work".into();
         turn.source_scope = Some(super::SourceScope::Side(crate::diff::SourceSide::Before));
+        let mut pending = question(model);
+        pending.text = "Can two lookups race?".into();
+        s.chat_and_notes.submit(Some(key), pending);
         key
     });
     let state = inline_annotations::InlineAnnotationUi {
@@ -2573,14 +2576,24 @@ fn completed_inline_turns_keep_each_question_and_link_only_display_names() {
             _ => None,
         })
         .collect::<Vec<_>>();
+    let questions = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().ends_with('?') => {
+                Some((t.galley.text(), t.pos.x + t.galley.size().x))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     assert_eq!(
-        labels
-            .iter()
-            .copied()
-            .filter(|label| label.ends_with('?'))
-            .collect::<Vec<_>>(),
-        ["why?", "What if the file changes?"],
+        questions.iter().map(|q| q.0).collect::<Vec<_>>(),
+        ["why?", "What if the file changes?", "Can two lookups race?"],
         "{labels:?}"
+    );
+    assert!(
+        questions.iter().all(|q| (q.1 - questions[0].1).abs() < 1.),
+        "inline questions lost their common right edge: {questions:?}"
     );
     assert!(
         labels.contains(&"Ollama") && labels.contains(&"Local · Work"),
