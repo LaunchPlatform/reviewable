@@ -142,7 +142,8 @@ isolated process setup, `verify` for the final executable and path checks,
 and `spawn` for starting the process. Windows hashes the executable during
 both `inspect` and `verify`. The worker emits these timings after the launch
 attempt. Use the protocol timestamps from `initialize` to `session authenticated`
-for the remaining connection time.
+for the remaining connection time. See the [Windows verification benchmarks](windows-cli-performance.md)
+for how to separate hashing time from file I/O.
 
 A `skills/changed` notification invalidates a skill list that Reviewable
 does not use. The client ignores it even during account checks and streaming.

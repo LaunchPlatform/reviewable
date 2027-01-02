@@ -104,6 +104,53 @@ fn unchanged_login_migrates_and_old_handle_can_retry_and_remove() {
     exercise("migrate");
 }
 
+#[test]
+fn concurrent_reconnects_keep_independent_sessions() {
+    exercise("concurrent");
+}
+
+fn check_concurrent_reconnects(
+    restart: impl Fn() -> Result<Connection> + Sync,
+    vault: &Memory,
+    id: &str,
+    original: &str,
+    cancel: &AtomicBool,
+) {
+    let start = std::sync::Barrier::new(2);
+    let (one, two) = std::thread::scope(|scope| {
+        let connect = || {
+            start.wait();
+            restart().expect("reconnect")
+        };
+        let other = scope.spawn(connect);
+        (connect(), other.join().expect("worker"))
+    });
+    drop(one);
+    assert_eq!(
+        two.answer("example", "hello", cancel, |_| {})
+            .expect("second session"),
+        "answer",
+        "closing one session affected the other"
+    );
+    assert_eq!(
+        vault.read(id).expect("unchanged login"),
+        original,
+        "reconnect rewrote auth"
+    );
+}
+
+fn saved_reference(dir: &Path, root: &Checkout) -> String {
+    let approval = fs::read_to_string(dir.join("codex.json")).expect("read approval");
+    assert!(
+        !approval.contains("fixture"),
+        "credentials leaked into approval"
+    );
+    load(dir, root, CliProvider::Codex)
+        .expect("approval")
+        .login
+        .expect("keyring reference")
+}
+
 fn exercise(scenario: &str) {
     let temp = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
@@ -140,13 +187,7 @@ fn exercise(scenario: &str) {
     .expect("sign in");
     assert!(first.saved_login(), "initial login persisted");
 
-    let approval = fs::read_to_string(dir.join("codex.json")).expect("read approval");
-    assert!(
-        !approval.contains("fixture"),
-        "credentials leaked into approval"
-    );
-    let record = load(&dir, &root, CliProvider::Codex).expect("approval");
-    let id = record.login.as_ref().expect("keyring reference");
+    let id = &saved_reference(&dir, &root);
     let mut vault = vault;
     if scenario == "migrate" {
         vault.1 = "new:";
@@ -162,6 +203,10 @@ fn exercise(scenario: &str) {
         return;
     }
     drop(first);
+    if scenario == "concurrent" {
+        check_concurrent_reconnects(restart, &vault, id, &original, &cancel);
+        return;
+    }
     clear(&dir, &root, &vault, "older-window").expect("stale disconnect");
     assert!(vault.read(id).is_ok(), "stale window revoked new login");
     vault
@@ -291,7 +336,7 @@ else
             approval = dir.join("codex.json").display()
         ),
     );
-    let script = if scenario == "migrate" {
+    let script = if matches!(scenario, "migrate" | "concurrent") {
         script.replace("echo 'rotated' > auth.json", ":")
     } else if scenario == "switch" {
         script
