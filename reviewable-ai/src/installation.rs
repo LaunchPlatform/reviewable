@@ -85,9 +85,14 @@ impl Installation {
         if !entry.is_absolute() || !platform::executable(&entry) {
             return Err("Enter an absolute path to an executable file.");
         }
-        let target = crate::worker::resolve(&entry, repository).map_err(
-            |_| "Choose a CLI outside the checkout with secure file and directory permissions.",
-        )?;
+        let target =
+            crate::worker::resolve_provider(provider, &entry, repository).map_err(|error| {
+                if error == crate::worker::MISSING_PACKAGE {
+                    error
+                } else {
+                    "Choose a CLI outside the checkout with secure file and directory permissions."
+                }
+            })?;
         if [&entry, &target]
             .iter()
             .any(|p| p.to_str().is_none_or(|s| s.chars().any(char::is_control)))
@@ -375,6 +380,219 @@ mod tests {
             cancel.store(true, Ordering::Relaxed);
             assert_eq!(search(&path), Err("Cancelled"));
         }
+    }
+
+    fn private_dir() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .expect("fixture directory")
+    }
+
+    fn program(path: &Path, body: &str) {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("create parent");
+        std::fs::write(path, body).expect("write program");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+            .expect("mark executable");
+    }
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    /// The npm layout published for Codex 0.180.0.
+    fn npm_platform() -> (&'static str, &'static str) {
+        match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("macos", "aarch64") => ("codex-darwin-arm64", "aarch64-apple-darwin"),
+            ("macos", _) => ("codex-darwin-x64", "x86_64-apple-darwin"),
+            (_, "aarch64") => ("codex-linux-arm64", "aarch64-unknown-linux-musl"),
+            _ => ("codex-linux-x64", "x86_64-unknown-linux-musl"),
+        }
+    }
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    fn npm_codex(prefix: &Path) -> (PathBuf, PathBuf) {
+        let package = prefix.join("lib/node_modules/@openai/codex");
+        program(&package.join("bin/codex.js"), "#!/usr/bin/env node\n");
+        std::fs::create_dir_all(prefix.join("bin")).expect("bin");
+        let entry = prefix.join("bin/codex");
+        symlink("../lib/node_modules/@openai/codex/bin/codex.js", &entry).expect("link");
+        (entry, package)
+    }
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    #[test]
+    fn npm_codex_launcher_resolves_to_its_native_binary() {
+        let (name, triple) = npm_platform();
+        for layout in [
+            format!("node_modules/@openai/{name}/vendor/{triple}/bin/codex"),
+            format!("../{name}/vendor/{triple}/bin/codex"),
+            format!("../{name}/vendor/{triple}/codex/codex"),
+            format!("vendor/{triple}/codex/codex"),
+        ] {
+            let dir = private_dir();
+            let (entry, package) = npm_codex(dir.path());
+            let native = package.join(&layout);
+            program(
+                &native,
+                "#!/bin/sh\nread -r init\necho '{\"id\":1,\"result\":{\"userAgent\":\"reviewable/0.180.0\",\"codexHome\":\"'\"$HOME\"'\"}}'\nread -r done\n",
+            );
+            let root = Checkout::default();
+            let cancel = AtomicBool::new(false);
+            let path = dir.path().join("bin");
+            let mut cli =
+                find(CliProvider::Codex, &root, path.as_os_str(), vec![], &cancel).unwrap();
+            assert_eq!(cli.entry(), entry);
+            assert_eq!(cli.target(), native.canonicalize().unwrap(), "{layout}");
+            assert!(!cli.approved());
+            cli.approve();
+            assert_eq!(
+                probe(&cli, &root, &cancel).as_deref(),
+                Ok("Codex App Server 0.180.0 responded.")
+            );
+            let custom =
+                Installation::inspect(CliProvider::Codex, package.join("bin/codex.js"), &root)
+                    .unwrap();
+            assert_eq!(custom.target(), cli.target());
+            let grok = Installation::inspect(CliProvider::GrokBuild, entry, &root).unwrap();
+            assert!(grok.target().ends_with("codex.js"));
+        }
+    }
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    #[test]
+    fn npm_codex_never_falls_back_to_the_launcher_or_a_checkout_binary() {
+        let (name, triple) = npm_platform();
+        let dir = private_dir();
+        let (entry, package) = npm_codex(dir.path());
+        let inspect =
+            |root: &Checkout| Installation::inspect(CliProvider::Codex, entry.clone(), root);
+        let root = Checkout::default();
+        assert_eq!(
+            inspect(&root),
+            Err(
+                "This npm installation of Codex has no native binary for this system. Reinstall @openai/codex with its optional dependencies."
+            )
+        );
+
+        let repo = dir.path().join("repo");
+        program(&repo.join("codex"), "#!/bin/sh\n");
+        let native = package.join(format!(
+            "node_modules/@openai/{name}/vendor/{triple}/bin/codex"
+        ));
+        std::fs::create_dir_all(native.parent().unwrap()).unwrap();
+        symlink(repo.join("codex"), &native).unwrap();
+        assert!(inspect(&Checkout::from(repo.as_path())).is_err());
+
+        std::fs::remove_file(&native).unwrap();
+        program(&native, "#!/bin/sh\n");
+        std::fs::set_permissions(&native, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(inspect(&root).is_err(), "world-writable native binary");
+        std::fs::set_permissions(&native, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut cli = inspect(&root).unwrap();
+        cli.approve();
+        let replacement = dir.path().join("next");
+        program(&replacement, "#!/bin/sh\nexit 1\n");
+        std::fs::rename(replacement, &native).unwrap();
+        assert_eq!(
+            probe(&cli, &root, &AtomicBool::new(false)),
+            Err("CLI changed. Check the installation again.")
+        );
+    }
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    #[test]
+    fn npm_codex_lookup_stays_inside_its_own_installation() {
+        let (name, triple) = npm_platform();
+        let dir = private_dir();
+        let (entry, package) = npm_codex(&dir.path().join("prefix"));
+        let root = Checkout::default();
+        let inspect = || Installation::inspect(CliProvider::Codex, entry.clone(), &root);
+        let binary = format!("vendor/{triple}/bin/codex");
+        program(
+            &dir.path()
+                .join(format!("node_modules/@openai/{name}/{binary}")),
+            "#!/bin/sh\n",
+        );
+        assert!(inspect().is_err(), "package above the npm prefix");
+
+        let hoisted = package.join(format!("../{name}/{binary}"));
+        program(&hoisted, "#!/bin/sh\n");
+        let mut cli = inspect().unwrap();
+        assert_eq!(cli.target(), hoisted.canonicalize().unwrap());
+        cli.approve();
+        let nested = package.join(format!("node_modules/@openai/{name}/{binary}"));
+        program(&nested, "#!/bin/sh\n");
+        assert_eq!(inspect().unwrap().target(), nested.canonicalize().unwrap());
+        assert_eq!(
+            probe(&cli, &root, &AtomicBool::new(false)),
+            Err("CLI changed. Check the installation again.")
+        );
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn npm_codex_installed_by_intel_node_runs_under_rosetta() {
+        let dir = private_dir();
+        let (entry, package) = npm_codex(dir.path());
+        let native = package
+            .join("node_modules/@openai/codex-darwin-x64/vendor/x86_64-apple-darwin/bin/codex");
+        program(&native, "#!/bin/sh\n");
+        let cli = Installation::inspect(CliProvider::Codex, entry, &Checkout::default()).unwrap();
+        assert_eq!(cli.target(), native.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn desktop_discovery_finds_the_default_grok_install() {
+        const CHILD: &str = "REVIEWABLE_TEST_GROK_HOME";
+        if let Some(home) = std::env::var_os(CHILD) {
+            let found = discover(
+                CliProvider::GrokBuild,
+                None,
+                &Checkout::default(),
+                &AtomicBool::new(false),
+            );
+            let cli = found.candidate.unwrap();
+            assert_eq!(cli.entry(), Path::new(&home).join(".grok/bin/grok"));
+            assert!(!cli.approved());
+            return;
+        }
+        let home = private_dir();
+        program(&home.path().join(".grok/downloads/grok-fixture"), "fixture");
+        std::fs::create_dir(home.path().join(".grok/bin")).unwrap();
+        symlink(
+            "../downloads/grok-fixture",
+            home.path().join(".grok/bin/grok"),
+        )
+        .unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "installation::tests::desktop_discovery_finds_the_default_grok_install",
+            ])
+            .env(CHILD, home.path())
+            .env("HOME", home.path())
+            .env("XDG_DATA_HOME", home.path().join("data"))
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && report.contains("1 passed"),
+            "isolated discovery failed: {report}"
+        );
     }
 }
 

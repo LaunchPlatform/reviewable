@@ -10,6 +10,10 @@
    (including `~/.nix-profile/bin` and `/run/current-system/sw/bin`).
    **Custom path… → Check path** overrides discovery for the current choice.
    Enter an absolute file path without arguments. Discovery never runs a CLI.
+   On Linux and macOS, discovery also checks `~/.grok/bin`, where the Grok
+   installer puts `grok`. When `codex` is the npm launcher, Reviewable shows
+   and runs the native binary from that npm installation. Use **Custom path…**
+   for npm prefixes that only your shell knows, such as those of nvm.
    On Windows, choose a local `codex.exe` or `grok.exe`. If your package manager
    provides a `.cmd` or PowerShell wrapper, use **Custom path…** to select
    the native executable directly. Windows paths through junctions or other

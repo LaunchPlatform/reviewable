@@ -15,6 +15,7 @@ use tokio::runtime::Runtime;
 
 pub(crate) type Result<T> = std::result::Result<T, &'static str>;
 pub(crate) const LAUNCH: &str = "Could not start an isolated CLI provider.";
+pub(crate) const MISSING_PACKAGE: &str = "This npm installation of Codex has no native binary for this system. Reinstall @openai/codex with its optional dependencies.";
 const STOPPED: &str = "CLI provider stopped unexpectedly.";
 const INVALID: &str = "Invalid CLI provider message.";
 const LIMIT: &str = "CLI provider message limit exceeded.";
@@ -103,7 +104,19 @@ impl SessionPaths {
     }
 }
 
-pub(crate) fn resolve(executable: &Path, checkout: &Checkout) -> Result<PathBuf> {
+pub(crate) fn resolve_provider(
+    provider: CliProvider,
+    executable: &Path,
+    checkout: &Checkout,
+) -> Result<PathBuf> {
+    let binary = resolve(executable, checkout)?;
+    match platform::packaged_binary(provider, &binary)? {
+        Some(packaged) => resolve(&packaged, checkout),
+        None => Ok(binary),
+    }
+}
+
+fn resolve(executable: &Path, checkout: &Checkout) -> Result<PathBuf> {
     if !executable.is_absolute()
         || executable
             .components()
@@ -163,7 +176,7 @@ impl Process {
         }
         let preparing = Instant::now();
         let generation = repository.generation();
-        let binary = resolve(executable, repository)?;
+        let binary = resolve_provider(provider, executable, repository)?;
         // Ignore TMPDIR from the invoking environment. Never nest in a checkout.
         let temp = platform::home_root()?;
         repository

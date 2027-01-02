@@ -36,6 +36,14 @@ pub(crate) fn search_dirs(provider: CliProvider, dir: PathBuf) -> impl Iterator<
     std::iter::once(dir).chain(package.into_iter().flatten())
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "Unix can reject a package launcher without a native binary"
+)]
+pub(crate) fn packaged_binary(_: CliProvider, _: &Path) -> Result<Option<PathBuf>> {
+    Ok(None)
+}
+
 pub(crate) fn executable(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
