@@ -30,7 +30,38 @@ remains available for raw requests and explanations with no available tools.
 
 Use **Ask AI** on the relevant code. The model can read numbered lines or search
 for literal text within that selection. A search returns at most 20 matches.
-Note proposals stay tied to the selection. Prior conversations stay local.
+Note proposals stay tied to the selection. Other chats and repositories stay local.
+
+### Chat turns and replies
+
+Reviewable labels each Ask AI question with a stable turn reference such as
+`[turn=t42]`. The answer belongs to that turn. An inline reply adds the
+parent to the new question, for example `[turn=t51 reply_to=t42]`. This keeps
+previous answers unchanged. The reference survives retries and app restarts.
+It identifies the latest completed answer for the same local note when you
+send the question. An annotation can display answers from other chats.
+Only the active chat and current repository supply context.
+
+The most recent complete exchanges that fit travel with the question.
+When the reply target falls outside this window, Reviewable tries to fit a
+bounded excerpt of its question and answer. If space is too tight, the new
+question still carries the reference. Earlier prompts may contain code.
+The selected provider can change between turns. Start a new chat to isolate a topic.
+
+Each optional history lookup requires your approval, even with **Review files
+and diff** set to **Allow**. Set it to **Off** to disable these lookups.
+
+- `read_message(turn, offset)` returns up to 2,048 bytes of one turn, starting
+  at byte zero. A shortened page gives the next UTF-8 byte offset.
+- `read_thread(turn)` returns excerpts from that turn and up to three older
+  turns for the same local note, newest first.
+
+Both tools read only earlier completed questions and visible answers in this
+chat and repository. These can quote code. Lookups exclude attached source
+buffers, hidden reasoning, raw requests and tool logs. Each lookup uses one
+of the available tool rounds. With lookups disabled, only automatic context
+is available. Provider caching depends on the model, tool configuration,
+retained history and backend.
 
 ### Additional lookups
 
@@ -84,8 +115,19 @@ until you close the app. Saved chat history omits tool activity.
 
 Expand a tool row in **AI request console** to inspect its arguments, result or
 rejection. These can contain private code. The request JSON shows the initial
-request. The byte counts describe the initial prompt and final answer, not
-provider billing. Copied diagnostic logs disclose only tool names and statuses.
+request. Diagnostics omit tool arguments and results. The export reports
+`history_turns` and `history_bytes` per part before JSON encoding, `history_calls`
+for lookup attempts, and `reply_target` when applicable (`history`, `excerpt`,
+`reference_only` or `unavailable`). The existing `input_bytes` counts the system
+and current prompts. `initial_request_bytes` measures the initial diagnostic JSON
+across planned parts, excluding subsequent tool rounds and transport headers.
+
+`first_text_ms` measures time to the first text received by the console,
+which may include reasoning. For a non-streamed answer this is completion time. `input_tokens` and
+`cached_input_tokens` sum provider reports across responses, including tool
+rounds. Missing counts stay null. Some gateways omit usage, and CLI usage
+arriving after completion cannot be attributed to the finished request.
+These measurements cannot establish the provider's final bill.
 
 ## Large reviews
 

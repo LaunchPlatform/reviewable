@@ -182,8 +182,9 @@ pub(super) async fn send(
     system: &str,
     prompt: crate::provider::Prompt<'_>,
     update: impl FnMut(&str),
+    usage: &crate::provider::UsageLog,
 ) -> Result<String> {
-    converse(&client(m).await?, m, system, prompt, update).await
+    converse(&client(m).await?, m, system, prompt, update, usage).await
 }
 async fn converse(
     client: &sdk::Client,
@@ -191,6 +192,7 @@ async fn converse(
     system: &str,
     prompt: crate::provider::Prompt<'_>,
     mut update: impl FnMut(&str),
+    usage: &crate::provider::UsageLog,
 ) -> Result<String> {
     let input = messages(prompt)?;
     let system = (!system.is_empty()).then(|| vec![SystemContentBlock::Text(system.into())]);
@@ -206,6 +208,7 @@ async fn converse(
             .send()
             .await
             .map_err(|e| failure(&e))?;
+        usage.record(crate::provider::InputUsage::bedrock(response.usage()));
         let message = response
             .output()
             .ok_or(BAD)?
@@ -252,7 +255,22 @@ async fn converse(
                 }
             }
             ConverseStreamOutput::MessageStop(stop) => {
-                return finish(stop.stop_reason().as_str(), text);
+                let answer = finish(stop.stop_reason().as_str(), text)?;
+                // ConverseStream sends usage after messageStop. A missing
+                // metadata frame must not invalidate a completed answer.
+                let report = match tokio::time::timeout(
+                    Duration::from_secs(1),
+                    response.stream.recv(),
+                )
+                .await
+                {
+                    Ok(Ok(Some(ConverseStreamOutput::Metadata(m)))) => {
+                        crate::provider::InputUsage::bedrock(m.usage())
+                    }
+                    _ => crate::provider::InputUsage::default(),
+                };
+                usage.record(report);
+                return Ok(answer);
             }
             _ => (),
         }
@@ -339,6 +357,7 @@ mod tests {
             user: "earlier question".into(),
             assistant: "earlier answer".into(),
         }];
+        let usage = crate::provider::UsageLog::default();
         let request = Box::pin(super::converse(
             &client,
             &m,
@@ -348,6 +367,7 @@ mod tests {
                 history: &history,
             },
             |_| {},
+            &usage,
         ));
         let ((), reply) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             tokio::join!(server, request)
@@ -355,6 +375,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(reply.unwrap(), "fixture answer");
+        assert_eq!(usage.snapshot().input, Some(1));
     }
 
     #[test]

@@ -202,8 +202,10 @@ struct ChatTurn {
     conversational: bool,
     #[serde(skip)]
     edit: Option<String>,
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     retry_of: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply_to: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     quotes: Vec<quotes::Quote>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -222,7 +224,7 @@ struct ChatTurn {
     excerpt: Option<crate::shell::Excerpt>,
     id: u64,
     note_key: Option<u64>,
-    question: String,
+    question: Arc<str>,
     model_display_name: String,
     source_scope: Option<SourceScope>,
     repo: Option<String>,
@@ -237,7 +239,7 @@ struct ChatTurn {
     activity: Option<actions::Activity>,
     #[serde(skip)]
     streaming: Option<Arc<Markdown>>,
-    answer: String,
+    answer: Arc<str>,
     #[serde(skip)]
     rendered: Option<Arc<Markdown>>,
 }
@@ -342,6 +344,7 @@ impl ChatAndNoteState {
             conversational: true,
             edit: None,
             retry_of: None,
+            reply_to: None,
             next: None,
             resume: None,
             hover: None,
@@ -351,7 +354,7 @@ impl ChatAndNoteState {
             excerpt: None,
             id,
             note_key,
-            question: input.text,
+            question: input.text.into(),
             quotes: input.quotes,
             repo: None,
             error: String::new(),
@@ -363,7 +366,7 @@ impl ChatAndNoteState {
             thinking: String::new(),
             activity: None,
             streaming: None,
-            answer: String::new(),
+            answer: Arc::default(),
             rendered: None,
         });
         if let Some(i) = self.tool_tabs.active_chat_index {
@@ -489,11 +492,14 @@ impl State {
         input: ComposerDraft,
         excerpt: Option<crate::shell::Excerpt>,
         intent: Intent,
-        resume: Option<live::Cursor>,
+        retry: Option<(u64, Option<live::Cursor>)>,
     ) {
         let id = self.chat_and_notes.submit(note_key, input);
         if let Some(turn) = self.chat_and_notes.turn(id) {
-            turn.resume = resume;
+            if let Some((original, resume)) = retry {
+                turn.retry_of = Some(original);
+                turn.resume = resume;
+            }
             turn.excerpt = excerpt;
             match intent {
                 Intent::Question => {}
@@ -513,7 +519,7 @@ impl State {
         {
             m.streaming = None;
             if let Some((text, body)) = result {
-                m.answer = text;
+                m.answer = text.into();
                 m.rendered = Some(body);
                 m.status = RequestStatus::Complete;
             } else {

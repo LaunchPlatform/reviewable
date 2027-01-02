@@ -20,6 +20,7 @@ pub(in crate::ui::ai) struct Cursor {
 #[derive(Default)]
 pub(in crate::ui::ai) struct Parts {
     pub(super) history: Vec<Turn>,
+    pub(super) reply: Option<&'static str>,
     pub(super) prompts: Vec<String>,
     pub(super) next: Option<Cursor>,
 }
@@ -27,6 +28,7 @@ impl From<String> for Parts {
     fn from(prompt: String) -> Self {
         Self {
             history: Vec::new(),
+            reply: None,
             prompts: vec![prompt],
             next: None,
         }
@@ -129,7 +131,11 @@ impl PreparedRequest {
 
     // Keep a contiguous suffix of complete exchanges. The current question,
     // attachments and tool allowance take priority over older turns.
-    pub(super) fn fit_history(&mut self, newest_first: Vec<Turn>, provider_kind: ProviderKind) {
+    fn fit_history(
+        &mut self,
+        newest_first: impl Iterator<Item = Turn>,
+        provider_kind: ProviderKind,
+    ) {
         let used = self
             .parts
             .prompts
@@ -139,7 +145,16 @@ impl PreparedRequest {
             .unwrap_or_default();
         let mut room = self.budget().saturating_sub(used);
         if matches!(provider_kind, ProviderKind::Cli) {
-            room = room.min(24000usize.saturating_sub(used));
+            let encoded = self
+                .parts
+                .prompts
+                .iter()
+                .map(|prompt| {
+                    super::cli::prompt(self.system(), prompt, self.tools.as_ref(), &[]).len()
+                })
+                .max()
+                .unwrap_or_default();
+            room = room.min(24_000usize.saturating_sub(encoded));
         }
         for turn in newest_first {
             let cost = if matches!(provider_kind, ProviderKind::Cli) {
@@ -156,8 +171,52 @@ impl PreparedRequest {
         self.parts.history.reverse();
     }
 
+    pub(super) fn plan_chat(
+        &mut self,
+        history: &super::history::History,
+        parent: Option<u64>,
+        kind: ProviderKind,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        let mut intro = format!(
+            "{}\n{}",
+            self.question,
+            super::history::label(self.id, parent)
+        );
+        self.parts = self.plan_with(intro.clone(), cancel)?;
+        self.fit_history(history.recent(), kind);
+        let Some(id) = parent else { return Ok(()) };
+        let position = history.position(id);
+        if position.is_some_and(|p| p < self.parts.history.len()) {
+            self.parts.reply = Some("history");
+            return Ok(());
+        }
+        // Replan so a small missing target can displace unrelated history,
+        // without exceeding the model budget or duplicating a replayed turn.
+        intro.push_str(&history.preview(id));
+        if let Ok(parts) = self.plan_with(intro, cancel) {
+            self.parts = parts;
+            self.fit_history(history.recent().take(position.unwrap_or(usize::MAX)), kind);
+            self.parts.reply = Some(if position.is_some() {
+                "excerpt"
+            } else {
+                "unavailable"
+            });
+        } else {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled");
+            }
+            self.parts.reply = Some("reference_only");
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(super) fn plan(&self, cancel: &AtomicBool) -> Result<Parts> {
-        let mut intro = self.question.clone();
+        self.plan_with(self.question.clone(), cancel)
+    }
+
+    fn plan_with(&self, mut intro: String, cancel: &AtomicBool) -> Result<Parts> {
         if let Some(label) = &self.citation {
             let _ = write!(intro, "\n\nSource: {label}");
         }
@@ -346,6 +405,7 @@ fn split(
         prompts,
         next,
         history: Vec::new(),
+        reply: None,
     })
 }
 
@@ -371,6 +431,54 @@ mod tests {
             side: None,
             target: ModelProvider::Api(reviewable_ai::provider::ApiModelConfig::default()),
         }
+    }
+
+    #[test]
+    fn interleaved_reply_keeps_the_prefix_or_includes_only_a_missing_target_excerpt() {
+        use crate::ui::ai::{
+            ChatAndNoteState, ComposerDraft, RequestStatus, live::history::History,
+        };
+        let mut book = ChatAndNoteState::default();
+        let first = book.submit(
+            Some(7),
+            ComposerDraft {
+                text: "Nix?".into(),
+                ..ComposerDraft::default()
+            },
+        );
+        let t = book.turn(first).unwrap();
+        t.answer = "Homebrew on macOS".into();
+        t.status = RequestStatus::Complete;
+        let other = book.submit(Some(8), ComposerDraft::default());
+        let t = book.turn(other).unwrap();
+        t.status = RequestStatus::Complete;
+        t.answer = "Authentication".into();
+        let reply = book.submit(Some(7), ComposerDraft::default());
+        let mut req = request("");
+        req.id = reply;
+        req.question = "Do we support that?".into();
+        req.source = None;
+        let cancel = AtomicBool::new(false);
+        let history = History::capture(&book.tool_tabs.chats[0].turns, reply);
+        req.plan_chat(&history, Some(first), ProviderKind::Api, &cancel)
+            .unwrap();
+        assert_eq!(
+            req.parts.prompts[0],
+            "Do we support that?\n[turn=t2 reply_to=t0]"
+        );
+        assert_eq!(req.parts.history[0].assistant, "Homebrew on macOS");
+        assert_eq!(req.parts.history[1].assistant, "Authentication");
+        assert_eq!(req.parts.reply, Some("history"));
+        book.turn(other).unwrap().answer = "x".repeat(70000).into();
+        let history = History::capture(&book.tool_tabs.chats[0].turns, reply);
+        req.plan_chat(&history, Some(first), ProviderKind::Api, &cancel)
+            .unwrap();
+        let prompt = &req.parts.prompts[0];
+        assert!(req.parts.history.is_empty());
+        assert_eq!(req.parts.reply, Some("excerpt"));
+        assert!(prompt.contains("reply_to=t0") && prompt.contains("Nix?"));
+        assert_eq!(prompt.matches("Homebrew on macOS").count(), 1);
+        assert!(prompt.len() < req.budget());
     }
 
     #[test]

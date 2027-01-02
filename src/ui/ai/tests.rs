@@ -65,7 +65,7 @@ fn delayed_reply_keeps_its_source_and_chat_when_the_user_switches() {
         chats[0].input.model,
         Some(ModelSelection::Api { config_id: 2 })
     );
-    assert_eq!(chats[0].turns[0].answer, "answer");
+    assert_eq!(chats[0].turns[0].answer.as_ref(), "answer");
     assert_eq!(chats[0].turns[0].note_key, Some(note_key));
     assert_eq!(chats[1].turns[0].status, RequestStatus::Pending);
     assert!(
@@ -525,7 +525,7 @@ fn annotation_enter_sends_the_shared_multiline_draft_on_before_lines() {
         assert_eq!(s.chat_and_notes.tool_tabs.chats[0].turns.len(), 1);
         let turn = &s.chat_and_notes.tool_tabs.chats[0].turns[0];
         assert_eq!(turn.status, RequestStatus::Pending);
-        assert_eq!(turn.question, "Why?\nWhat changed?");
+        assert_eq!(turn.question.as_ref(), "Why?\nWhat changed?");
     });
     assert!(
         state.draft.is_none(),
@@ -981,23 +981,23 @@ fn configured_model_sends_on_first_submit_without_a_second_click() {
     crate::ui::kit::install_fonts(&ctx);
     let (icon, _) = crate::ui::kit::phosphor_icon("paper-plane-tilt").unwrap();
     click(&ctx, &format!("{icon}Send"));
-    expect_question(&ctx, &listener);
+    expect_question(&ctx, &listener, "why?\n[turn=t3]");
     super::with(&ctx, |s| {
         let id = s.chat_and_notes.tool_tabs.chats[0].turns.last().unwrap().id;
         s.cancel(id);
         s.retry(&ctx, id);
     });
-    expect_question(&ctx, &listener);
+    expect_question(&ctx, &listener, "why?\n[turn=t4]");
 }
 
-fn expect_question(ctx: &egui::Context, listener: &std::net::TcpListener) {
+fn expect_question(ctx: &egui::Context, listener: &std::net::TcpListener, expected: &str) {
     let request = receive_request(ctx, listener);
     let messages = request["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 4);
     assert_eq!(messages[0]["role"], "system");
     assert_eq!(
         messages[1],
-        serde_json::json!({"role":"user","content":"private question"})
+        serde_json::json!({"role":"user","content":"private question\n[turn=t0]"})
     );
     assert_eq!(
         messages[2],
@@ -1005,7 +1005,7 @@ fn expect_question(ctx: &egui::Context, listener: &std::net::TcpListener) {
     );
     assert_eq!(
         messages[3],
-        serde_json::json!({"role":"user","content":"why?"})
+        serde_json::json!({"role":"user","content":expected})
     );
 }
 
@@ -1125,7 +1125,9 @@ fn hover_explanation_preserves_the_original_occurrence_and_definition_on_retry()
         s.cancel(id);
         s.retry(&ctx, id);
     });
-    assert_eq!(receive_messages(&ctx, &listener), request);
+    let mut retry = request.clone();
+    retry[1]["content"] = prompt.replace("[turn=t1]", "[turn=t2]").into();
+    assert_eq!(receive_messages(&ctx, &listener), retry);
 }
 
 fn ask_whole(source: Option<super::live::Source>) -> String {
@@ -1172,13 +1174,13 @@ fn shortened_replacement_never_sends_the_original_as_a_deleted_file() {
     let diff = crate::diff::parse_unified("@@ -1 +1 @@\n-private original\n[diff truncated]\n");
     assert_eq!(
         ask_whole(Some(super::live::Source::Diff(diff.into()))),
-        "why?"
+        "why?\n[turn=t1]"
     );
 }
 
 #[test]
 fn missing_source_still_sends_the_question() {
-    assert_eq!(ask_whole(None), "why?");
+    assert_eq!(ask_whole(None), "why?\n[turn=t1]");
 }
 
 fn ask_worktree(bytes: &[u8]) -> String {
@@ -1200,14 +1202,14 @@ fn ask_worktree(bytes: &[u8]) -> String {
 
 #[test]
 fn lossy_worktree_text_stays_local() {
-    assert_eq!(ask_worktree(b"private \xff"), "why?");
+    assert_eq!(ask_worktree(b"private \xff"), "why?\n[turn=t1]");
 }
 
 #[test]
 fn literal_replacement_character_is_valid_source() {
     assert_eq!(
         ask_worktree("let marker = '�';".as_bytes()),
-        "why?\n\nSource excerpt:\nlet marker = '�';"
+        "why?\n[turn=t1]\n\nSource excerpt:\nlet marker = '�';"
     );
 }
 
@@ -1569,7 +1571,7 @@ fn native_text_cannot_create_proposals() {
         let m = s.chat_and_notes.turn(id).unwrap();
         assert_eq!(m.status, RequestStatus::Complete);
         assert_eq!(m.proposals, []);
-        assert_eq!(m.answer, answer);
+        assert_eq!(m.answer.as_ref(), answer);
     });
 }
 
@@ -1653,7 +1655,7 @@ fn thinking_is_separate_from_the_explanation() {
     super::with(&ctx, |s| {
         let m = s.chat_and_notes.turn(id).unwrap();
         assert_eq!(m.thinking, "first\n\nsecond");
-        assert_eq!(m.answer, "Answer with a literal <think> tag");
+        assert_eq!(m.answer.as_ref(), "Answer with a literal <think> tag");
     });
 }
 
@@ -1665,7 +1667,7 @@ fn a_question_mark_accepts_a_plain_explanation() {
     super::with(&ctx, |s| {
         let m = s.chat_and_notes.turn(id).unwrap();
         assert_eq!(m.status, RequestStatus::Complete);
-        assert_eq!(m.answer, answer);
+        assert_eq!(m.answer.as_ref(), answer);
         assert_eq!(m.proposals, []);
     });
 }
@@ -1677,7 +1679,7 @@ fn native_text_keeps_literal_json_examples() {
     let (ctx, id) = ask_selection(root, worker, "Explain");
     super::with(&ctx, |s| {
         let m = s.chat_and_notes.turn(id).unwrap();
-        assert_eq!(m.answer, answer);
+        assert_eq!(m.answer.as_ref(), answer);
         assert_eq!(m.proposals, []);
     });
 }
@@ -1689,7 +1691,7 @@ fn a_distinct_json_example_survives_the_explanation() {
     let (ctx, id) = ask_selection(root, worker, "?");
     super::with(&ctx, |s| {
         let m = s.chat_and_notes.turn(id).unwrap();
-        assert_eq!(m.answer, answer);
+        assert_eq!(m.answer.as_ref(), answer);
         assert_eq!(m.proposals, []);
     });
 }
@@ -1716,7 +1718,7 @@ fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
     let (ctx, id) = ask_selection(root, worker, "Annotate the selection");
     super::with(&ctx, |s| {
         assert_eq!(
-            s.chat_and_notes.turn(id).unwrap().answer,
+            s.chat_and_notes.turn(id).unwrap().answer.as_ref(),
             "Check repeated calls."
         );
         assert_eq!(s.chat_and_notes.notes.len(), 1);
@@ -1745,10 +1747,20 @@ fn a_selected_expression_becomes_a_local_note_only_on_its_original_revision() {
 }
 
 fn wait_for_annotation(ctx: &egui::Context, id: u64) {
+    poll_annotation(ctx, id, |_| {});
+}
+
+pub(super) fn poll_annotation(
+    ctx: &egui::Context,
+    id: u64,
+    mut check: impl FnMut(&super::ChatTurn),
+) {
     let start = std::time::Instant::now();
     while super::with(ctx, |s| {
         s.poll_live();
-        s.chat_and_notes.turn(id).unwrap().status == RequestStatus::Pending
+        let turn = s.chat_and_notes.turn(id).unwrap();
+        check(turn);
+        turn.status == RequestStatus::Pending
     }) {
         assert!(start.elapsed() < std::time::Duration::from_secs(5));
         ctx.run_ui(egui::RawInput::default(), |_| {
@@ -1843,7 +1855,7 @@ fn replacing_a_note_preserves_anchor_restore_history_and_rejects_late_replies() 
             "Consumes one value."
         );
         let m = s.chat_and_notes.turn(id).unwrap();
-        assert_eq!(m.answer, "Simplified.");
+        assert_eq!(m.answer.as_ref(), "Simplified.");
         let model = m.model;
         let mut late = m.revision.clone().unwrap();
         late.replacement = Some("Stale response".into());
@@ -2773,7 +2785,10 @@ fn quoted_sources_survive_history_and_retry_without_sending_navigation_state() {
         s.page = s.document.take();
         s.retry(&ctx, id);
     });
-    assert_eq!(receive_question(&ctx, &listener), request);
+    assert_eq!(
+        receive_question(&ctx, &listener),
+        request.replace("[turn=t0]", "[turn=t1]")
+    );
 }
 
 #[test]
@@ -3440,5 +3455,59 @@ fn saved_locations_keep_the_source_when_the_display_changes() {
             assert!(destination.split);
             assert!(destination.address.contains(&"a".repeat(40)));
         }
+    }
+}
+
+#[test]
+fn retry_keeps_the_answer_that_preceded_the_failed_reply() {
+    for queued in [false, true] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let ctx = egui::Context::default();
+        super::with(&ctx, |s| {
+            s.chat_and_notes.models.insert(
+                super::models::ApiModelConfig {
+                    display_name: "Local".into(),
+                    provider_model_id: "fixture".into(),
+                    api_root: format!("http://{}/v1", listener.local_addr().unwrap()),
+                    ..Default::default()
+                },
+                None,
+            );
+            let model = s.chat_and_notes.models.api_models[0].id;
+            let first = s.chat_and_notes.submit(Some(7), question(model));
+            let failed = s.chat_and_notes.submit(Some(7), question(model));
+            let later = s.chat_and_notes.submit(Some(7), question(model));
+            let answer = s.chat_and_notes.turn(first).unwrap();
+            answer.status = RequestStatus::Complete;
+            answer.answer = "Homebrew".into();
+            s.chat_and_notes.turn(failed).unwrap().status = RequestStatus::Failed;
+            if !queued {
+                s.chat_and_notes.turn(later).unwrap().status = RequestStatus::Complete;
+            }
+            s.chat_and_notes.turn(later).unwrap().answer = "Later topic".into();
+            s.retry(&ctx, failed);
+            if queued {
+                assert!(s.live.queued(0));
+                s.chat_and_notes.turn(later).unwrap().status = RequestStatus::Complete;
+                s.advance_queue(&ctx);
+            }
+        });
+        let request = receive_request(&ctx, &listener);
+        let messages = &request["messages"];
+        assert_eq!(messages[2]["content"], "Homebrew");
+        assert!(
+            messages[1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("[turn=t0]")
+        );
+        assert!(
+            messages[5]["content"]
+                .as_str()
+                .unwrap()
+                .contains("reply_to=t0")
+        );
+        assert_eq!(messages[4]["content"], "Later topic");
     }
 }

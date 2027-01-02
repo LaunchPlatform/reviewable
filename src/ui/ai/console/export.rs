@@ -32,6 +32,12 @@ pub(super) struct Request {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<ToolSummary>,
     input_bytes: usize,
+    initial_request_bytes: Option<usize>,
+    #[serde(flatten)]
+    history: super::HistoryStats,
+    history_calls: usize,
+    input_tokens: Option<u64>,
+    cached_input_tokens: Option<u64>,
     output_bytes: usize,
     first_text_ms: Option<u128>,
     elapsed_ms: u128,
@@ -61,7 +67,13 @@ struct Dialogue {
 
 impl Trace {
     pub(super) fn snapshot(&self) -> Request {
+        let usage = self.usage.snapshot();
         Request {
+            history: self.history,
+            initial_request_bytes: self.body.get().map(String::len),
+            history_calls: self.retrievals(),
+            input_tokens: usage.input,
+            cached_input_tokens: usage.cached,
             serial: self.serial,
             source: if self.id == RAW { "raw" } else { "ask_ai" },
             chat: self.chat.map(|index| index + 1),
@@ -301,6 +313,126 @@ mod tests {
     use serde_json::Value;
 
     #[test]
+    fn omitted_reply_target_can_be_read_without_disclosing_text_in_diagnostics() {
+        use crate::ui::ai::{self, ComposerDraft, ModelSelection};
+        use reviewable_ai::provider::{Access, Permission};
+        use serde_json::json;
+        use std::io::Write as _;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_root = format!("http://{}/v1", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            for round in 0..2 {
+                let start = std::time::Instant::now();
+                let mut socket = loop {
+                    if let Ok((socket, _)) = listener.accept() {
+                        break socket;
+                    }
+                    assert!(start.elapsed().as_secs() < 5);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                };
+                let body = ai::tests::read_chat_request(&socket);
+                let messages = &body["messages"];
+                let prompt = messages[1]["content"].as_str().unwrap();
+                assert!(prompt.contains("reply_to=t0") && prompt.contains("Homebrew"));
+                assert!(!prompt.contains("Apple Silicon"));
+                let choice = if round == 0 {
+                    assert!(body["tools"].to_string().contains("read_message"));
+                    json!({"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"read_message","arguments":json!({"turn":"t0","offset":0}).to_string()}}]}})
+                } else {
+                    assert_eq!(messages[3]["role"], "tool");
+                    assert!(
+                        messages[3]["content"]
+                            .as_str()
+                            .unwrap()
+                            .contains("Apple Silicon")
+                    );
+                    json!({"finish_reason":"stop","message":{"role":"assistant","content":"Yes."}})
+                };
+                let response=json!({"choices":[choice],"usage":{"prompt_tokens":400,"prompt_tokens_details":{"cached_tokens":100}}}).to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                    response.len()
+                )
+                .unwrap();
+            }
+        });
+        let ctx = Context::default();
+        let id = ai::with(&ctx, |s| {
+            let book = &mut s.chat_and_notes;
+            book.models.insert(
+                ApiModelConfig {
+                    api_root,
+                    display_name: "Local".into(),
+                    provider_model_id: "fixture".into(),
+                    access: Access {
+                        files: Permission::Allow,
+                        web: Permission::Off,
+                    },
+                    ..Default::default()
+                },
+                None,
+            );
+            let model = Some(ModelSelection::Api {
+                config_id: book.models.api_models[0].id,
+            });
+            for (key, text) in [
+                (7, format!("Homebrew {} Apple Silicon", "x".repeat(900))),
+                (8, "z".repeat(12000)),
+            ] {
+                let earlier = book.submit(Some(key), ComposerDraft::default());
+                let turn = book.turn(earlier).unwrap();
+                turn.status = RequestStatus::Complete;
+                turn.answer = text.into();
+            }
+            s.send(
+                &ctx,
+                Some(7),
+                ComposerDraft {
+                    text: "Do we support macOS?".into(),
+                    model,
+                    ..ComposerDraft::default()
+                },
+            );
+            s.chat_and_notes.tool_tabs.chats[0].turns.last().unwrap().id
+        });
+        let mut approved = false;
+        ai::tests::poll_annotation(&ctx, id, |turn| {
+            if !approved
+                && let Some(a) = turn
+                    .activity
+                    .as_ref()
+                    .and_then(|calls| calls[0].get())
+                    .and_then(|c| c.approval.get())
+            {
+                a.decision.set(true).unwrap();
+                approved = true;
+            }
+        });
+        ai::with(&ctx, |s| {
+            let t = s.chat_and_notes.turn(id).unwrap();
+            assert_eq!(t.status, RequestStatus::Complete, "{}", t.answer);
+        });
+        server.join().unwrap();
+        ai::with(&ctx, |s| {
+            let logs = serde_json::to_value(s.console.snapshot().prepare(Content::Logs)).unwrap();
+            let r = &logs["requests"][0];
+            assert_eq!(r["status"], "Complete");
+            assert_eq!(r["history_calls"], 1);
+            assert_eq!((approved, r["first_text_ms"].is_number()), (true, true));
+            assert!(r["first_text_ms"].as_u64() <= r["elapsed_ms"].as_u64());
+            assert_eq!(r["input_tokens"], 800);
+            assert_eq!(r["cached_input_tokens"], 200);
+            assert_eq!(r["reply_target"], "excerpt");
+            assert!(
+                !logs.to_string().contains("Homebrew")
+                    && !logs.to_string().contains("Apple Silicon")
+            );
+        });
+    }
+
+    #[test]
     fn hidden_window_discards_a_queued_clipboard_result_without_input_events() {
         let mut console = Console::default();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -360,6 +492,13 @@ mod tests {
         });
         let body = console.begin(1, Some(0), &target, "private system", "private question");
         body.set("private body".into()).unwrap();
+        console.record_history(
+            &[reviewable_ai::provider::Turn {
+                user: "private".into(),
+                assistant: "秘密".into(),
+            }],
+            Some("history"),
+        );
         console.chunk(1, "private partial");
         for i in 0..20 {
             console.begin(RAW, None, &target, "", &format!("private raw {i}"));
@@ -394,6 +533,11 @@ mod tests {
         assert_eq!(requests[0]["status"], "Pending");
         assert!(requests[0]["first_text_ms"].is_number());
         assert_eq!(requests[0]["output_bytes"], 15);
+        assert_eq!(requests[0]["history_turns"], 1);
+        assert_eq!(requests[0]["history_bytes"], 13);
+        assert_eq!(requests[0]["initial_request_bytes"], 12);
+        assert_eq!(requests[0]["reply_target"], "history");
+        assert!(requests[0]["cached_input_tokens"].is_null());
         for (i, r) in requests[1..21].iter().enumerate() {
             assert_eq!(r["source"], "raw");
             assert!(r["chat"].is_null());

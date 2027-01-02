@@ -75,6 +75,7 @@ fn fixture(sent: &mut Vec<Value>) -> Grok<Fake<'_>> {
             sent,
         },
         ready: None,
+        usage: crate::provider::InputUsage::default(),
     }
 }
 
@@ -299,7 +300,11 @@ fn probe_stops_before_session_creation() {
                 "protocolVersion":version,"agentCapabilities":{}
             }})]),
         };
-        let mut grok = Grok { io, ready: None };
+        let mut grok = Grok {
+            io,
+            ready: None,
+            usage: crate::provider::InputUsage::default(),
+        };
         assert_eq!(
             grok.initialize(&AtomicBool::new(false)).is_ok(),
             version == 1
@@ -365,7 +370,11 @@ fn browser_check_never_starts_a_session_even_with_available_credit() {
                 reply(101, json!({"on_demand_enabled":metered,"config":config})),
             ]),
         };
-        let mut grok = Grok { io, ready: None };
+        let mut grok = Grok {
+            io,
+            ready: None,
+            usage: crate::provider::InputUsage::default(),
+        };
         let result = grok.login(&AtomicBool::new(false), |opened| {
             assert_eq!(opened, safe);
             Ok(())

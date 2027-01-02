@@ -62,6 +62,7 @@ struct Client<W> {
     wire: W,
     trace: trace::Trace,
     completed: Option<(String, String)>,
+    usage: crate::provider::InputUsage,
     next: u64,
     initialized: bool,
     version: Option<String>,
@@ -150,6 +151,10 @@ impl Codex {
         Ok(caps)
     }
 
+    pub(crate) fn usage(&self) -> crate::provider::InputUsage {
+        self.0.usage
+    }
+
     pub(crate) fn take_rejection(&mut self) -> Option<i64> {
         self.0.rejection.take()
     }
@@ -172,6 +177,7 @@ impl Codex {
         update: impl FnMut(&str),
     ) -> Result<String> {
         use crate::Backend;
+        self.0.usage = crate::provider::InputUsage::default();
         self.0.rejection = None;
         self.0.effort = effort;
         self.0.wire.begin_turn();
@@ -258,6 +264,7 @@ impl<W: Wire> Client<W> {
             wire,
             trace: trace::Trace::new(),
             completed: None,
+            usage: crate::provider::InputUsage::default(),
             next: 0,
             initialized: false,
             version: None,
@@ -695,8 +702,14 @@ impl<W: Wire> Client<W> {
                 "item/reasoning/summaryTextDelta"
                 | "item/reasoning/summaryPartAdded"
                 | "item/reasoning/textDelta"
-                | "thread/tokenUsage/updated"
                     if p["turnId"] == turn => {}
+                "thread/tokenUsage/updated" if p["turnId"] == turn => {
+                    let last = &p["tokenUsage"]["last"];
+                    self.usage = crate::provider::InputUsage {
+                        input: last["inputTokens"].as_u64(),
+                        cached: last["cachedInputTokens"].as_u64(),
+                    };
+                }
                 _ => return Err(SCOPE),
             }
             dispatch.ignore();

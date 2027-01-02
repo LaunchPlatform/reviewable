@@ -1,7 +1,7 @@
 //! Keep source snapshots in the window. Restarting never sends queued work.
+use super::history;
 use super::{Context, RequestStatus, Source, State};
 use crate::ui::ai::Document;
-use reviewable_ai::provider::Turn;
 use std::sync::Arc;
 
 pub(super) struct Waiting {
@@ -36,10 +36,11 @@ impl State {
                 .and_then(|d| d.view.pull.as_ref());
             conversation.title = title(&first.question, pull.map(|p| p.title.as_str()));
         }
-        let Some(m) = conversation.turns.last_mut() else {
+        let Some((m, prior)) = conversation.turns.split_last_mut() else {
             return;
         };
         m.repo = repo;
+        m.reply_to = history::parent(prior, m);
         m.status = RequestStatus::Queued;
         self.live.queue.push(Waiting {
             id,
@@ -93,35 +94,6 @@ impl State {
             }
             self.dirty = true;
         }
-    }
-
-    pub(super) fn history_for(&self, chat: usize, id: u64) -> Vec<Turn> {
-        let turns = &self.chat_and_notes.tool_tabs.chats[chat].turns;
-        let Some(index) = turns.iter().rposition(|m| m.id == id) else {
-            return Vec::new();
-        };
-        let current = &turns[index];
-        let mut room = super::MAX;
-        let mut history = Vec::new();
-        for m in turns[..index].iter().rev() {
-            if m.status != RequestStatus::Complete
-                || !m.conversational
-                || m.repo != current.repo
-                || m.answer.trim().is_empty()
-            {
-                continue;
-            }
-            let user = m.prompt.as_deref().unwrap_or(&m.question);
-            let Some(left) = room.checked_sub(user.len() + m.answer.len()) else {
-                break;
-            };
-            room = left;
-            history.push(Turn {
-                user: user.into(),
-                assistant: m.answer.clone(),
-            });
-        }
-        history
     }
 }
 
