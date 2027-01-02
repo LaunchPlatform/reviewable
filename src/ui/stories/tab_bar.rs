@@ -170,9 +170,10 @@ impl StoryState for Fixture {
                 None,
             );
         }
+        let keyboard_free = !ui.ctx().egui_wants_keyboard_input();
         let event = tab_event.or(history.event).or_else(|| {
             ui.input_mut(|input| {
-                if input.consume_key(egui::Modifiers::NONE, egui::Key::F) {
+                if keyboard_free && input.consume_key(egui::Modifiers::NONE, egui::Key::F) {
                     Some(TabBarEvent::Mode(
                         crate::ui::document_modes::Event::Fullscreen,
                     ))
@@ -211,4 +212,38 @@ impl StoryState for Fixture {
             ));
         }
     }
+}
+
+#[test]
+fn typing_in_catalog_search_does_not_toggle_fullscreen() {
+    let ctx = egui::Context::default();
+    let mut fixture = Fixture::new(TabStrip::new(crate::shell::ViewSnapshot::blank()));
+    let mut search = String::new();
+    for events in [
+        vec![],
+        vec![
+            egui::Event::Key {
+                key: egui::Key::F,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("f".into()),
+        ],
+    ] {
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.text_edit_singleline(&mut search).request_focus();
+                fixture.ui(ui);
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+    assert_eq!(search, "f");
+    assert!(fixture.modes.fullscreen_since.is_none());
 }

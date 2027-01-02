@@ -38,10 +38,14 @@ pub(super) fn show(ui: &mut Ui, props: &Props<'_>) -> Option<Event> {
     if response.clicked() {
         event = Some(Event::Fullscreen);
     }
-    if !props
+    if let Some(hint) = props
         .fullscreen_since
-        .is_some_and(|start| exit_hint(ui, response.rect, start))
+        .and_then(|start| exit_hint(ui, response.rect, start))
     {
+        if hint.clicked() {
+            event = Some(Event::Fullscreen);
+        }
+    } else {
         response.on_hover_text(label);
     }
 
@@ -71,14 +75,14 @@ pub(super) fn show(ui: &mut Ui, props: &Props<'_>) -> Option<Event> {
     event
 }
 
-fn exit_hint(ui: &Ui, button: Rect, start: f64) -> bool {
+fn exit_hint(ui: &Ui, button: Rect, start: f64) -> Option<egui::Response> {
     const HOLD: f64 = 2.5;
     const FADE: f64 = 0.45;
     let id = egui::Id::unique("fullscreen-entry");
     let now = ui.input(|input| input.time);
     let elapsed = now - start;
     if elapsed >= HOLD + FADE {
-        return false;
+        return None;
     }
     if elapsed < HOLD {
         ui.ctx()
@@ -86,7 +90,6 @@ fn exit_hint(ui: &Ui, button: Rect, start: f64) -> bool {
     } else {
         ui.ctx().request_repaint();
     }
-    // Paint without an interactive area so the hint cannot intercept clicks.
     let mut painter = ui
         .ctx()
         .layer_painter(egui::LayerId::new(egui::Order::Tooltip, id));
@@ -109,5 +112,16 @@ fn exit_hint(ui: &Ui, button: Rect, start: f64) -> bool {
         egui::Stroke::NONE,
     ));
     painter.galley(rect.min + vec2(11., 7.), text, ui.visuals().panel_fill);
-    true
+    // The hint covers live document actions. Give it the same click behavior
+    // as the exit button so a click cannot reach the toolbar underneath.
+    let hint = egui::Area::new(id)
+        .order(egui::Order::Tooltip)
+        .fixed_pos(rect.min)
+        .default_size(rect.size())
+        .sense(egui::Sense::click())
+        .show(ui.ctx(), |ui| ui.set_min_size(rect.size()));
+    Some(
+        hint.response
+            .on_hover_cursor(egui::CursorIcon::PointingHand),
+    )
 }

@@ -4249,6 +4249,46 @@ mod tests {
     }
 
     #[test]
+    fn clicking_the_fullscreen_hint_exits_without_opening_ask_ai() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 800.));
+        app.toggle_fullscreen();
+        let _ = paint_texts(&ctx, &mut app, 0.1);
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(0.2),
+                ..Default::default()
+            },
+            |ui| app.paint_ui(ui),
+        );
+        let rects = painted_text_rects(&output);
+        output.drop_without_applying_deltas();
+        let hint = rects
+            .iter()
+            .find(|(text, _)| text.contains("press F to exit fullscreen"))
+            .unwrap()
+            .1;
+        let ask = rects
+            .iter()
+            .find(|(text, rect)| text.contains("Ask AI") && rect.intersects(hint))
+            .expect("hint covers Ask AI")
+            .1;
+        ctx.run_ui(
+            pointer_click(screen, 0.3, hint.intersect(ask).center()),
+            |ui| app.paint_ui(ui),
+        )
+        .drop_without_applying_deltas();
+        assert!(
+            !app.is_fullscreen(),
+            "the hint itself should exit fullscreen"
+        );
+        let _ = paint_texts(&ctx, &mut app, 0.4);
+        assert!(app.draft.is_none(), "click reached Ask AI behind the hint");
+    }
+
+    #[test]
     fn fullscreen_hint_dismisses_and_returns_only_on_reentry() {
         let mut app = test_app();
         app.nav_mode = NavMode::Off;
