@@ -97,6 +97,7 @@ pub(in crate::ui) struct Change {
 }
 
 struct Edit {
+    opened: u64,
     text: String,
     focus: Option<egui::Id>,
 }
@@ -332,7 +333,8 @@ impl Change {
         if let Some(draft) = edit.as_mut() {
             let input = ui.add(
                 egui::TextEdit::multiline(&mut draft.text)
-                    .id(field)
+                    // Keep undo history local to this opening of the editor.
+                    .id(field.with(draft.opened))
                     .desired_rows(3)
                     .desired_width(f32::INFINITY),
             );
@@ -384,6 +386,7 @@ impl Change {
                     .clicked()
                 {
                     *edit = Some(Edit {
+                        opened: ui.ctx().cumulative_frame_nr(),
                         text: text.clone(),
                         focus: Some(field),
                     });
@@ -805,42 +808,50 @@ mod tests {
         );
     }
 
-    fn edit_in_chat(ctx: &egui::Context, text: &str) {
+    fn editor_frame(ctx: &egui::Context, events: Vec<egui::Event>) {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(500., 640.),
+                )),
+                predicted_dt: 2.0,
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                super::super::header(
+                    ui,
+                    crate::ui::tool_dock::ToolDockState::default(),
+                    None,
+                    &mut vec![],
+                );
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+
+    fn shortcut(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }
+    }
+
+    fn open_editor(ctx: &egui::Context) {
         let glyph = kit::phosphor_icon("pencil-simple").unwrap().0;
         super::super::tests::click(ctx, &format!("{glyph}Edit"));
-        for events in [
-            vec![],
-            vec![
-                egui::Event::Key {
-                    key: egui::Key::A,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::COMMAND,
-                },
-                egui::Event::Paste(text.into()),
-            ],
-        ] {
-            ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(500., 640.),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    super::super::header(
-                        ui,
-                        crate::ui::tool_dock::ToolDockState::default(),
-                        None,
-                        &mut vec![],
-                    );
-                },
-            )
-            .drop_without_applying_deltas();
-        }
+        editor_frame(ctx, vec![]);
+    }
+
+    fn replace_text(ctx: &egui::Context, text: &str) {
+        editor_frame(
+            ctx,
+            vec![shortcut(egui::Key::A), egui::Event::Paste(text.into())],
+        );
     }
 
     #[test]
@@ -905,10 +916,18 @@ mod tests {
                 {
                     assert!(call.review.get().unwrap().applied.get().is_none());
                     let (icon, label) = if decision {
-                        edit_in_chat(&ctx, "Discard this");
+                        open_editor(&ctx);
+                        replace_text(&ctx, "Discard this");
+                        editor_frame(&ctx, vec![]);
                         super::super::tests::click(&ctx, "Cancel edit");
                         assert!(a.decision.get().is_none());
-                        edit_in_chat(&ctx, "Reviewer wording\nSecond line");
+                        open_editor(&ctx);
+                        editor_frame(&ctx, vec![shortcut(egui::Key::Z)]);
+                        {
+                            let edit = call.review.get().unwrap().edit.lock().unwrap();
+                            assert_eq!(edit.as_ref().unwrap().text, "Original");
+                        }
+                        replace_text(&ctx, "Reviewer wording\nSecond line");
                         assert!(a.decision.get().is_none());
                         ("check", "Approve edit")
                     } else {
@@ -916,7 +935,8 @@ mod tests {
                             call.review.get().unwrap().previous.as_deref(),
                             Some("Reviewer wording\nSecond line")
                         );
-                        edit_in_chat(&ctx, "Reject this change");
+                        open_editor(&ctx);
+                        replace_text(&ctx, "Reject this change");
                         ("x", "Reject")
                     };
                     let glyph = kit::phosphor_icon(icon).unwrap().0;
