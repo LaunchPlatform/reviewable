@@ -1,4 +1,5 @@
 """Exercise the real preview switching path against a disposable Git remote on Windows."""
+from contextlib import chdir
 import importlib.util
 import os
 from pathlib import Path
@@ -194,7 +195,7 @@ class PreviewTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, SCCACHE_DIR="shared"))
         os.environ.pop("RUSTC_WRAPPER", None)
         os.environ.pop("CARGO_BUILD_RUSTC_WRAPPER", None)
-        self.enterContext(patch.object(shutil, "which", return_value="/bin/sccache"))
+        self.enterContext(patch.object(preview, "installed_sccache", return_value="/bin/sccache"))
         self.enterContext(patch.object(preview, "compatible_sccache", return_value=True))
 
         def story(command, cwd, env):
@@ -235,8 +236,21 @@ class PreviewTests(unittest.TestCase):
         self.assertTrue(all(not cwd.exists() for cwd, _ in started))
         self.assertEqual(git(local, "worktree", "list", "--porcelain").count("worktree "), 1)
 
+    def test_storybook_finds_installed_sccache_outside_checkout(self):
+        name = "sccache.exe" if os.name == "nt" else "sccache"
+        installed = self.folder / "installed tools" / name
+        installed.parent.mkdir()
+        installed.touch(mode=0o755)
+        (self.folder / name).touch(mode=0o755)
+        search = os.pathsep.join([".", str(installed.parent)])
+        with patch.dict(os.environ, {"PATH": search}, clear=True), \
+                patch.object(preview, "compatible_sccache", return_value=True), \
+                chdir(self.folder):
+            env = preview.storybook_env(self.folder)
+            self.assertEqual(env["RUSTC_WRAPPER"], str(installed))
+
     def test_storybook_respects_wrapper_and_falls_back_without_compatible_sccache(self):
-        with patch.dict(os.environ, {}, clear=True), patch.object(shutil, "which") as which:
+        with patch.dict(os.environ, {}, clear=True), patch.object(preview, "installed_sccache") as which:
             which.return_value = None
             self.assertNotIn("RUSTC_WRAPPER", preview.storybook_env(self.folder))
             which.return_value = "/bin/sccache"

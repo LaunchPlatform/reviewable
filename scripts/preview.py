@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -249,6 +248,17 @@ def remember_storybook(state, selection):
         pending.unlink(missing_ok=True)
 
 
+def installed_sccache():
+    # Windows executable lookup can implicitly search the current checkout.
+    # Probe and run the same absolute executable even after changing worktrees.
+    name = "sccache.exe" if os.name == "nt" else "sccache"
+    for directory in os.get_exec_path():
+        candidate = Path(directory) / name
+        if candidate.is_absolute() and candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
 def compatible_sccache(wrapper):
     try:
         version = subprocess.check_output([wrapper, "--version"], text=True, timeout=5)
@@ -263,7 +273,7 @@ def storybook_env(checkout):
     env = dict(os.environ, PWD=str(checkout))
     wrapper = env.get("RUSTC_WRAPPER", env.get("CARGO_BUILD_RUSTC_WRAPPER"))
     if wrapper is None:
-        wrapper = shutil.which("sccache")
+        wrapper = installed_sccache()
     if not wrapper or Path(wrapper).name.lower() not in ("sccache", "sccache.exe"):
         return env
     if not compatible_sccache(wrapper):
