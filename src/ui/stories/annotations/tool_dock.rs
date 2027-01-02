@@ -72,11 +72,13 @@ fn activity(ui: &mut Ui, stage: usize) {
     use std::sync::OnceLock;
     let calls = [
         OnceLock::from(ToolCall {
+            review: OnceLock::new(),
             approval: OnceLock::new(),
             name: "search_code",
             status: OnceLock::from("Result"),
         }),
         OnceLock::from(ToolCall {
+            review: OnceLock::new(),
             approval: OnceLock::new(),
             name: "read_source",
             status: if stage == 2 {

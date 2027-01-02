@@ -378,6 +378,7 @@ pub(super) fn composer(
     edit_id: &mut Option<egui::Id>,
     status: RangeStatus,
     posting: Posting,
+    comments: &[ReviewComment],
 ) -> Option<Action> {
     let reply = draft.root_comment_index.is_some();
     let id = egui::Id::unique(("annotation", draft.editor));
@@ -425,65 +426,59 @@ pub(super) fn composer(
     } else {
         "Leave a review comment…"
     };
-    let action = Frame::new()
-        .fill(ui.visuals().text_edit_bg_color())
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(6)
-        .inner_margin(8)
-        .show(ui, |ui| {
-            if ask || draft.delivery != Delivery::Unavailable {
-                text_field(ui, draft, id, hint);
-                // The opening gutter click and mode buttons are both outside TextEdit.
-                if opening || selected {
-                    ui.memory_mut(|m| m.request_focus(id));
-                }
+    let action = thread::composer_frame(ui, |ui| {
+        if ask || draft.delivery != Delivery::Unavailable {
+            text_field(ui, &mut draft.body, id, hint, FieldMode::Draft);
+            // The opening gutter click and mode buttons are both outside TextEdit.
+            if opening || selected {
+                ui.memory_mut(|m| m.request_focus(id));
             }
-            ui.horizontal_wrapped(|ui| {
-                if draft.confirming {
-                    ui.strong("Discard draft?");
-                    if ui.add(kit::button("Keep editing")).clicked() || escape {
-                        draft.confirming = false;
-                        *focus = true;
-                    } else if ui.add(kit::button("Discard changes")).clicked() {
-                        return Some(Action::Discard);
-                    }
-                    return None;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if draft.confirming {
+                ui.strong("Discard draft?");
+                if ui.add(kit::button("Keep editing")).clicked() || escape {
+                    draft.confirming = false;
+                    *focus = true;
+                } else if ui.add(kit::button("Discard changes")).clicked() {
+                    return Some(Action::Discard);
                 }
-                if discard || escape {
-                    if !draft.has_text() {
-                        return Some(Action::Discard);
-                    }
-                    draft.confirming = true;
-                    return None;
+                return None;
+            }
+            if discard || escape {
+                if !draft.has_text() {
+                    return Some(Action::Discard);
                 }
-                if ask {
-                    if super::ai::ask(ui, draft, submit.map(|_| ())) {
-                        return Some(Action::Asked);
-                    }
-                    return None;
+                draft.confirming = true;
+                return None;
+            }
+            if ask {
+                if super::ai::ask(ui, draft, submit.map(|_| ()), comments) {
+                    return Some(Action::Asked);
                 }
-                if draft.delivery == Delivery::Unavailable {
-                    ui.weak("Open the full GitHub PR diff to comment.");
-                    return None;
-                }
-                let ready = if !matches!(status, RangeStatus::Inline | RangeStatus::File)
-                    || draft.body.trim().is_empty()
-                {
-                    kit::Readiness::Empty
-                } else {
-                    kit::Readiness::Ready
-                };
-                let label = if reply { "Reply now" } else { "Comment now" };
-                let action = thread::actions(ui, label, ready, posting);
-                if matches!(ready, kit::Readiness::Ready) {
-                    submit.or(action)
-                } else {
-                    action
-                }
-            })
-            .inner
+                return None;
+            }
+            if draft.delivery == Delivery::Unavailable {
+                ui.weak("Open the full GitHub PR diff to comment.");
+                return None;
+            }
+            let ready = if !matches!(status, RangeStatus::Inline | RangeStatus::File)
+                || draft.body.trim().is_empty()
+            {
+                kit::Readiness::Empty
+            } else {
+                kit::Readiness::Ready
+            };
+            let label = if reply { "Reply now" } else { "Comment now" };
+            let action = thread::actions(ui, label, ready, posting);
+            if matches!(ready, kit::Readiness::Ready) {
+                submit.or(action)
+            } else {
+                action
+            }
         })
-        .inner;
+        .inner
+    });
     // A forced fallback or a thread reply isn't a choice between modes.
     if !reply
         && (selected
@@ -529,7 +524,19 @@ pub(super) fn paint_inline_block(
     child.set_clip_rect(rect.expand2(egui::vec2(1., 0.)).intersect(ui.clip_rect()));
     let mut animating = false;
     if super::ai::is_note(key) {
-        animating = super::ai::inline(&mut child, key, state);
+        let (motion, proposed) = super::ai::inline(&mut child, key, state);
+        animating = motion;
+        if let Some(draft) = proposed
+            && state.draft.is_none()
+        {
+            if let Some(root) = draft.root_comment_index {
+                state.threads.collapsed.remove(&root);
+            }
+            *state.draft = Some(draft);
+            *state.draft_focus = true;
+            *state.draft_scroll = true;
+            ui.ctx().request_repaint();
+        }
     } else if key == DRAFT_KEY {
         if let Some(draft) = state.draft.as_ref() {
             draft_kind(draft.mode).show(&mut child, |ui| edit(ui, state));
@@ -557,6 +564,12 @@ pub(super) fn paint_inline_block(
 }
 
 impl Threads {
+    #[cfg(test)]
+    pub(super) fn pause_fixture(&mut self, root: &ReviewComment, body: &str) {
+        self.paused_replies
+            .insert(egui::Id::unique(&root.github_thread_id), body.into());
+    }
+
     fn editor_status(&self, draft: &InlineDraft) -> RangeStatus {
         if self.writes.submitting
             || draft
@@ -582,6 +595,7 @@ fn edit(ui: &mut Ui, state: &mut InlineAnnotationUi<'_>) {
         state.edit_id,
         status,
         state.threads.posting,
+        state.comments,
     );
     if draft.mode == ComposerMode::ReviewComment
         && !draft.confirming
@@ -666,20 +680,38 @@ fn edit(ui: &mut Ui, state: &mut InlineAnnotationUi<'_>) {
     }
 }
 
-fn text_field(ui: &mut Ui, draft: &mut InlineDraft, id: egui::Id, hint: &str) {
+#[derive(Clone, Copy)]
+pub(super) enum FieldMode {
+    Draft,
+    Proposal,
+}
+
+pub(super) fn text_field(
+    ui: &mut Ui,
+    body: &mut String,
+    id: egui::Id,
+    hint: &str,
+    mode: FieldMode,
+) {
+    // Only ordinary drafts intercept Tab to switch between Ask AI and review.
+    // Proposals leave Tab available to reach the approval buttons.
+    let (max_height, tab) = match mode {
+        FieldMode::Draft => (52., true),
+        FieldMode::Proposal => (120., false),
+    };
     egui::ScrollArea::vertical()
         .id_salt(("body", id))
-        .max_height(52.)
+        .max_height(max_height)
         .show(ui, |ui| {
             ui.add(
-                egui::TextEdit::multiline(&mut draft.body)
+                egui::TextEdit::multiline(body)
                     .id(id)
                     .hint_text(hint)
                     .frame(Frame::NONE)
                     .desired_width(f32::INFINITY)
                     .desired_rows(2)
                     .event_filter(egui::EventFilter {
-                        tab: true,
+                        tab,
                         horizontal_arrows: true,
                         vertical_arrows: true,
                         escape: true,
@@ -1545,6 +1577,7 @@ fn undo_history_follows_the_draft_across_modes_but_not_reopening() {
                 &mut id,
                 RangeStatus::Inline,
                 crate::ui::inline_annotations::Posting::PendingOrImmediate,
+                &[],
             );
         })
         .drop_without_applying_deltas();
@@ -1575,6 +1608,7 @@ fn discard_stays_at_the_top_right_when_the_header_wraps() {
                 &mut None,
                 RangeStatus::Inline,
                 crate::ui::inline_annotations::Posting::PendingOrImmediate,
+                &[],
             );
         };
         ctx.run_ui(egui::RawInput::default(), &mut paint)

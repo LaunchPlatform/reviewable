@@ -8,8 +8,8 @@ use reviewable_ai::provider::{
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock, atomic::AtomicBool};
 
-const INVALID: &str = "Invalid review tool arguments. See AI request console.";
-const DENIED: &str = "Tool unavailable for this selection.";
+pub(super) const INVALID: &str = "Invalid review tool arguments. See AI request console.";
+pub(super) const DENIED: &str = "Tool unavailable for this selection.";
 
 pub(super) struct Event {
     pub name: &'static str,
@@ -25,6 +25,7 @@ pub(super) type Activity = Arc<[OnceLock<super::ToolCall>; ROUNDS * super::live:
 
 #[derive(Default)]
 pub(super) struct Actions {
+    pub reviews: Option<super::reviews::Scope>,
     pub usage: reviewable_ai::provider::UsageLog,
     pub history: Option<super::live::history::History>,
     pub destination: String,
@@ -38,7 +39,7 @@ pub(super) struct Actions {
     pub wake: Option<egui::Context>,
 }
 
-fn definition(name: &str, description: &str, properties: &Value) -> Value {
+pub(super) fn definition(name: &str, description: &str, properties: &Value) -> Value {
     let required: Vec<_> = properties
         .as_object()
         .into_iter()
@@ -71,6 +72,42 @@ fn page_text(raw: &str) -> String {
 }
 
 impl Actions {
+    pub(super) fn authorize(
+        &self,
+        permission: reviewable_ai::provider::Permission,
+        detail: &str,
+        call: &super::ToolCall,
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
+        use reviewable_ai::provider::Permission;
+        if permission == Permission::Off {
+            return Err(DENIED);
+        }
+        if permission == Permission::Ask {
+            let approval = call.approval.get_or_init(|| super::Approval {
+                detail: format!("{}\n{detail}", self.destination),
+                decision: OnceLock::new(),
+            });
+            if let Some(ctx) = &self.wake {
+                ctx.request_repaint();
+            }
+            let start = std::time::Instant::now();
+            loop {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("Cancelled");
+                }
+                if let Some(&allowed) = approval.decision.get() {
+                    return Ok(allowed);
+                }
+                if start.elapsed().as_secs() >= 120 {
+                    return Err("Approval timed out.");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+        }
+        Ok(permission == Permission::Allow)
+    }
+
     fn additional(
         &self,
         name: &str,
@@ -115,35 +152,10 @@ impl Actions {
             }
             _ => return Err(DENIED),
         };
-        if permission == Permission::Off {
-            return Err(DENIED);
-        }
-        if permission == Permission::Ask {
-            let approval = call.approval.get_or_init(|| super::Approval {
-                detail: format!("{}\n{detail}", self.destination),
-                decision: OnceLock::new(),
-            });
-            if let Some(ctx) = &self.wake {
-                ctx.request_repaint();
-            }
-            let start = std::time::Instant::now();
-            loop {
-                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                    return Err("Cancelled");
-                }
-                if let Some(&allowed) = approval.decision.get() {
-                    if !allowed {
-                        return Ok(Outcome::Evidence(
-                            "User declined. Answer without this result.".into(),
-                        ));
-                    }
-                    break;
-                }
-                if start.elapsed().as_secs() >= 120 {
-                    return Err("Approval timed out.");
-                }
-                std::thread::sleep(std::time::Duration::from_millis(40));
-            }
+        if !self.authorize(permission, &detail, call, cancel)? {
+            return Ok(Outcome::Evidence(
+                "User declined. Answer without this result.".into(),
+            ));
         }
         let mut text = match name {
             "read_message" | "read_thread" => {
@@ -172,6 +184,9 @@ impl Actions {
     pub(super) fn lookup_tools(&self) -> Vec<Value> {
         use reviewable_ai::provider::Permission;
         let mut tools = vec![];
+        if self.review_allowed() {
+            super::reviews::Scope::definitions(&mut tools);
+        }
         let Some(access) = self.access else {
             return tools;
         };
@@ -261,7 +276,7 @@ impl Actions {
     }
 }
 
-fn field<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
+pub(super) fn field<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     args[key]
         .as_str()
         .filter(|s| !s.trim().is_empty())
@@ -340,6 +355,10 @@ impl Host for Actions {
     fn invoke(&mut self, name: &str, args: &Value, cancel: &AtomicBool) -> Result<Outcome> {
         let arguments = args.to_string();
         let known = [
+            "propose_review_comment",
+            "list_review_proposals",
+            "update_review_proposal",
+            "delete_review_proposal",
             "read_message",
             "read_thread",
             "read_file",
@@ -354,26 +373,29 @@ impl Host for Actions {
         .into_iter()
         .find(|n| *n == name);
         let name = known.unwrap_or("unknown");
-        let call = self
-            .activity
-            .iter()
-            .find(|v| v.get().is_none())
-            .map(|slot| {
-                let call = slot.get_or_init(|| super::ToolCall {
-                    approval: OnceLock::new(),
-                    name,
-                    status: OnceLock::new(),
-                });
-                if let Some(ctx) = &self.wake {
-                    ctx.request_repaint();
-                }
-                call
+        let activity = Arc::clone(&self.activity);
+        let call = activity.iter().find(|v| v.get().is_none()).map(|slot| {
+            let call = slot.get_or_init(|| super::ToolCall {
+                review: OnceLock::new(),
+                approval: OnceLock::new(),
+                name,
+                status: OnceLock::new(),
             });
-        let count = if matches!(name, "read_source" | "read_file" | "read_message") {
-            2
-        } else {
-            1
+            if let Some(ctx) = &self.wake {
+                ctx.request_repaint();
+            }
+            call
+        });
+        let count = match name {
+            "list_review_proposals" => 0,
+            "read_source"
+            | "read_file"
+            | "read_message"
+            | "propose_review_comment"
+            | "update_review_proposal" => 2,
+            _ => 1,
         };
+
         let outcome = if known.is_none()
             || (self.explain
                 && !matches!(
@@ -383,6 +405,14 @@ impl Host for Actions {
             Err(DENIED)
         } else if arguments.len() > 16384 || args.as_object().is_none_or(|v| v.len() != count) {
             Err(INVALID)
+        } else if matches!(
+            name,
+            "propose_review_comment"
+                | "list_review_proposals"
+                | "update_review_proposal"
+                | "delete_review_proposal"
+        ) {
+            self.review(name, args, call.ok_or(DENIED)?, cancel)
         } else if matches!(
             name,
             "read_file" | "search_review" | "fetch_url" | "read_message" | "read_thread"

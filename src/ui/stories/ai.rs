@@ -1,5 +1,6 @@
 use super::{Story, StoryState};
 use crate::ui::ai::models::{ModelRegistry, Removal, Settings};
+use crate::ui::ai::reviews::Sample;
 
 #[derive(Default)]
 pub(super) struct Example(Settings, ModelRegistry);
@@ -82,6 +83,27 @@ impl StoryState for ToolPermissions {
 
 pub(super) fn stories() -> Vec<Story> {
     let mut stories = vec![
+        Story {
+            folder: "Integrations/Review",
+            tags: &["ai", "review", "approval"],
+            group: "Tool dock",
+            name: "Linked review proposal",
+            make: || Box::new(LinkedProposal::default()),
+        },
+        Story {
+            folder: "Components/Review",
+            tags: &["ai", "review", "approval"],
+            group: "Review proposal",
+            name: "New comment",
+            make: || Box::new(ReviewProposal(None, Sample::default())),
+        },
+        Story {
+            folder: "Components/Review",
+            tags: &["ai", "review", "approval"],
+            group: "Review proposal",
+            name: "Reply",
+            make: || Box::new(ReviewProposal(Some(317), Sample::default())),
+        },
         Story {
             folder: "Components/Review",
             tags: &["ai", "markdown", "chat"],
@@ -316,6 +338,7 @@ impl StoryState for Lookup {
         ui.set_max_width(360.);
         ui.weak("Offline example · No network request");
         let call = self.call.get_or_init(|| ToolCall {
+            review: OnceLock::new(),
             name: "fetch_url",
             status: OnceLock::new(),
             approval: OnceLock::from(Approval {
@@ -505,5 +528,24 @@ impl StoryState for ChatPath {
                 )
             }).ok();
         }
+    }
+}
+
+struct ReviewProposal(Option<u64>, Sample);
+impl StoryState for ReviewProposal {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.set_max_width(
+            ui.available_width()
+                .min(if self.0.is_some() { 320. } else { 520. }),
+        );
+        self.1.example(ui, self.0);
+    }
+}
+
+#[derive(Default)]
+struct LinkedProposal(Sample, Option<crate::shell::InlineDraft>);
+impl StoryState for LinkedProposal {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        crate::ui::ai::reviews::linked_example(ui, &mut self.0, &mut self.1);
     }
 }

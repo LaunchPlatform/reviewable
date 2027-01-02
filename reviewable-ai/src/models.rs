@@ -42,6 +42,9 @@ pub struct Access {
     pub files: Permission,
     /// Fetch public HTTPS resources.
     pub web: Permission,
+    /// Manage session-local review proposals. Never grants publishing access.
+    #[serde(default)]
+    pub reviews: Permission,
 }
 
 /// Serializable destination for API inference. Credentials stay outside this record.

@@ -96,6 +96,12 @@ data. Choose **Ask each time** to review requests or **Off** to disable a lookup
 These settings apply to additional [lookups](docs/ask-ai.md#review-tools).
 Submitting still shares the question and its attachments.
 
+**Review proposals** defaults to **Ask each time**. Select lines and use **Ask AI**
+to propose a review comment or thread reply. Edit, approve or reject it inline or in
+AI chat. Approval saves the wording locally for this session. Choose **Open
+review draft** inline to edit and submit it. See [review tools](docs/ask-ai.md#additional-lookups)
+for listing, updating and deleting proposals.
+
 Reviewable remembers your last model choice across projects and restarts. A CLI model becomes available after its provider reconnects. To pin an API model for new chats, choose **Default** in **AI models**. Choose **Use last selected model** to follow the picker again.
 
 **CLI providers (experimental, Unix and Windows)**. On Windows, use the native `codex.exe` or `grok.exe`. You can set up a provider before opening a repository. Choose

@@ -269,6 +269,7 @@ fn group_icon(group: &str) -> &'static str {
         "Branch picker" => "git-fork",
         "Comment composer" => "pencil-simple",
         "Review thread" => "chats",
+        "Review proposal" => "chat-circle",
         "Chat bubble" => "chat-teardrop",
         "Quote pills" => "quotes",
         "File icons" => "files",

@@ -634,6 +634,7 @@ pub(in crate::ui) fn new_access() -> provider::Access {
     provider::Access {
         files: provider::Permission::Allow,
         web: provider::Permission::Allow,
+        reviews: provider::Permission::Ask,
     }
 }
 
@@ -644,6 +645,7 @@ pub(in crate::ui) fn permissions(ui: &mut Ui, access: &mut provider::Access) {
             let tools = [
                 ("Review files and diff", "files", &mut access.files),
                 ("Public web", "globe", &mut access.web),
+                ("Review proposals", "chat-circle", &mut access.reviews),
             ];
             // Keep the choices together below their label when a row won't fit.
             if ui.available_width() < 30. * egui::TextStyle::Body.resolve(ui.style()).size {
@@ -667,6 +669,7 @@ pub(in crate::ui) fn permissions(ui: &mut Ui, access: &mut provider::Access) {
                         }
                     });
             }
+            ui.weak("Review proposals stay local to this session. Allow lets the model list and change its proposals without asking. Publishing always requires a separate action.");
             ui.weak("Tools share results with the model. Web requests send the URL to the site. Allow skips approval, including for URLs that contain private data.");
         });
 }
@@ -1433,9 +1436,10 @@ mod tests {
                         _ => None,
                     })
                     .collect();
-                assert_eq!(positions.len(), 2, "{choice} at {width}");
+                assert_eq!(positions.len(), 3, "{choice} at {width}");
                 assert_eq!(positions[0].x, positions[1].x, "{choice} at {width}");
-                let ys = [positions[0].y, positions[1].y];
+                assert_eq!(positions[1].x, positions[2].x);
+                let ys = [positions[0].y, positions[1].y, positions[2].y];
                 assert_eq!(*rows.get_or_insert(ys), ys, "{choice} at {width}");
             }
         }

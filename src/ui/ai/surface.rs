@@ -310,6 +310,9 @@ fn response(
 ) {
     let calls = m.activity.as_ref().map_or(&[][..], |a| a.as_slice());
     widgets::approval(ui, calls, m.status);
+    if layout.is_some() {
+        super::reviews::show(ui, m, None);
+    }
     widgets::answer(ui, disclosure, |ui| {
         if layout.is_some() || m.status == RequestStatus::Pending {
             widgets::thinking(ui, &m.thinking, calls, m.status);
@@ -763,7 +766,12 @@ pub(in crate::ui) fn whole(ctx: &Context) {
     with(ctx, State::whole);
     ctx.request_repaint();
 }
-pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut InlineDraft, shortcut: Option<()>) -> bool {
+pub(in crate::ui) fn ask(
+    ui: &mut Ui,
+    draft: &mut InlineDraft,
+    shortcut: Option<()>,
+    comments: &[crate::shell::ReviewComment],
+) -> bool {
     with(&ui.ctx().clone(), |s| {
         let id = ui.make_persistent_id(("model", draft.editor));
         let mut model = ui
@@ -804,6 +812,8 @@ pub(in crate::ui) fn ask(ui: &mut Ui, draft: &mut InlineDraft, shortcut: Option<
             let key = s.chat_and_notes.note(Location { document, lines });
             s.entry = Some((key, super::motion::Entry::Submitted));
             if let Some(n) = s.chat_and_notes.notes.last_mut() {
+                n.review = (draft.start_line > 0)
+                    .then(|| super::reviews::Anchor::capture(draft, comments));
                 n.editing = false;
                 n.input.model.clone_from(&model);
             }
@@ -843,11 +853,12 @@ pub(in crate::ui) fn inline(
     ui: &mut Ui,
     key: u64,
     state: &inline_annotations::InlineAnnotationUi<'_>,
-) -> bool {
+) -> (bool, Option<InlineDraft>) {
     with(&ui.ctx().clone(), |s| {
         let Some(n) = s.chat_and_notes.notes.iter_mut().find(|n| n.key == key) else {
-            return false;
+            return (false, None);
         };
+        let mut draft = None;
         let prev = (n.dismissed, n.collapsed);
         let mut turns: Vec<_> = s
             .chat_and_notes
@@ -902,6 +913,12 @@ pub(in crate::ui) fn inline(
                                 action = Some(TurnAction::Queue(event));
                             }
                         } else {
+                            if let Some(anchor) = &n.review
+                                && let Some(proposed) =
+                                    super::reviews::show(ui, m, Some((anchor, state)))
+                            {
+                                draft = Some(proposed);
+                            }
                             response(ui, None, m, &mut action, None);
                         }
                     });
@@ -980,7 +997,7 @@ pub(in crate::ui) fn inline(
         if let Some(input) = submit {
             s.send(ui.ctx(), Some(key), input);
         }
-        block.inner || reply_motion
+        (block.inner || reply_motion, draft)
     })
 }
 
@@ -1078,7 +1095,7 @@ mod tests {
         kit::install_fonts(&ctx);
         let show = |draft: &mut InlineDraft, expected: &str| {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                ask(ui, draft, None);
+                ask(ui, draft, None, &[]);
             });
             output.textures_delta.clear();
             assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == expected)), "missing {expected}");

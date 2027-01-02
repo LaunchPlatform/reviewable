@@ -143,6 +143,7 @@ comes from **Before**, even when you open it in the Unified popup.
 | **GitHub patch hunk / file comment** | A new line thread must fit within one patch hunk on the selected side, which can include several navigation hunks. With the default settings, a selection outside that range can become a file comment that Reviewable displays inline. |
 | **PR discussion** | General comments on the pull request, separate from line and file review threads. |
 | **Pending GitHub review** | **Add to review** sends a private comment or reply to GitHub. It has left the local editor. **Submit review** publishes the pending GitHub review with a verdict such as Approve. |
+| **Review proposal** | Agent wording for a new review comment or a reply on selected lines. Approval saves the proposal for this session. Open review draft copies it into the editor. Posting is a separate action. |
 | **Immediate comment** | **Comment now** or **Reply now** publishes directly when allowed. A pending GitHub review must be submitted first. A **draft PR** describes the PR's readiness, independent of these comment states. |
 
 The **PR access prompt** holds a request locally while you decide whether to review once, trust the author for this repository or go back.

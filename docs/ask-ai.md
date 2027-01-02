@@ -66,7 +66,7 @@ retained history and backend.
 ### Additional lookups
 
 Open **Project → AI models**. **Tool permissions** opens expanded in the
-model editor. New configurations start with both tools set to **Allow**.
+model editor. New configurations allow file and web lookups and ask before managing review proposals.
 CLI models share permissions across a provider. API models save permissions
 individually. Existing settings are preserved. Older API entries without a
 saved policy use **Ask each time**.
@@ -76,6 +76,26 @@ saved policy use **Ask each time**.
   **Deny**. Unanswered requests time out after two minutes.
 - **Allow** shares results without prompting. Use this only with trusted
   providers and material. Web URLs can contain sensitive text.
+
+**Review proposals** defaults to **Ask each time**. Select lines and use **Ask AI**
+to request a new review comment or a reply. For a reply, select lines overlapping
+one open, published thread, or specify its root GitHub comment ID. Include the
+context you want the model to use. These tools do not read the discussion.
+
+The same proposal appears inline and in AI chat. Edit a pending comment or
+reply directly in the review composer in either view. Both views share your changes.
+**Cancel edit** restores the agent’s wording. **Approve edit** saves your
+version locally. **Approve** accepts the original wording. **Reject** leaves any earlier wording intact. **Open review draft**
+copies approved wording into the inline editor when it is free. Review and submit
+there separately. In a local or read-only view, or when a draft is already open,
+use **Copy wording** instead. The agent cannot post comments or modify your drafts.
+
+Use **Reply** on the AI annotation in the same chat with the same model to ask
+it to list, update or delete its proposals. Listing asks before sharing the
+proposal previews with the model. Each preview includes up to 256 bytes.
+**Allow** skips these prompts for all four
+operations. **Off** disables all four. Up to six proposals can be active at
+once for that annotation, chat and model. Proposals last until the app closes.
 
 **Review files and diff** lets a model read the displayed file side or its
 patch and search for literal text. For the After side of PRs with a loaded tree and
