@@ -1,6 +1,6 @@
 # Connecting Ask AI to real models
 
-Choose a connected CLI or saved API model. See the [user guide](../README.md)
+Choose a connected CLI or saved API model. See the [user guide](ai-guide.md)
 for sending and debugging requests, and [agent instructions](../AGENTS.md)
 for live Bedrock testing. The original design proposal follows for background.
 

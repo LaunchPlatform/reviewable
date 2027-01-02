@@ -155,8 +155,8 @@ Neither decision signs in to a model provider or grants AI tool permissions.
 **Allow once** in the **symbol hover toolbar** authorizes one Cargo dependency
 download for the active revision. It does not change project trust or PR author
 trust. The **Cargo workspace** is the set of Rust packages Cargo manages together.
-See [Rust type hover](README.md#rust-type-hover).
+See [Rust type hover](docs/language-setup.md#rust-type-hover).
 
-For behavior and setup, see [the user guide](README.md), [GitHub](docs/github.md),
+For behavior and setup, see [the user guide](docs/review.md), [GitHub](docs/github.md),
 [Ask AI](docs/ask-ai.md), [CLI providers](docs/cli-providers.md) and
 [language services](docs/language-services.md).
