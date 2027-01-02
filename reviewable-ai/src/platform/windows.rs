@@ -46,10 +46,13 @@ pub(crate) type Identity = (u64, u64, [u8; 32]);
 
 pub(crate) fn identity(path: &Path) -> std::io::Result<Identity> {
     use sha2::{Digest, Sha256};
-    let mut file = std::fs::File::open(path)?;
+    let file = File::open(path)?;
     let info = winapi_util::file::information(&file)?;
     let mut hash = Sha256::new();
-    std::io::copy(&mut file, &mut hash)?;
+    // Amortize cold Windows reads without caching executable contents or
+    // identity across the two independent inspections.
+    let mut reader = std::io::BufReader::with_capacity(256 * 1024, file);
+    std::io::copy(&mut reader, &mut hash)?;
     Ok((
         info.volume_serial_number(),
         info.file_index(),

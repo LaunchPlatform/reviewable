@@ -109,6 +109,9 @@ check the signed-in account again if a model is missing. In chat and annotations
 and, where available, its reasoning effort. Effort applies to this model across
 the window. The picker starts at the provider’s advertised default. If no
 supported default is reported, choose **Auto** to let the provider decide.
+With a remembered Codex sign-in, the picker shows the last verified levels
+and default offline. On reconnect, the live default applies unless you picked
+another level in this window.
 **Send** and **Retry** share your question
 and attached code immediately, without a second confirmation.
 The CLI sends it to its cloud service and uses your account's quota.
@@ -120,9 +123,13 @@ desktop fallback locations (including NixOS profiles). To pick another file,
 choose **Custom path…** and **Check path**. Verify the resolved executable.
 Use **Approve once** for temporary access. **Approve and remember**
 saves the preferred CLI across restarts. For Codex, sign in once after
-choosing this option. Reviewable saves the login in your OS keyring, then
-checks the account and restores available models at startup, even without a checkout.
-Grok and Codex without a working keyring stay signed in for this window.
+choosing this option. On Windows, Reviewable encrypts the login with
+your Windows account using DPAPI and saves it in local app data. Other platforms
+use the OS keyring.
+Your selected models appear at startup, even offline or without a checkout. Codex starts
+and verifies your account, quota and model list when you first **Send**, **Retry**
+or **Refresh models**. If the connection fails, retry when you are back online.
+Grok sign-ins and Codex logins that could not be saved last for this window only.
 A changed executable requires fresh
 approval. Checkout-local CLIs are blocked. Check the protocol
 requirements and billing restrictions in [CLI provider support](docs/cli-providers.md).
@@ -264,6 +271,18 @@ python -I scripts/preview.py --install
 .\preview new-awesome-feature
 .\preview
 ```
+
+To [capture diagnostics](docs/diagnostics.md#capture-one-run-for-sharing)
+for one preview, use a new file outside the checkout. Reinstall the launcher
+after updating `scripts/preview.py` so the local copy accepts `--log-file`.
+
+```powershell
+$log = Join-Path $HOME "reviewable-$(Get-Date -Format yyyyMMdd-HHmmss).jsonl"
+.\preview 123 --log-file "$log"
+```
+
+The app writes the file locally. Close the preview and review it before sharing.
+Omit `--log-file` on the next run to stop capturing.
 
 Only preview code you trust. Cargo can execute code from the target during
 the build. Close the previous preview first. The command fetches the PR head

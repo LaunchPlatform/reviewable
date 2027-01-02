@@ -33,6 +33,17 @@ pub(crate) fn event(label: &'static str) {
     }
 }
 
+/// Only fixed stage names and elapsed time cross the diagnostic boundary.
+pub(crate) fn startup(stage: &'static str, elapsed: std::time::Duration) {
+    if let Some(start) = Trace::new().0 {
+        emit(format!(
+            "codex +{}ms startup {stage} duration_ms={}",
+            start.elapsed().as_millis(),
+            elapsed.as_millis()
+        ));
+    }
+}
+
 pub(super) struct Trace(Option<Instant>);
 
 fn known(name: &str) -> &'static str {

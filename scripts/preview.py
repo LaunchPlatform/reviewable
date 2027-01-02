@@ -3,7 +3,6 @@ import argparse
 import ctypes
 from ctypes import wintypes
 import json
-import msvcrt
 import os
 from pathlib import Path
 import re
@@ -178,7 +177,7 @@ def label_window(cargo, label):
         time.sleep(0.25)
 
 
-def launch(label, target):
+def launch(label, target, log_file):
     env = {**os.environ, "REVIEWABLE_PREVIEW": label}
     env.pop("REVIEWABLE_PREVIEW_TARGET", None)
     if target:
@@ -186,12 +185,16 @@ def launch(label, target):
     print("PREVIEW  " + label, flush=True)
     config = ROOT / ".cargo/config.toml"
     aliases = tomllib.loads(config.read_text(encoding="utf-8")).get("alias", {}) if config.exists() else {}
-    command = [CARGO, "fast", "."]
+    command = [CARGO, "fast"]
     if "fast" not in aliases:
         # Commits predating the alias can reuse the same fast target directory.
         command = [CARGO, "run", "--profile", "fast", "--bin", "reviewable",
                    "--config", "profile.fast.inherits='dev'", "--config", "profile.fast.debug=false",
-                   "--config", "target.x86_64-pc-windows-msvc.linker='rust-lld.exe'", "--", "."]
+                   "--config", "target.x86_64-pc-windows-msvc.linker='rust-lld.exe'", "--"]
+    if log_file is not None:
+        print(f"App diagnostics: {log_file}", flush=True)
+        command.extend(["--log-file", str(log_file)])
+    command.append(".")
     with subprocess.Popen(command, cwd=ROOT, env=env) as cargo:
         try:
             label_window(cargo, label)
@@ -301,7 +304,10 @@ def main():
     parser = argparse.ArgumentParser(prog="preview", description=__doc__,
         epilog="Stashes staged, unstaged and untracked work, checks out the exact "
                "commit detached, then runs cargo fast . Only preview trusted code.")
-    parser.add_argument("--install", action="store_true", help="install in the current checkout")
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--install", action="store_true", help="install in the current checkout")
+    options.add_argument("--log-file", type=Path, metavar="FILE",
+                         help="write app diagnostics to a new JSONL file for this run")
     parser.add_argument("target", nargs="?", metavar="PR_NUMBER_OR_BRANCH",
                         help="defaults to the current branch or last detached preview")
     args = parser.parse_args()
@@ -312,6 +318,12 @@ def main():
         sys.exit("Expected the Reviewable checkout.")
     if args.install:
         return install()
+    if args.log_file is not None:
+        # Resolve relative paths before Cargo starts in the preview checkout.
+        args.log_file = args.log_file.expanduser().absolute()
+        if os.path.lexists(args.log_file) or not args.log_file.parent.is_dir():
+            parser.error("--log-file requires a new file in an existing folder")
+    import msvcrt
     gitdir = Path(git("rev-parse", "--absolute-git-dir"))
     with (gitdir / "preview.lock").open("a+b") as lock:
         lock.seek(0)
@@ -319,7 +331,7 @@ def main():
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
             sys.exit("Another preview is active. Close it first.")
-        return launch(*switch(args.target, gitdir))
+        return launch(*switch(args.target, gitdir), log_file=args.log_file)
 
 
 if __name__ == "__main__":

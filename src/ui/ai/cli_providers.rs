@@ -1,12 +1,43 @@
-//! Window-local CLI connections and the models exposed in Ask AI.
+//! Window-local CLI connections and the models in the AI panel.
 mod choices;
 use super::{Worker, models::ModelRegistry};
 use crate::ui::kit;
 use egui::Ui;
-use reviewable_ai::connection::Connection;
+use reviewable_ai::connection::{Connection, ReasoningEfforts};
 use reviewable_ai::installation::{self, Checkout, Installation, SavedLogin};
 use reviewable_ai::{Billing, Capabilities, CliProvider};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
+
+// A slot belongs to one remembered login. Disconnect drops the UI's reference,
+// so a late worker cannot publish a session into a subsequent login.
+type PendingSession = Arc<Mutex<Option<Connection>>>;
+
+pub(super) enum Session {
+    Live(Connection),
+    Remembered(SavedLogin, Checkout, PendingSession),
+}
+
+impl Session {
+    /// Called only inside the request or refresh worker.
+    pub(super) fn connect(self, cancel: &AtomicBool) -> Result<Connection, &'static str> {
+        match self {
+            Self::Live(connection) => Ok(connection),
+            Self::Remembered(login, root, pending) => {
+                let mut slot = pending
+                    .try_lock()
+                    .map_err(|_| "Codex is connecting. Try again.")?;
+                if let Some(connection) = slot.as_ref() {
+                    return Ok(connection.clone());
+                }
+                let connection = login.resume(&root, cancel)?;
+                *slot = Some(connection.clone());
+                Ok(connection)
+            }
+        }
+    }
+}
 
 #[derive(PartialEq, Eq)]
 enum Check {
@@ -80,7 +111,7 @@ impl Candidate {
 }
 
 enum Outcome {
-    Restored(Option<(SavedLogin, Result<Connection, &'static str>)>),
+    Restored(Option<SavedLogin>),
     SignedOut(Result<(), &'static str>),
     Located(Result<Candidate, &'static str>, bool),
     Preference(Result<bool, &'static str>),
@@ -103,6 +134,7 @@ struct Setup {
     restoring: Option<Worker<Outcome>>,
     login_checked: bool,
     saved_login: Option<SavedLogin>,
+    deferred: Option<PendingSession>,
     fixture: bool,
     example_preference: Option<PathBuf>,
     preferred: bool,
@@ -127,10 +159,12 @@ struct Setup {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub(super) struct CliProviderPreferences {
-    // Model IDs for offline editing only. Live targets require a fresh account.
+    // Only selected models appear in the picker before verification.
     pub(super) catalog: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    catalog_efforts: BTreeMap<String, ReasoningEfforts>,
     pub(super) selected_model_ids: Vec<String>,
-    pub(super) display_names: std::collections::BTreeMap<String, String>,
+    pub(super) display_names: BTreeMap<String, String>,
     access: reviewable_ai::provider::Access,
 }
 
@@ -138,8 +172,9 @@ impl Default for CliProviderPreferences {
     fn default() -> Self {
         Self {
             catalog: Vec::new(),
+            catalog_efforts: BTreeMap::new(),
             selected_model_ids: Vec::new(),
-            display_names: std::collections::BTreeMap::new(),
+            display_names: BTreeMap::new(),
             access: super::models::new_access(),
         }
     }
@@ -237,6 +272,8 @@ enum Action {
     Refresh,
 }
 
+const REFRESHED: &str = "Model list refreshed.";
+
 fn refresh_controls(ui: &mut Ui, setup: &Setup) -> Option<Action> {
     let mut action = None;
     ui.horizontal_wrapped(|ui| {
@@ -250,10 +287,12 @@ fn refresh_controls(ui: &mut Ui, setup: &Setup) -> Option<Action> {
             ui.weak(&setup.status);
         }
     });
-    if setup.keyring_failed() {
-        ui.weak(
-            "Could not save sign-in. Check your keyring. This connection lasts for this window.",
-        );
+    if setup.login_save_failed() {
+        ui.weak(if cfg!(windows) {
+            "Could not save sign-in. Check access to local app data. This connection lasts for this window."
+        } else {
+            "Could not save sign-in. Check your keyring. This connection lasts for this window."
+        });
     }
     action
 }
@@ -281,9 +320,9 @@ fn panel(
             ui.weak(format!("{used}% of quota used"));
         }
     });
-    if let Some(account) = account {
+    if account.is_some() || setup.deferred.is_some() {
         let draft = setup.draft.get_or_insert_with(|| prefs.clone());
-        draft.edit(ui, Some(&account.models));
+        draft.edit(ui, account.map(|a| a.models.as_slice()));
         let action = refresh_controls(ui, setup);
         if let Some(draft) = &mut setup.draft {
             super::models::permissions(ui, &mut draft.access);
@@ -411,7 +450,25 @@ fn panel(
     action
 }
 impl Setup {
-    fn keyring_failed(&self) -> bool {
+    fn catalog_efforts(&self, account: &Capabilities) -> BTreeMap<String, ReasoningEfforts> {
+        account
+            .models
+            .iter()
+            .filter_map(|model| {
+                let options = if self.fixture && account.provider == CliProvider::Codex {
+                    ReasoningEfforts {
+                        levels: vec!["low".into(), "medium".into(), "high".into()],
+                        default: Some("medium".into()),
+                    }
+                } else {
+                    self.connection.as_ref()?.reasoning_efforts(model)?.clone()
+                };
+                Some((model.clone(), options))
+            })
+            .collect()
+    }
+
+    fn login_save_failed(&self) -> bool {
         self.preferred
             && self.connection.as_ref().is_some_and(|c| {
                 c.capabilities().provider == CliProvider::Codex && !c.saved_login()
@@ -421,6 +478,17 @@ impl Setup {
     fn ready(&self) -> bool {
         self.verification != Verification::Pending
     }
+    fn session(&self) -> Option<Session> {
+        if let Some(connection) = &self.connection {
+            return Some(Session::Live(connection.clone()));
+        }
+        Some(Session::Remembered(
+            self.saved_login.clone()?,
+            self.checkout.clone(),
+            Arc::clone(self.deferred.as_ref()?),
+        ))
+    }
+
     fn busy(&self) -> bool {
         self.checking.is_some() || self.preference.is_some()
     }
@@ -428,11 +496,12 @@ impl Setup {
     fn finish(&mut self, result: Outcome) {
         match result {
             Outcome::Restored(None) => self.login_checked = true,
-            Outcome::Restored(Some((login, result))) => {
+            Outcome::Restored(Some(login)) => {
                 self.login_checked = true;
                 self.preferred = true;
                 self.saved_login = Some(login);
-                self.finish(Outcome::Connected(result));
+                self.deferred = Some(PendingSession::default());
+                self.status.clear();
             }
             Outcome::SignedOut(result) => {
                 if result.is_ok() {
@@ -442,10 +511,11 @@ impl Setup {
             }
             Outcome::Connected(Ok(connection)) => {
                 self.status = if self.account.is_some() {
-                    "Model list refreshed.".into()
+                    REFRESHED.into()
                 } else {
                     String::new()
                 };
+                self.deferred = None;
                 if let Some(login) = connection.login_reference() {
                     self.saved_login = Some(login);
                 }
@@ -508,9 +578,30 @@ impl Setup {
         }
     }
 
+    fn session_ended(&mut self, reference: Option<SavedLogin>) {
+        // saved_login may still identify an older login for Remove.
+        // Only the retiring session can authorize reconnecting its models.
+        if let Some(login) = reference {
+            self.saved_login = Some(login);
+            self.validating = None;
+            self.connection = None;
+            self.account = None;
+            self.deferred = Some(PendingSession::default());
+            self.verification = Verification::Pending;
+            self.used = None;
+            if self.status == REFRESHED {
+                self.status.clear();
+            }
+        } else {
+            self.disconnect("CLI session ended. Sign in again.");
+        }
+    }
+
     fn disconnect(&mut self, reason: &str) {
         // A refresh failure can end the session while the editor is still open.
         self.checking = None;
+        self.deferred = None;
+        self.restoring = None;
         self.inactive.clear();
         self.validating = None;
         self.connection = None;
@@ -523,6 +614,16 @@ impl Setup {
     }
 
     fn poll(&mut self) {
+        // A first Send can establish a connection without opening settings.
+        let resumed = self
+            .deferred
+            .as_ref()
+            .and_then(|slot| slot.try_lock().ok()?.clone());
+        if self.checking.is_none()
+            && let Some(connection) = resumed
+        {
+            self.finish(Outcome::Connected(Ok(connection)));
+        }
         if let Some(result) = Worker::poll(&mut self.restoring)
             .or_else(|| Worker::poll(&mut self.preference))
             .or_else(|| Worker::poll(&mut self.checking))
@@ -638,18 +739,25 @@ impl Setup {
                     }
                 }
                 Some(Action::Refresh) => {
-                    if let Some(connection) = self.connection.clone() {
+                    if let Some(session) = self.session() {
                         self.status.clear();
                         self.checking =
                             Worker::start("refresh-models", ui.ctx().clone(), move |cancel| {
-                                Outcome::Connected(connection.refresh(cancel))
+                                Outcome::Connected(match session {
+                                    Session::Live(connection) => connection.refresh(cancel),
+                                    saved @ Session::Remembered(..) => saved.connect(cancel),
+                                })
                             })
                             .ok();
                         if self.checking.is_none() {
                             self.status = "Could not refresh models.".into();
                         }
                     } else if self.fixture {
-                        self.status = "Model list refreshed.".into();
+                        if self.deferred.take().is_some() {
+                            self.example_check(Check::Account, preset);
+                            self.verification = Verification::Verified;
+                        }
+                        self.status = REFRESHED.into();
                     }
                 }
                 None => (),
@@ -710,11 +818,8 @@ impl CliProviders {
         self.started = true;
         let setup = &mut self.codex;
         let root = setup.checkout.clone();
-        setup.restoring = Worker::start("restore-codex", ctx.clone(), move |cancel| {
-            Outcome::Restored(lookup(&root).map(|login| {
-                let result = login.resume(&root, cancel);
-                (login, result)
-            }))
+        setup.restoring = Worker::start("find-codex-login", ctx.clone(), move |_| {
+            Outcome::Restored(lookup(&root))
         })
         .ok();
     }
@@ -722,14 +827,20 @@ impl CliProviders {
     pub(super) fn status(&self, index: usize) -> Option<&str> {
         let setup = [&self.codex, &self.grok][index];
         if setup.restoring.is_some() {
-            Some("Checking saved sign-in…")
+            Some("Loading Codex models…")
+        } else if setup.deferred.is_some() && setup.status.is_empty() {
+            Some("Connects on first use")
         } else if setup.account.is_none()
             && !setup.status.is_empty()
             && (setup.saved_login.is_some() || (index == 0 && !setup.login_checked))
         {
             Some(&setup.status)
-        } else if setup.keyring_failed() {
-            Some("Connected for this window only. Check your keyring.")
+        } else if setup.login_save_failed() {
+            Some(if cfg!(windows) {
+                "Connected for this window only. Check access to local app data."
+            } else {
+                "Connected for this window only. Check your keyring."
+            })
         } else {
             None
         }
@@ -761,7 +872,9 @@ impl CliProviders {
             &mut registry.cli_providers.codex,
             &mut registry.cli_providers.grok,
         ]) {
+            let was_deferred = setup.deferred.is_some();
             setup.poll();
+            changed |= !was_deferred && setup.deferred.is_some();
             if let Some(account) = &setup.account
                 && setup.verification == Verification::Verified
             {
@@ -782,10 +895,11 @@ impl CliProviders {
     ) -> bool {
         let mut changed = false;
         for setup in [&mut self.codex, &mut self.grok] {
-            if setup.connection.as_ref().is_some_and(Connection::closed)
+            if let Some(connection) = &setup.connection
+                && connection.closed()
                 && !setup.registered.iter().copied().any(&active)
             {
-                setup.disconnect("CLI session ended. Sign in again.");
+                setup.session_ended(connection.login_reference());
                 changed = true;
             }
         }
@@ -795,6 +909,11 @@ impl CliProviders {
                 signed_in: self.codex.account.is_some(),
                 saved: registry.cli_providers.codex.selected_model_ids.len(),
                 active: self.codex.registered.len(),
+                login_saved: self
+                    .codex
+                    .connection
+                    .as_ref()
+                    .is_some_and(Connection::saved_login),
             };
             if self.logged_models != Some(current) {
                 self.logged_models = Some(current);
@@ -810,18 +929,30 @@ impl CliProviders {
             setup.pending = None;
             // Discovery and login belong to the editor. A catalog refresh
             // belongs to the connected session, like the model picker.
-            if setup.account.is_none() {
+            if setup.account.is_none() && setup.deferred.is_none() {
                 setup.checking = None;
             }
         }
     }
 
-    pub(super) fn connection(&self, id: usize) -> Option<Connection> {
+    pub(super) fn unavailable(&self, id: usize, registry: &ModelRegistry) -> bool {
+        [&self.codex, &self.grok]
+            .into_iter()
+            .zip([&registry.cli_providers.codex, &registry.cli_providers.grok])
+            .any(|(setup, prefs)| {
+                setup.account.as_ref().is_some_and(|account| {
+                    prefs.selected_model_ids.iter().any(|model| {
+                        setup.inactive.get(model) == Some(&id) && !account.models.contains(model)
+                    })
+                })
+            })
+    }
+
+    pub(super) fn connection(&self, id: usize) -> Option<Session> {
         [&self.codex, &self.grok]
             .into_iter()
             .find(|s| s.registered.contains(&id))?
-            .connection
-            .clone()
+            .session()
     }
 
     fn setup(&mut self, index: usize) -> (&mut Setup, CliProviderPreset) {
@@ -829,6 +960,28 @@ impl CliProviders {
             .into_iter()
             .nth(index)
             .expect("known CLI")
+    }
+
+    pub(super) fn deferred(&self, index: usize) -> bool {
+        index == 0 && self.codex.deferred.is_some()
+    }
+
+    pub(super) fn resume_failed(&self, index: usize) -> bool {
+        self.deferred(index) && !self.codex.status.is_empty() && !self.codex.busy()
+    }
+
+    pub(super) fn reconnect(&mut self, registry: &mut ModelRegistry, index: usize) {
+        if self.deferred(index) {
+            // Manual setup may replace the account. Retire the previous registrations
+            // before accepting a new login, retaining the editor draft.
+            self.codex.disconnect("");
+            self.sync_models(registry);
+        }
+    }
+
+    #[cfg(feature = "storybook")]
+    pub(super) fn remembered_example(&mut self) {
+        self.codex.deferred = Some(PendingSession::default());
     }
 
     pub(super) fn signed_in(&self, index: usize) -> bool {
@@ -880,7 +1033,9 @@ impl CliProviders {
             if let Some(account) = &setup.account {
                 draft.catalog.clone_from(&account.models);
             }
-            *registry.cli_providers.get_mut(index) = draft;
+            let saved = registry.cli_providers.get_mut(index);
+            draft.catalog_efforts = std::mem::take(&mut saved.catalog_efforts);
+            *saved = draft;
             self.sync_models(registry);
         }
     }
@@ -891,12 +1046,23 @@ impl CliProviders {
             .into_iter()
             .enumerate()
         {
+            // A verified catalog replaces the entire snapshot, even when only
+            // defaults changed. Offline edits and failed connections retain it.
+            if let Some(account) = &setup.account {
+                let prefs = registry.cli_providers.get_mut(index);
+                let efforts = setup.catalog_efforts(account);
+                if prefs.catalog_efforts != efforts {
+                    prefs.catalog_efforts = efforts;
+                    dirty = true;
+                }
+            }
             let prefs = registry.cli_providers.get(index);
             let available = |model: &String| {
-                setup
-                    .account
-                    .as_ref()
-                    .is_some_and(|a| a.models.contains(model))
+                setup.deferred.is_some()
+                    || setup
+                        .account
+                        .as_ref()
+                        .is_some_and(|a| a.models.contains(model))
             };
             let models = prefs
                 .selected_model_ids
@@ -905,15 +1071,15 @@ impl CliProviders {
                 .cloned()
                 .collect::<Vec<_>>();
             setup.registered.retain(|id| {
-                if let Some(target) = registry.connected_cli_models.iter().find(|m| m.id == *id) {
+                if let Some(target) = registry.registered_cli_models.iter().find(|m| m.id == *id) {
                     if models.contains(&target.provider_model_id) {
                         return true;
                     }
-                    if setup.account.is_some() {
+                    if setup.account.is_some() || setup.deferred.is_some() {
                         setup.inactive.insert(target.provider_model_id.clone(), *id);
                     }
                 }
-                registry.connected_cli_models.retain(|t| t.id != *id);
+                registry.registered_cli_models.retain(|t| t.id != *id);
                 registry.efforts.remove(id);
                 dirty = true;
                 false
@@ -921,7 +1087,7 @@ impl CliProviders {
             for model in &models {
                 if setup.registered.iter().any(|id| {
                     registry
-                        .connected_cli_models
+                        .registered_cli_models
                         .iter()
                         .find(|m| m.id == *id)
                         .is_some_and(|t| t.provider_model_id == *model)
@@ -932,27 +1098,21 @@ impl CliProviders {
                     registry.register(id, preset.provider, model);
                     id
                 } else {
-                    registry.connect(preset.provider, model)
+                    registry.register_cli_model(preset.provider, model)
                 };
                 setup.registered.push(id);
                 dirty = true;
             }
-            for target in &mut registry.connected_cli_models {
+            for target in &mut registry.registered_cli_models {
                 if !setup.registered.contains(&target.id) {
                     continue;
                 }
-                let options = if setup.fixture && preset.provider == CliProvider::Codex {
-                    Some(&reviewable_ai::connection::ReasoningEfforts {
-                        levels: vec!["low".into(), "medium".into(), "high".into()],
-                        default: Some("medium".into()),
-                    })
-                } else {
-                    setup
-                        .connection
-                        .as_ref()
-                        .and_then(|c| c.reasoning_efforts(&target.provider_model_id))
-                };
-                if let Some(options) = options {
+                if let Some(options) = registry
+                    .cli_providers
+                    .get(index)
+                    .catalog_efforts
+                    .get(&target.provider_model_id)
+                {
                     if registry.efforts.get(&target.id) != Some(options) {
                         registry.efforts.insert(target.id, options.clone());
                         dirty = true;
@@ -1012,6 +1172,172 @@ mod tests {
         assert!(!settings.restoring(0));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn remembered_codex_never_retries_a_temporary_account_with_an_older_login() {
+        let Some(root) = super::super::tests::saved_codex_checkout() else {
+            return;
+        };
+        let mut setup = Setup::default();
+        setup.finish(Outcome::Restored(SavedLogin::find(&root)));
+        setup.disconnect("");
+        setup.example_check(Check::Account, &CODEX);
+        setup.session_ended(None);
+        assert!(
+            setup.saved_login.is_some(),
+            "Remove must still know the old reference"
+        );
+        assert!(
+            setup.deferred.is_none(),
+            "temporary session fell back to the older login"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn remembered_codex_refresh_error_survives_worker_exit() {
+        let Some(root) = super::super::tests::saved_codex_checkout() else {
+            return;
+        };
+        let mut settings = CliProviders::default();
+        let setup = &mut settings.codex;
+        setup.saved_login = SavedLogin::find(&root);
+        setup.example_check(Check::Account, &CODEX);
+        setup.finish(Outcome::Connected(Err("Quota check failed.")));
+        setup.session_ended(setup.saved_login.clone());
+        assert_eq!(settings.status(0), Some("Quota check failed."));
+        assert!(settings.resume_failed(0));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn remembered_codex_missing_model_fails_instead_of_cancelling() {
+        use super::super::{ComposerDraft, RequestStatus, State, live::Response};
+        let Some(root) = super::super::tests::saved_codex_checkout() else {
+            return;
+        };
+        let mut state = State::default();
+        let settings = &mut state.settings.cli_providers;
+        settings.codex.checkout = root.clone();
+        settings
+            .codex
+            .finish(Outcome::Restored(SavedLogin::find(&root)));
+        state
+            .chat_and_notes
+            .models
+            .cli_providers
+            .codex
+            .selected_model_ids
+            .push("gone".into());
+        settings.sync_models(&mut state.chat_and_notes.models);
+        let model_id = state.chat_and_notes.models.registered_cli_models[0].id;
+        let target = state.chat_and_notes.models.find(model_id).unwrap();
+        let id = state.chat_and_notes.submit(
+            None,
+            ComposerDraft {
+                model: state.chat_and_notes.models.selection(model_id),
+                text: "why?".into(),
+                quotes: vec![],
+            },
+        );
+        state.launch(
+            &egui::Context::default(),
+            id,
+            target,
+            (String::new(), None),
+            String::from("why?").into(),
+            |_, _| Response::Raw,
+        );
+        // A successful discovery publishes a reduced catalog before poll_live.
+        let settings = &mut state.settings.cli_providers;
+        settings.codex.deferred = None;
+        settings.codex.example_check(Check::Account, &CODEX);
+        settings.codex.verification = Verification::Verified;
+        settings.poll(&mut state.chat_and_notes.models);
+        state.poll_live();
+        let turn = state.chat_and_notes.turn(id).unwrap();
+        assert_eq!(turn.status, RequestStatus::Failed);
+        assert!(turn.error.contains("unavailable"), "{}", turn.error);
+    }
+
+    #[test]
+    fn remembered_codex_does_not_suggest_connect_when_only_refresh_is_available() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut setup = Setup {
+            deferred: Some(PendingSession::default()),
+            ..Default::default()
+        };
+        let prefs = CliProviderPreferences {
+            catalog: vec!["example-large".into()],
+            selected_model_ids: vec!["example-large".into()],
+            ..Default::default()
+        };
+        let mut frame = || {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                panel(ui, &prefs, &CODEX, &mut setup);
+            })
+        };
+        frame().textures_delta.clear();
+        let labels = frame()
+            .shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            labels.contains("Refresh models") && labels.contains("Available"),
+            "{labels}"
+        );
+        assert!(!labels.contains("Connect to discover"), "{labels}");
+    }
+
+    #[test]
+    fn remembered_codex_restores_efforts_until_the_next_verified_catalog() {
+        let mut settings = CliProviders::default();
+        let mut registry = ModelRegistry::default();
+        settings.codex.fixture = true;
+        settings.codex.draft = Some(registry.cli_providers.codex.clone());
+        settings.codex.example_check(Check::Account, &CODEX);
+        settings.codex.verification = Verification::Verified;
+        assert!(settings.poll(&mut registry));
+        settings
+            .codex
+            .draft
+            .as_mut()
+            .unwrap()
+            .selected_model_ids
+            .push("example-large".into());
+        settings.save(&mut registry, 0);
+
+        let json = serde_json::to_string(&registry).unwrap();
+        let mut restored: ModelRegistry = serde_json::from_str(&json).unwrap();
+        let mut offline = CliProviders::default();
+        offline.codex.deferred = Some(PendingSession::default());
+        offline.sync_models(&mut restored);
+        let id = restored.registered_cli_models[0].id;
+        let ctx = egui::Context::default();
+        assert_eq!(
+            super::super::surface::effort(&ctx, id, &restored).as_deref(),
+            Some("medium")
+        );
+        assert_eq!(restored.efforts[&id].levels, ["low", "medium", "high"]);
+
+        // Same model IDs, but the refreshed provider no longer offers effort.
+        offline.codex.deferred = None;
+        offline.codex.example_check(Check::Account, &CODEX);
+        offline.codex.verification = Verification::Verified;
+        assert!(offline.poll(&mut restored));
+        assert!(!restored.efforts.contains_key(&id));
+        offline.codex.account = None;
+        offline.codex.deferred = Some(PendingSession::default());
+        offline.sync_models(&mut restored);
+        assert!(!restored.efforts.contains_key(&id));
+    }
+
     #[test]
     fn composer_uses_provider_effort_until_overridden() {
         let mut registry = ModelRegistry::default();
@@ -1024,7 +1350,7 @@ mod tests {
             .selected_model_ids
             .push("example-large".into());
         settings.sync_models(&mut registry);
-        let id = registry.connected_cli_models[0].id;
+        let id = registry.registered_cli_models[0].id;
         let ctx = egui::Context::default();
         let selected = || super::super::surface::effort(&ctx, id, &registry);
         assert_eq!(selected().as_deref(), Some("medium"));
@@ -1050,7 +1376,7 @@ mod tests {
         assert!(tx.send(Outcome::Restored(None)).is_ok());
         settings.poll(&mut registry);
         assert!(!settings.restoring(0));
-        assert!(registry.connected_cli_models.is_empty());
+        assert!(registry.registered_cli_models.is_empty());
         assert_eq!(registry.cli_providers.codex.selected_model_ids, ["example"]);
         assert!(settings.configured(0, &registry.cli_providers.codex));
     }
@@ -1093,7 +1419,7 @@ mod tests {
             restored.cli_providers.codex.catalog,
             ["example-fast", "example-large"]
         );
-        assert!(restored.connected_cli_models.is_empty());
+        assert!(restored.registered_cli_models.is_empty());
         assert_eq!(
             restored.cli_providers.codex.selected_model_ids,
             Vec::<String>::new()
@@ -1157,7 +1483,7 @@ mod tests {
             .display_names
             .insert(model.into(), "Old name".into());
         assert!(settings.sync_models(&mut registry));
-        let chat = registry.connected_cli_models[0].id;
+        let chat = registry.registered_cli_models[0].id;
         setup_remove(&mut settings, &mut registry, model);
         assert!(registry.find(chat).is_none());
         assert_eq!(
@@ -1179,7 +1505,7 @@ mod tests {
         settings.save(&mut registry, 0);
         assert_eq!(registry.label(chat), "GPT-6.3 Astra");
         assert!(registry.efforts.contains_key(&chat));
-        assert_eq!(registry.connected_cli_models.len(), 1);
+        assert_eq!(registry.registered_cli_models.len(), 1);
         settings.remove_provider(&egui::Context::default(), &mut registry, 0);
         assert!(registry.find(chat).is_none());
         assert!(
@@ -1279,10 +1605,10 @@ mod tests {
             .display_names
             .insert("example-fast".into(), "Fast".into());
         settings.sync_models(&mut r);
-        let sibling = r.connected_cli_models[1].id;
+        let sibling = r.registered_cli_models[1].id;
         setup_remove(&mut settings, &mut r, "example-fast");
-        assert_eq!(r.connected_cli_models.len(), 1);
-        assert_eq!(r.connected_cli_models[0].id, sibling);
+        assert_eq!(r.registered_cli_models.len(), 1);
+        assert_eq!(r.registered_cli_models[0].id, sibling);
         assert!(r.cli_providers.codex.display_names.is_empty());
         assert_eq!(r.cli_providers.codex.selected_model_ids, ["example-large"]);
         settings.codex.disconnect("");
@@ -1290,7 +1616,7 @@ mod tests {
         setup_remove(&mut settings, &mut r, "example-large");
         settings.codex.example_check(Check::Account, &CODEX);
         settings.sync_models(&mut r);
-        assert!(r.connected_cli_models.is_empty());
+        assert!(r.registered_cli_models.is_empty());
     }
 
     #[test]
@@ -1311,15 +1637,15 @@ mod tests {
         assert!(!settings.sync_models(&mut registry));
         settings.codex.example_check(Check::Account, &CODEX);
         assert!(settings.sync_models(&mut registry));
-        assert_eq!(registry.connected_cli_models.len(), 1);
-        assert_eq!(registry.connected_cli_models[0].display_name, "Fast");
+        assert_eq!(registry.registered_cli_models.len(), 1);
+        assert_eq!(registry.registered_cli_models[0].display_name, "Fast");
         assert_eq!(
             serde_json::to_string(&registry).unwrap(),
             json,
             "connection changed saved settings"
         );
         assert_eq!(
-            registry.connected_cli_models[0].access.web,
+            registry.registered_cli_models[0].access.web,
             reviewable_ai::provider::Permission::Off
         );
     }
@@ -1390,24 +1716,27 @@ mod tests {
 
         settings.codex.disconnect("CLI session ended.");
         settings.sync_models(&mut registry);
-        assert!(registry.connected_cli_models.is_empty());
+        assert!(registry.registered_cli_models.is_empty());
         settings.codex.example_check(Check::Account, &CODEX);
         settings.sync_models(&mut registry);
         assert_eq!(
-            registry.connected_cli_models[0].provider_model_id,
+            registry.registered_cli_models[0].provider_model_id,
             "example-fast"
         );
         assert_eq!(
-            registry.connected_cli_models[0].access.web,
+            registry.registered_cli_models[0].access.web,
             Permission::Allow
         );
         settings.save(&mut registry, 0);
         assert_eq!(
-            registry.connected_cli_models[0].provider_model_id,
+            registry.registered_cli_models[0].provider_model_id,
             "example-large"
         );
-        assert_eq!(registry.connected_cli_models[0].display_name, "Large");
-        assert_eq!(registry.connected_cli_models[0].access.web, Permission::Off);
+        assert_eq!(registry.registered_cli_models[0].display_name, "Large");
+        assert_eq!(
+            registry.registered_cli_models[0].access.web,
+            Permission::Off
+        );
     }
 
     #[test]
@@ -1427,12 +1756,12 @@ mod tests {
         settings.codex.verification = Verification::Verified;
         settings.poll(&mut registry);
         assert_eq!(
-            registry.connected_cli_models[0].provider_model_id,
+            registry.registered_cli_models[0].provider_model_id,
             "example-fast"
         );
         settings.save(&mut registry, 0);
         assert_eq!(
-            registry.connected_cli_models[0].provider_model_id,
+            registry.registered_cli_models[0].provider_model_id,
             "example-large"
         );
         assert_eq!(registry.cli_providers.codex.catalog.len(), 2);
@@ -1450,7 +1779,7 @@ mod tests {
         settings.codex.example_check(Check::Account, &CODEX);
         settings.codex.draft = Some(registry.cli_providers.codex.clone());
         settings.save(&mut registry, 0);
-        assert!(registry.connected_cli_models.is_empty());
+        assert!(registry.registered_cli_models.is_empty());
         settings
             .codex
             .account
@@ -1459,7 +1788,7 @@ mod tests {
             .models
             .push("gone".into());
         settings.sync_models(&mut registry);
-        assert_eq!(registry.connected_cli_models[0].provider_model_id, "gone");
+        assert_eq!(registry.registered_cli_models[0].provider_model_id, "gone");
     }
 
     #[test]
@@ -1511,7 +1840,7 @@ mod tests {
         assert!(registry.is_cli_model(first));
         assert!(!settings.sync_models(&mut registry));
         let saved = serde_json::to_string(&registry).expect("serialize");
-        assert!(!saved.contains("connected") && !saved.contains("private"));
+        assert!(!saved.contains("registered_cli_models") && !saved.contains("private"));
         registry
             .cli_providers
             .codex

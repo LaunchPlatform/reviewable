@@ -117,7 +117,7 @@ pub(super) fn show(
                     ui.weak(if connected {
                         "All available models added."
                     } else {
-                        "Connect to discover more models."
+                        "No other models in the saved catalog."
                     });
                 }
                 for (i, &model) in available.iter().enumerate() {

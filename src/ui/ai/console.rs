@@ -621,7 +621,7 @@ impl Console {
             None,
         );
         if self.serial == 0 {
-            let cli = models.connect(reviewable_ai::CliProvider::Codex, "example-fast");
+            let cli = models.register_cli_model(reviewable_ai::CliProvider::Codex, "example-fast");
             let api = &models.api_models[0];
             self.model = api.id;
             let target = &ModelProvider::Api(api.clone());

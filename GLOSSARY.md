@@ -124,6 +124,8 @@ comes from **Before**, even when you open it in the Unified popup.
 | **Provider preset** | Predefined configuration values for a known provider (`ProviderPreset`). |
 | **Model / model selection** | A model has a provider-specific ID and can have a display name. A saved selection identifies an API configuration or a CLI provider and model pair. **AI models** is the settings page for both kinds. |
 | **CLI connection / model catalog** | A connection gives the window access to the signed-in provider. Its catalog lists available models. Selected models are saved preferences. A selected model must be available on the live connection to be usable. |
+| **Registered CLI model** | A selected model with a window-local ID in the model picker (`RegisteredCliModel`). A remembered Codex sign-in lets Reviewable register it offline. The CLI connection verifies availability before a request sends code. |
+| **Reasoning effort** | A model’s supported levels and default come from its model catalog. The picker can show the last verified values offline. A manual choice applies only in the current window. |
 | **Default / last selected model** | A pinned API default takes precedence for new chats. Otherwise the picker follows the last choice. An existing draft can carry its own choice. |
 | **AI tool / tool permission** | An extra lookup such as reading review files or fetching a public URL. Permissions apply per API configuration or CLI provider. Turning lookups off still allows the question and attachments to be sent. |
 | **AI request console** | Shows request diagnostics. Its export includes API and CLI chat requests and raw API requests captured in this window. It does not read saved chats. |

@@ -26,25 +26,35 @@
    This creates a new CLI home. Reviewable neither imports a terminal login
    nor stores browser credentials in the model registry.
 
-   For Codex, **Approve and remember** also saves your next successful login
-   in the OS keyring. The approval file holds an opaque reference. If you
-   already saved a CLI path, sign in once to create the entry. If the
-   keyring cannot save the login, the connection lasts for this window.
-   This includes logins that exceed the Windows Credential Manager size limit.
+   For Codex, **Approve and remember** also saves your next successful login.
+   On Windows, Reviewable encrypts it with user-scoped DPAPI and stores it in
+   local app data. This avoids the Windows Credential Manager size limit.
+   Programs running as the same Windows user can also decrypt the file.
+   Existing Credential Manager logins migrate after account verification.
+   Other platforms use the OS keyring. The approval file holds an opaque
+   reference. If a previous attempt never saved your login, sign in once
+   again. If saving fails, the connection lasts for this window only.
    **Approve once** and Grok sign-ins always last for this window only.
 
-   At startup, Reviewable checks the remembered executable and
-   starts Codex in a fresh private home with just the saved authentication.
-   It rechecks the account, subscription quota and model list before enabling
-   saved models. No browser opens and no code is sent. If the check fails,
-   open **AI models** to see the reason and reconnect through **Edit → Connect**.
+   At startup, Reviewable reads the local approval reference and
+   restores selected models from the model registry to the model picker.
+   The saved model catalog includes the reasoning effort levels and default
+   Codex last reported for each model. If the registry lacks these details,
+   the next successful connection fills them in.
+   Your own effort choice lasts only for this window. The first
+   **Send**, **Retry** or **Refresh models** checks the remembered executable
+   and starts Codex in a fresh private home with the saved authentication.
+   Reviewable checks the account, subscription quota and model list before
+   sending anything from your review. Refresh never sends code. If the
+   connection fails, try again when online. Your choices stay in the picker.
+   If you need to sign in again after a failed refresh, choose **Connect**.
 3. Use the arrows to move models between **Available** and **Selected**.
    **Edit** opens the last saved model list, even after restarting Reviewable.
-   Choose **Connect**
+   If signed out, choose **Connect**
    to load the full list and use the provider in this window.
    Use **Refresh models** to recheck the catalog without signing in again.
    Saved models missing from the catalog stay visible in settings until
-   you remove them. Only currently available models appear in Ask AI. Enter a custom display name or clear it to restore the short name. Choose **Save** for a new provider or **Update** when editing. These choices and tool permissions apply across projects. Returning to **All models** discards unsaved edits. Pick a model and an optional reasoning effort in the composer. Check your selection before
+   you remove them. After verification, the picker lists only selected models available to that account. Enter a custom display name or clear it to restore the short name. Choose **Save** for a new provider or **Update** when editing. These choices and tool permissions apply across projects. Returning to **All models** discards unsaved edits. Pick a model and an optional reasoning effort in the composer. Check your selection before
    clicking **Send** or **Retry**. Both immediately share your question
    and attached code, including all parts, with the provider.
    Each question uses a fresh thread or ACP session in the same signed-in
@@ -52,13 +62,14 @@
    request editor require an API model.
 4. Closing the window ends its process and preserves any saved login.
    **Remove** clears the saved models, names and permissions, ends this window’s connection and removes the saved Codex login.
-   For Codex, wait for the startup sign-in check to finish before removing it. Other running windows keep their own processes. If deletion fails, unlock
+   For Codex, wait for the local approval lookup to finish before removing it. Other running windows keep their own processes. If deletion fails, check access to your local app data or unlock
    your keyring and retry **Remove**. To hide a model and clear its display name while staying signed in, move it back to **Available** and choose **Update**. A Codex overload or invalid-parameters
    rejection before a turn starts keeps the model available for manual
    **Retry**. Each attempt rechecks the account, quota and model. The
    console reports numeric RPC codes and known notification names without
    copying CLI messages. Cancellation or an ambiguous failure can terminate
-   the process. Sign in again to recover. An unavailable
+   the process. Retry reconnects a remembered Codex login. For window-only
+   connections, sign in again. An unavailable
    CLI provider never redirects to another provider or uses a saved API key.
 
 ## Compatibility and limits
@@ -120,7 +131,7 @@ model identities, the picker, prompt preparation, progress and history. CLI
 sessions additionally need capability negotiation, account checks, tool
 decisions, cancellation and session teardown. Keep protocol details out of
 egui. The `reviewable-ai` crate owns API provider protocols, destination
-validation, keyring access, model discovery and OpenRouter authorization.
+validation, credential access, model discovery and OpenRouter authorization.
 The app owns the registry, session secrets, worker lifecycle and UI.
 
 | Adapter | Proposed transport and verification |

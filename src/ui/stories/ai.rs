@@ -252,6 +252,18 @@ fn request_and_model_stories() -> Vec<Story> {
             folder: "Components/Preferences",
             tags: &["configuration", "ai"],
             group: "Settings",
+            name: "Remembered Codex models",
+            make: || {
+                Box::new(Example(
+                    Settings::remembered_cli_example(),
+                    ModelRegistry::default(),
+                ))
+            },
+        },
+        Story {
+            folder: "Components/Preferences",
+            tags: &["configuration", "ai"],
+            group: "Settings",
             name: "CLI models",
             make: || Box::new(Example(Settings::cli_example(0), ModelRegistry::default())),
         },

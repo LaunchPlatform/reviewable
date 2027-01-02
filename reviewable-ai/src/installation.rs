@@ -172,7 +172,7 @@ pub fn sign_in(
 }
 
 /// Sign in with a remembered Codex executable. Keep a window-only connection
-/// if the keyring cannot store this login.
+/// if this login cannot be saved.
 ///
 /// # Errors
 /// Rejects failed launches, browser login and unverified accounts.
@@ -382,6 +382,55 @@ mod tests {
 mod windows_tests {
     use super::*;
     use std::fs;
+
+    // Both windows inspected the same approved file before reconnecting.
+    // Neither may skip launch-time verification, even with a matching mtime.
+    #[test]
+    fn concurrent_reconnects_reject_changed_content_and_replaced_files() {
+        use std::io::{Seek, SeekFrom, Write};
+        use std::sync::Barrier;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("codex.exe");
+        let root = Checkout::default();
+        let bytes = vec![1_u8; 512 * 1024 + 1];
+        fs::write(&exe, &bytes).unwrap();
+        let mut approved = Installation::inspect(CliProvider::Codex, exe.clone(), &root).unwrap();
+        approved.approve();
+        let modified = exe.metadata().unwrap().modified().unwrap();
+        let check = || {
+            let start = Barrier::new(2);
+            std::thread::scope(|scope| {
+                let reconnect = || {
+                    start.wait();
+                    let result =
+                        approved.launch_with_auth(&root, &AtomicBool::new(false), Some("fixture"));
+                    assert_eq!(
+                        result.unwrap_err(),
+                        "CLI changed. Check the installation again."
+                    );
+                };
+                scope.spawn(reconnect);
+                reconnect();
+            });
+        };
+        {
+            let mut file = fs::File::options().write(true).open(&exe).unwrap();
+            file.seek(SeekFrom::End(-1)).unwrap();
+            file.write_all(&[2]).unwrap();
+            file.set_modified(modified).unwrap();
+        }
+        check();
+        // Identical approved bytes in a different file must also fail.
+        fs::rename(&exe, dir.path().join("old.exe")).unwrap();
+        fs::write(&exe, &bytes).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&exe)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        check();
+    }
 
     #[test]
     fn windows_native_cli_discovery_and_reapproval() {

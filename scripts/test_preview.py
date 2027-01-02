@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("preview", Path(__file__).with_name("preview.py"))
@@ -36,9 +36,9 @@ def run(*args):
 def capture_launch(launched):
     launch = preview.launch
 
-    def capture(label, target):
+    def capture(label, target, log_file):
         with patch.object(subprocess, "Popen") as cargo, patch.object(preview, "label_window"):
-            launch(label, target)
+            launch(label, target, log_file)
             env = cargo.call_args.kwargs["env"]
             launched.append((env["REVIEWABLE_PREVIEW"], env.get("REVIEWABLE_PREVIEW_TARGET")))
 
@@ -112,6 +112,41 @@ class PreviewTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.folder = Path(directory.name)
+        if sys.platform != "win32":
+            # Exercise argument passing and Git operations without Windows file locking.
+            self.enterContext(patch.dict(sys.modules, msvcrt=Mock()))
+        self.addCleanup(setattr, preview, "launch", preview.launch)
+        self.addCleanup(setattr, preview, "ROOT", preview.ROOT)
+
+    def test_log_file_reaches_app_with_alias_and_fallback(self):
+        (self.folder / ".git").mkdir()
+        config = self.folder / ".cargo/config.toml"
+        config.parent.mkdir()
+        log = self.folder / "session log.jsonl"
+        with patch.object(preview, "ROOT", self.folder), \
+                patch.object(preview, "switch", return_value=("PR #123", "123")) as switch, \
+                patch.object(preview, "label_window"), \
+                patch.object(preview.subprocess, "Popen") as popen:
+            for alias in (False, True):
+                if alias:
+                    config.write_text('[alias]\nfast = ["run", "--"]\n')
+                for args in (["123", "--log-file", str(log)], []):
+                    paths = [str(self.folder), str(self.folder / ".git")]
+                    with patch.object(preview, "git", side_effect=paths):
+                        run(*args)
+                    self.assertEqual(popen.call_args.kwargs["env"]["REVIEWABLE_PREVIEW_TARGET"], "123")
+                    cmd = popen.call_args.args[0]
+                    app = cmd[2:] if alias else cmd[cmd.index("--") + 1:]
+                    self.assertEqual(app, ["--log-file", str(log), "."] if args else ["."])
+                    self.assertEqual(switch.call_args.args[0], "123" if args else None)
+
+    def test_existing_log_is_rejected_before_switch(self):
+        log = self.folder / "existing.jsonl"
+        log.write_text("preserve")
+        with patch.object(preview, "switch") as switch, self.assertRaises(SystemExit):
+            run("123", "--log-file", str(log))
+        switch.assert_not_called()
+        self.assertEqual(log.read_text(), "preserve")
 
     def test_switch_and_recover(self):
         # Keep gh offline while exercising the real launcher and disposable Git remote.

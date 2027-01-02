@@ -554,7 +554,7 @@ fn with<R>(ctx: &Context, f: impl FnOnce(&mut State) -> R) -> R {
 pub(super) fn has_available_model(ctx: &Context) -> bool {
     with(ctx, |s| {
         let models = &s.chat_and_notes.models;
-        !models.connected_cli_models.is_empty()
+        !models.registered_cli_models.is_empty()
             || models
                 .api_models
                 .iter()
@@ -568,7 +568,7 @@ pub(super) fn select_fixture_model(ctx: &Context) {
         let id = s
             .chat_and_notes
             .models
-            .connect(reviewable_ai::CliProvider::Codex, "fixture");
+            .register_cli_model(reviewable_ai::CliProvider::Codex, "fixture");
         s.chat_and_notes.models.remember(id);
         ctx.data_mut(|d| {
             d.insert_temp(

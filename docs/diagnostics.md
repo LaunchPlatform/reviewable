@@ -108,7 +108,47 @@ For local PR performance traces and benchmark methodology, see [file-switch timi
 The same `--log-file` capture includes Codex dispatch events when you use
 Ask AI. For a missing model, check `codex` records with `event` set to
 `models`. Their `detail` includes `signed_in`, `saved` and `active`, without
-model names. For a failed turn, find the last `reject` or `transport` line
+model names. For Codex, `active` counts registered models. With a remembered
+sign-in, it can be positive while `signed_in` is false. **Send**, **Retry**
+and **Refresh models** can open and verify the CLI connection.
+While signed in, `login_saved` reports whether the live connection has saved
+its current credentials. Before connecting, use the startup records below.
+
+To investigate a missing selection, capture startup and open **AI models**
+before signing in again. Note which provider is affected and its status.
+If offered, try **Refresh models** once. This checks the connection without
+sending review code. For Windows previews, see the [preview launcher](../README.md#preview-a-trusted-github-branch-or-pull-request-on-windows).
+
+Check the `codex` protocol records for these markers.
+
+- `login approval_unavailable` means the local approval was missing or could
+  not be read safely. `login no_reference` means it had no saved sign-in.
+- `login reference_found` means a saved reference was found. It does not
+  establish that the credential is still available. Compare `saved` (selected
+  model count) with `active` before and after refreshing.
+- After `login resume_started`, a failure marker can identify an executable
+  check, a changed reference, a credential read or a launch failure.
+  `login resume_failed` follows a failed connection check after launch.
+- `login storage_read_failed`, `login storage_write_failed` and
+  `login storage_update_failed` identify failures reading, saving or updating
+  the login. Check access to local app data and your Windows profile for
+  DPAPI, or the OS keyring on other platforms. Older builds used
+  `keyring_` in place of `storage_` for these events.
+
+For a slow reconnect, compare the `duration_ms` fields on the `startup` lines.
+`approval` loads the saved reference, `inspect` checks the executable and
+`credential_read` reads the saved login. The worker reports `prepare` for
+isolated process setup, `verify` for the final executable and path checks,
+and `spawn` for starting the process. Windows hashes the executable during
+both `inspect` and `verify`. The worker emits these timings after the launch
+attempt. Use the protocol timestamps from `initialize` to `session authenticated`
+for the remaining connection time. See the [Windows verification benchmarks](windows-cli-performance.md)
+for how to separate hashing time from file I/O.
+
+A `skills/changed` notification invalidates a skill list that Reviewable
+does not use. The client ignores it even during account checks and streaming.
+
+For a failed turn, find the last `reject` or `transport` line
 before `session closing`. For example, `invalid stream_thread_mismatch`
 means a notification carried a different thread ID. An `account/read`
 alone is a verification check. A browser login starts with `account/login/start`.

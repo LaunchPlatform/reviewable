@@ -19,7 +19,7 @@ enum Client {
     Grok(grok::Signed),
 }
 /// Reasoning options advertised together for one model.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReasoningEfforts {
     /// Supported levels in provider order.
     pub levels: Vec<String>,
@@ -281,7 +281,7 @@ impl Connection {
         self.reference.clone()
     }
 
-    /// Whether the most recent Codex credentials were saved in the OS keyring.
+    /// Whether the most recent Codex credentials were saved for future sessions.
     #[must_use]
     pub fn saved_login(&self) -> bool {
         self.saved.load(Ordering::Relaxed)

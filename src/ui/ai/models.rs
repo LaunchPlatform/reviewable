@@ -46,9 +46,10 @@ impl CliPreferences {
     }
 }
 
-/// A capability of the current window. Closing the connection retires its ID.
+/// A window-local picker entry. A remembered sign-in can register a model
+/// before the CLI connection verifies its availability.
 #[derive(Clone)]
-pub(super) struct ConnectedCliModel {
+pub(super) struct RegisteredCliModel {
     pub(super) id: usize,
     pub(super) provider_id: CliProvider,
     pub(super) provider_model_id: String,
@@ -56,7 +57,7 @@ pub(super) struct ConnectedCliModel {
     pub(super) access: provider::Access,
 }
 
-impl ConnectedCliModel {
+impl RegisteredCliModel {
     pub(super) fn provider_name(&self) -> &'static str {
         match self.provider_id {
             CliProvider::Codex => "Codex CLI",
@@ -78,7 +79,7 @@ pub(super) enum ProviderKind {
 #[derive(Clone)]
 pub(super) enum ModelProvider {
     Api(ApiModelConfig),
-    Cli(ConnectedCliModel),
+    Cli(RegisteredCliModel),
 }
 
 impl ModelProvider {
@@ -132,7 +133,7 @@ pub(in crate::ui) struct ModelRegistry {
     pub(super) api_models: Vec<ApiModelConfig>,
     pub(super) cli_providers: CliPreferences,
     #[serde(skip)]
-    pub(super) connected_cli_models: Vec<ConnectedCliModel>,
+    pub(super) registered_cli_models: Vec<RegisteredCliModel>,
     #[serde(skip)]
     ephemeral: usize,
     #[serde(skip)]
@@ -168,7 +169,7 @@ impl ModelRegistry {
 
     pub(super) fn validate(&mut self) -> std::io::Result<()> {
         let mut seen = std::collections::HashSet::new();
-        // Live CLI registrations count down from usize::MAX. Never restore one
+        // Window-local CLI registrations count down from usize::MAX. Never restore one
         // as a saved API ID, even from hand-edited files.
         if self.last_allocated_api_id >= usize::MAX / 2 {
             return Err(std::io::ErrorKind::InvalidData.into());
@@ -238,7 +239,7 @@ impl ModelRegistry {
                 provider_id,
                 model_id,
             }) => self
-                .connected_cli_models
+                .registered_cli_models
                 .iter()
                 .find(|target| {
                     target.provider_id == *provider_id && target.provider_model_id == *model_id
@@ -254,7 +255,7 @@ impl ModelRegistry {
             .cloned()
             .map(ModelProvider::Api)
             .or_else(|| {
-                self.connected_cli_models
+                self.registered_cli_models
                     .iter()
                     .find(|m| m.id == id)
                     .cloned()
@@ -263,12 +264,16 @@ impl ModelRegistry {
     }
 
     pub(super) fn is_cli_model(&self, id: usize) -> bool {
-        self.connected_cli_models
+        self.registered_cli_models
             .iter()
             .any(|target| target.id == id)
     }
 
-    pub(in crate::ui) fn connect(&mut self, provider: CliProvider, model: &str) -> usize {
+    pub(in crate::ui) fn register_cli_model(
+        &mut self,
+        provider: CliProvider,
+        model: &str,
+    ) -> usize {
         // Window-local CLI registrations must not advance the saved API allocator.
         let id = usize::MAX - self.ephemeral;
         self.ephemeral += 1;
@@ -276,7 +281,7 @@ impl ModelRegistry {
         id
     }
     pub(super) fn register(&mut self, id: usize, provider_id: CliProvider, model: &str) {
-        self.connected_cli_models.push(ConnectedCliModel {
+        self.registered_cli_models.push(RegisteredCliModel {
             id,
             display_name: super::cli_providers::short_name(model),
             provider_model_id: model.into(),
@@ -291,7 +296,7 @@ impl ModelRegistry {
             .filter(|m| m.available())
             .map(|m| (m.id, &m.display_name, &m.provider_model_id))
             .chain(
-                self.connected_cli_models
+                self.registered_cli_models
                     .iter()
                     .map(|m| (m.id, &m.display_name, &m.provider_model_id)),
             );
@@ -316,7 +321,7 @@ impl ModelRegistry {
             .find(|m| m.id == id && m.available())
             .map(|m| m.display_name.as_str())
             .or_else(|| {
-                self.connected_cli_models
+                self.registered_cli_models
                     .iter()
                     .find(|m| m.id == id)
                     .map(|m| m.display_name.as_str())
@@ -861,6 +866,12 @@ impl Settings {
         }
     }
     #[cfg(feature = "storybook")]
+    pub(in crate::ui) fn remembered_cli_example() -> Self {
+        let mut settings = Self::saved_cli_example();
+        settings.cli_providers.remembered_example();
+        settings
+    }
+    #[cfg(feature = "storybook")]
     pub(in crate::ui) fn chooser_example() -> Self {
         Self {
             view: View::Providers,
@@ -996,7 +1007,7 @@ impl Settings {
                 continue;
             }
             let active = r
-                .connected_cli_models
+                .registered_cli_models
                 .iter()
                 .filter(|m| m.provider_id == preset.provider)
                 .count();
@@ -1196,8 +1207,9 @@ impl Settings {
                     return;
                 }
                 ui.add_space(8.);
-                let connected = self.cli_providers.signed_in(index);
-                let offline = matches!(self.view, View::CliModels(_)) && !connected;
+                let needs_sign_in =
+                    !self.cli_providers.signed_in(index) && !self.cli_providers.deferred(index);
+                let offline = matches!(self.view, View::CliModels(_)) && needs_sign_in;
                 if offline {
                     let provider = super::cli_providers::CLI[index].title;
                     ui.horizontal(|ui| {
@@ -1208,7 +1220,9 @@ impl Settings {
                     self.cli_providers
                         .edit_saved(ui, r.cli_providers.get(index), index);
                 } else {
-                    if !connected {
+                    if self.cli_providers.deferred(index) {
+                        ui.weak("Codex connects when you send a question or refresh models.");
+                    } else if needs_sign_in {
                         if index == 0 {
                             ui.weak("Choose “Approve and remember” to reconnect automatically with your OS keyring.");
                         } else {
@@ -1217,7 +1231,7 @@ impl Settings {
                     }
                     self.cli_providers
                         .show(ui, r.cli_providers.get(index), index);
-                    if !connected {
+                    if needs_sign_in {
                         return;
                     }
                 }
@@ -1230,7 +1244,10 @@ impl Settings {
                     };
                     if kit::primary(ui, "check", label, kit::Readiness::Ready) {
                         self.cli_providers.save(r, index);
-                    } else if offline && action(ui, "plugs-connected", "Connect") {
+                    } else if (offline || self.cli_providers.resume_failed(index))
+                        && action(ui, "plugs-connected", "Connect")
+                    {
+                        self.cli_providers.reconnect(r, index);
                         self.view = View::Reconnect(index);
                         return;
                     } else if !self.cli_providers.restoring(index)
@@ -1268,7 +1285,7 @@ mod tests {
     fn cli_and_api_identities_survive_reordering_without_crossing_providers() {
         use super::{CliProvider, ModelSelection};
         let (mut models, api) = ModelRegistry::example();
-        let codex = models.connect(CliProvider::Codex, "same");
+        let codex = models.register_cli_model(CliProvider::Codex, "same");
         models
             .cli_providers
             .codex
@@ -1284,7 +1301,7 @@ mod tests {
             saved["cli_providers"]["grok"]["selected_model_ids"][0],
             "another"
         );
-        assert!(saved.get("connected_cli_models").is_none());
+        assert!(saved.get("registered_cli_models").is_none());
         let mut reopened: ModelRegistry = serde_json::from_value(saved).unwrap();
         reopened.validate().unwrap();
         let api_selection = serde_json::to_value(models.selection(api)).unwrap();
@@ -1298,9 +1315,12 @@ mod tests {
             serde_json::json!({"kind":"cli","provider_id":"codex","model_id":"same"})
         );
         let cli: ModelSelection = serde_json::from_value(cli_selection).unwrap();
-        assert_eq!(reopened.connect(CliProvider::GrokBuild, "same"), codex);
+        assert_eq!(
+            reopened.register_cli_model(CliProvider::GrokBuild, "same"),
+            codex
+        );
         assert_eq!(reopened.resolve_registry_id(Some(&cli)), super::NO_MODEL);
-        let restored = reopened.connect(CliProvider::Codex, "same");
+        let restored = reopened.register_cli_model(CliProvider::Codex, "same");
         assert_eq!(reopened.resolve_registry_id(Some(&cli)), restored);
         assert_eq!(
             reopened.resolve_registry_id(Some(&ModelSelection::Api { config_id: codex })),
@@ -1472,13 +1492,13 @@ mod tests {
                 click("Off", &["Update"], &["Save"]);
                 click("Update", &[], &[]);
             }
-            assert_eq!(registry.connected_cli_models.len(), 1);
+            assert_eq!(registry.registered_cli_models.len(), 1);
             assert_eq!(
-                registry.connected_cli_models[0].access.files,
+                registry.registered_cli_models[0].access.files,
                 Permission::Off
             );
             assert_eq!(
-                registry.connected_cli_models[0].access.web,
+                registry.registered_cli_models[0].access.web,
                 Permission::Allow
             );
         }
@@ -1532,7 +1552,7 @@ mod tests {
             click("All models", &["Find CLI"], &["Display name"]);
         }
         assert_eq!(saved.cli_providers.grok.selected_model_ids, ["grok-fast"]);
-        assert!(saved.connected_cli_models.is_empty());
+        assert!(saved.registered_cli_models.is_empty());
     }
 
     #[cfg(any(unix, windows))]

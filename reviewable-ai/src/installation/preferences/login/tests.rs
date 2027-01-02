@@ -6,8 +6,12 @@ use std::{
 };
 
 #[derive(Clone, Default)]
-struct Memory(Arc<Mutex<HashMap<String, String>>>);
+struct Memory(Arc<Mutex<HashMap<String, String>>>, &'static str);
 impl Vault for Memory {
+    fn prefix(&self) -> &'static str {
+        self.1
+    }
+
     fn read(&self, id: &str) -> Result<String> {
         self.0
             .lock()
@@ -95,6 +99,58 @@ fn changed_account_cannot_overwrite_saved_auth() {
     exercise("switch");
 }
 
+#[test]
+fn unchanged_login_migrates_and_old_handle_can_retry_and_remove() {
+    exercise("migrate");
+}
+
+#[test]
+fn concurrent_reconnects_keep_independent_sessions() {
+    exercise("concurrent");
+}
+
+fn check_concurrent_reconnects(
+    restart: impl Fn() -> Result<Connection> + Sync,
+    vault: &Memory,
+    id: &str,
+    original: &str,
+    cancel: &AtomicBool,
+) {
+    let start = std::sync::Barrier::new(2);
+    let (one, two) = std::thread::scope(|scope| {
+        let connect = || {
+            start.wait();
+            restart().expect("reconnect")
+        };
+        let other = scope.spawn(connect);
+        (connect(), other.join().expect("worker"))
+    });
+    drop(one);
+    assert_eq!(
+        two.answer("example", "hello", cancel, |_| {})
+            .expect("second session"),
+        "answer",
+        "closing one session affected the other"
+    );
+    assert_eq!(
+        vault.read(id).expect("unchanged login"),
+        original,
+        "reconnect rewrote auth"
+    );
+}
+
+fn saved_reference(dir: &Path, root: &Checkout) -> String {
+    let approval = fs::read_to_string(dir.join("codex.json")).expect("read approval");
+    assert!(
+        !approval.contains("fixture"),
+        "credentials leaked into approval"
+    );
+    load(dir, root, CliProvider::Codex)
+        .expect("approval")
+        .login
+        .expect("keyring reference")
+}
+
 fn exercise(scenario: &str) {
     let temp = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
@@ -131,13 +187,11 @@ fn exercise(scenario: &str) {
     .expect("sign in");
     assert!(first.saved_login(), "initial login persisted");
 
-    let approval = fs::read_to_string(dir.join("codex.json")).expect("read approval");
-    assert!(
-        !approval.contains("fixture"),
-        "credentials leaked into approval"
-    );
-    let record = load(&dir, &root, CliProvider::Codex).expect("approval");
-    let id = record.login.as_ref().expect("keyring reference");
+    let id = &saved_reference(&dir, &root);
+    let mut vault = vault;
+    if scenario == "migrate" {
+        vault.1 = "new:";
+    }
     let restart = || restore(dir.clone(), &root, &cancel, Box::new(vault.clone()), id);
     let original = vault.read(id).expect("keyring entry");
     if scenario == "switch" {
@@ -149,6 +203,10 @@ fn exercise(scenario: &str) {
         return;
     }
     drop(first);
+    if scenario == "concurrent" {
+        check_concurrent_reconnects(restart, &vault, id, &original, &cancel);
+        return;
+    }
     clear(&dir, &root, &vault, "older-window").expect("stale disconnect");
     assert!(vault.read(id).is_ok(), "stale window revoked new login");
     vault
@@ -160,6 +218,47 @@ fn exercise(scenario: &str) {
         "compare identities after processing startup notifications"
     );
     vault.put(id, &original).expect("reset account");
+    if scenario == "migrate" {
+        let migrated = restart().expect("migrate");
+        let updated = vault.write_id(id);
+        assert!(vault.read(id).is_err(), "legacy entry still present");
+        assert_eq!(
+            load(&dir, &root, CliProvider::Codex)
+                .expect("migrated approval")
+                .login
+                .as_ref(),
+            Some(&updated),
+            "approval still points at legacy storage"
+        );
+        assert!(
+            vault
+                .read(&updated)
+                .expect("new entry")
+                .contains("fixture-token"),
+            "lost the original token"
+        );
+        // Simulate interruption between publishing the new reference and
+        // deleting the old credential. Sign-out must clean up both copies.
+        vault
+            .put(id, &original)
+            .expect("legacy cleanup interrupted");
+        drop(migrated);
+        drop(restart().expect("retry using the original reference"));
+        clear(&dir, &root, &vault, &updated).expect("disconnect after migration");
+        assert!(vault.read(id).is_err(), "legacy copy survived disconnect");
+        assert!(
+            vault.read(&updated).is_err(),
+            "migrated entry survived disconnect"
+        );
+        assert!(
+            load(&dir, &root, CliProvider::Codex)
+                .expect("approval after disconnect")
+                .login
+                .is_none(),
+            "reference survived disconnect"
+        );
+        return;
+    }
     if scenario != "normal" {
         fs::write(temp.path().join("flag"), "").expect("simulate failure");
         assert!(restart().is_err(), "stale restore published a connection");
@@ -237,7 +336,9 @@ else
             approval = dir.join("codex.json").display()
         ),
     );
-    let script = if scenario == "switch" {
+    let script = if matches!(scenario, "migrate" | "concurrent") {
+        script.replace("echo 'rotated' > auth.json", ":")
+    } else if scenario == "switch" {
         script
             .replace(
                 "  reply account/read",
@@ -262,4 +363,50 @@ else
     )
     .expect("fake codex");
     fs::set_permissions(cli, fs::Permissions::from_mode(0o700)).expect("executable");
+}
+
+// A failed write (e.g. Credential Manager rejecting an oversized login)
+// must leave the previous reference usable for a retry or sign-out.
+#[test]
+fn failed_save_does_not_publish_a_phantom_login() {
+    struct Full;
+    impl Vault for Full {
+        fn read(&self, _: &str) -> Result<String> {
+            Err(UNAVAILABLE)
+        }
+        fn put(&self, _: &str, _: &str) -> Result<()> {
+            Err(UNAVAILABLE)
+        }
+        fn remove(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+    }
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = temp.path().join("prefs");
+    let cli = temp.path().join("codex");
+    fs::write(&cli, "fixture").unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let root = Checkout::default();
+    let cancel = AtomicBool::new(false);
+    let inspected = Installation::inspect(CliProvider::Codex, cli, &root).unwrap();
+    super::super::save(&dir, &inspected, &root, &cancel).unwrap();
+    let mut login = Login {
+        dir: dir.clone(),
+        root: root.clone(),
+        record: Record::from(&inspected),
+        vault: Box::new(Full),
+        previous: None,
+    };
+    fs::write(temp.path().join("auth.json"), "fixture".repeat(1024)).unwrap();
+    assert_eq!(
+        login.sync(temp.path(), "fixture", &cancel),
+        Err(UNAVAILABLE)
+    );
+    assert!(login.reference().is_none());
+    assert!(
+        load(&dir, &root, CliProvider::Codex)
+            .unwrap()
+            .login
+            .is_none()
+    );
 }

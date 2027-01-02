@@ -265,7 +265,7 @@ mod tests {
             let model = s
                 .chat_and_notes
                 .models
-                .connect(reviewable_ai::CliProvider::Codex, "large");
+                .register_cli_model(reviewable_ai::CliProvider::Codex, "large");
             s.chat_and_notes.models.remember(model);
             s.chat_and_notes.note(super::super::Location {
                 document: super::super::tests::document(),
@@ -293,7 +293,7 @@ mod tests {
             let model = s
                 .chat_and_notes
                 .models
-                .connect(reviewable_ai::CliProvider::Codex, "large");
+                .register_cli_model(reviewable_ai::CliProvider::Codex, "large");
             s.chat_and_notes.models.remember(model);
             s.chat_and_notes.submit(
                 None,
@@ -302,17 +302,17 @@ mod tests {
                     ..ComposerDraft::default()
                 },
             );
-            s.chat_and_notes.models.connected_cli_models.clear();
+            s.chat_and_notes.models.registered_cli_models.clear();
         });
         first.finish(&ctx);
         let mut restored = ChatAndNoteStore::at(path).unwrap();
         let chat_and_notes = &mut restored.chat_and_notes;
         chat_and_notes
             .models
-            .connect(reviewable_ai::CliProvider::GrokBuild, "large");
+            .register_cli_model(reviewable_ai::CliProvider::GrokBuild, "large");
         let id = chat_and_notes
             .models
-            .connect(reviewable_ai::CliProvider::Codex, "large");
+            .register_cli_model(reviewable_ai::CliProvider::Codex, "large");
         assert_eq!(
             chat_and_notes
                 .models
@@ -332,10 +332,10 @@ mod tests {
         let mut chat_and_notes = ChatAndNoteState::default();
         let chat = chat_and_notes
             .models
-            .connect(reviewable_ai::CliProvider::Codex, "large");
+            .register_cli_model(reviewable_ai::CliProvider::Codex, "large");
         let picked = chat_and_notes
             .models
-            .connect(reviewable_ai::CliProvider::Codex, "small");
+            .register_cli_model(reviewable_ai::CliProvider::Codex, "small");
         chat_and_notes.submit(
             None,
             ComposerDraft {
@@ -418,7 +418,7 @@ mod tests {
             s.chat_and_notes.tool_tabs.create();
             s.chat_and_notes
                 .models
-                .connect(reviewable_ai::CliProvider::Codex, "example-large");
+                .register_cli_model(reviewable_ai::CliProvider::Codex, "example-large");
             ctx.data_mut(|data| {
                 data.insert_temp(
                     egui::Id::unique("ai-registry"),
@@ -448,10 +448,10 @@ mod tests {
         let chat_and_notes = &mut second.chat_and_notes;
         chat_and_notes
             .models
-            .connect(reviewable_ai::CliProvider::GrokBuild, "example-large");
+            .register_cli_model(reviewable_ai::CliProvider::GrokBuild, "example-large");
         chat_and_notes
             .models
-            .connect(reviewable_ai::CliProvider::Codex, "example-small");
+            .register_cli_model(reviewable_ai::CliProvider::Codex, "example-small");
         assert!(
             chat_and_notes
                 .models
@@ -464,7 +464,7 @@ mod tests {
         );
         let correct = chat_and_notes
             .models
-            .connect(reviewable_ai::CliProvider::Codex, "example-large");
+            .register_cli_model(reviewable_ai::CliProvider::Codex, "example-large");
         assert_eq!(
             chat_and_notes
                 .models
@@ -513,7 +513,7 @@ mod tests {
             let id = s
                 .chat_and_notes
                 .models
-                .connect(reviewable_ai::CliProvider::Codex, "fast");
+                .register_cli_model(reviewable_ai::CliProvider::Codex, "fast");
             s.chat_and_notes.models.api_models[0].display_name = "Stale edit".into();
             s.chat_and_notes.submit(
                 None,
@@ -538,7 +538,7 @@ mod tests {
         assert_eq!(m.question.as_ref(), "Keep my question");
         assert_eq!(m.model_display_name, "Fast");
         let mut models = restored.chat_and_notes.models.clone();
-        models.connect(reviewable_ai::CliProvider::Codex, "different");
+        models.register_cli_model(reviewable_ai::CliProvider::Codex, "different");
         assert!(models.find(m.model).is_none());
     }
     #[test]

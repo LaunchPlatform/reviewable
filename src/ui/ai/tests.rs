@@ -1071,7 +1071,7 @@ fn hover_explanation_preserves_the_original_occurrence_and_definition_on_retry()
         let other = s
             .chat_and_notes
             .models
-            .connect(reviewable_ai::CliProvider::Codex, "other");
+            .register_cli_model(reviewable_ai::CliProvider::Codex, "other");
         s.chat_and_notes.models.remember(other);
     });
     let hover = crate::ui::Hover {
@@ -1119,7 +1119,7 @@ fn hover_explanation_preserves_the_original_occurrence_and_definition_on_retry()
             s.chat_and_notes.models.last_selected,
             s.chat_and_notes
                 .models
-                .selection(s.chat_and_notes.models.connected_cli_models[0].id)
+                .selection(s.chat_and_notes.models.registered_cli_models[0].id)
         );
         let id = chat.turns[0].id;
         s.cancel(id);
@@ -2894,13 +2894,117 @@ fn removing_a_quote_keeps_the_typed_question() {
     });
 }
 
+// A stale CLI is a deterministic failure if startup attempts a resume. Isolate
+// the approval directory in a child so the test never touches the user's login.
+#[cfg(target_os = "linux")]
+pub(super) fn saved_codex_checkout() -> Option<reviewable_ai::installation::Checkout> {
+    const CHILD: &str = "REVIEWABLE_TEST_LAZY_CODEX";
+    let Some(root) = std::env::var_os(CHILD) else {
+        let data = tempfile::tempdir().unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        let approvals = data.path().join("reviewable/cli-approvals");
+        std::fs::create_dir_all(&approvals).unwrap();
+        let mut file = tempfile::NamedTempFile::new_in(&approvals).unwrap();
+        std::io::Write::write_all(&mut file, br#"{"provider":"codex","entry":"/missing/codex","target":"/missing/codex","identity":[0,0,0,0],"login":"fixture"}"#).unwrap();
+        file.persist(approvals.join("codex.json")).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg(std::thread::current().name().unwrap())
+            .env(CHILD, checkout.path())
+            .env("XDG_DATA_HOME", data.path())
+            .status()
+            .unwrap();
+        assert!(result.success(), "isolated Codex test failed");
+        return None;
+    };
+    Some(std::path::Path::new(&root).into())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn remembered_codex_is_selectable_before_verification() {
+    let Some(_) = saved_codex_checkout() else {
+        return;
+    };
+    let mut settings = super::cli_providers::CliProviders::default();
+    let mut registry = super::models::ModelRegistry::default();
+    registry
+        .cli_providers
+        .codex
+        .selected_model_ids
+        .push("example".into());
+    registry
+        .cli_providers
+        .codex
+        .display_names
+        .insert("example".into(), "Review".into());
+    let ctx = egui::Context::default();
+    settings.startup(&ctx, None, reviewable_ai::installation::SavedLogin::find);
+    let started = std::time::Instant::now();
+    while settings.restoring(0) {
+        assert!(started.elapsed().as_secs() < 5, "startup timed out");
+        settings.poll(&mut registry);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(settings.deferred(0), "approval was not loaded");
+    assert!(!settings.signed_in(0), "account has not been checked");
+    assert_eq!(
+        registry.registered_cli_models.len(),
+        1,
+        "saved model missing offline"
+    );
+    let id = registry.registered_cli_models[0].id;
+    assert_eq!(registry.label(id), "Review");
+    assert!(settings.connection(id).is_some());
+    assert_eq!(settings.status(0), Some("Connects on first use"));
+
+    let first = super::with(&ctx, |s| {
+        s.settings.cli_providers = settings;
+        s.chat_and_notes.models = registry;
+        let mut draft = question(id);
+        draft.model = s.chat_and_notes.models.selection(id);
+        s.send(&ctx, None, draft);
+        s.chat_and_notes.tool_tabs.chats[0].turns[0].id
+    });
+    wait_for_annotation(&ctx, first);
+    let retry = super::with(&ctx, |s| {
+        let turn = s.chat_and_notes.turn(first).unwrap();
+        assert_eq!(turn.status, RequestStatus::Failed);
+        assert!(
+            turn.error.contains("Saved CLI unavailable"),
+            "{}",
+            turn.error
+        );
+        s.retry(&ctx, first);
+        s.chat_and_notes.tool_tabs.chats[0].turns[1].id
+    });
+    wait_for_annotation(&ctx, retry);
+    super::with(&ctx, |s| {
+        let turn = s.chat_and_notes.turn(retry).unwrap();
+        assert_eq!(turn.model, id);
+        assert!(
+            turn.error.contains("Saved CLI unavailable"),
+            "{}",
+            turn.error
+        );
+        assert_eq!(s.chat_and_notes.models.label(id), "Review");
+        s.settings
+            .cli_providers
+            .remove_provider(&ctx, &mut s.chat_and_notes.models, 0);
+        assert!(
+            s.chat_and_notes.models.find(id).is_none(),
+            "Remove retained a registered CLI model"
+        );
+    });
+}
+
 #[test]
 fn cli_provider_send_dispatches_without_a_second_click() {
     let ctx = egui::Context::default();
     let id = super::with(&ctx, |s| {
         s.chat_and_notes
             .models
-            .connect(reviewable_ai::CliProvider::Codex, "fixture");
+            .register_cli_model(reviewable_ai::CliProvider::Codex, "fixture");
         s.send(&ctx, None, cli_question());
         s.chat_and_notes.tool_tabs.chats[0].turns[0].id
     });
@@ -3291,7 +3395,7 @@ fn cannot_close_a_chat_and_strand_queued_edits() {
     let waiting = super::with(&ctx, |s| {
         s.chat_and_notes
             .models
-            .connect(reviewable_ai::CliProvider::Codex, "fixture");
+            .register_cli_model(reviewable_ai::CliProvider::Codex, "fixture");
         s.send(&ctx, None, cli_question());
         s.send(&ctx, None, cli_question());
         let id = s.chat_and_notes.tool_tabs.chats[0].turns[1].id;
@@ -3316,7 +3420,7 @@ fn busy_preparation_does_not_delay_naming_another_tab() {
     let mut s = State::default();
     s.chat_and_notes
         .models
-        .connect(reviewable_ai::CliProvider::Codex, "fixture");
+        .register_cli_model(reviewable_ai::CliProvider::Codex, "fixture");
     s.send(&ctx, None, cli_question());
     let other = s.chat_and_notes.tool_tabs.create();
     s.send(
@@ -3339,7 +3443,7 @@ fn composer_keeps_focus_when_the_last_queue_row_leaves() {
     let waiting = super::with(&ctx, |s| {
         s.chat_and_notes
             .models
-            .connect(reviewable_ai::CliProvider::Codex, "fixture");
+            .register_cli_model(reviewable_ai::CliProvider::Codex, "fixture");
         s.send(&ctx, None, cli_question());
         s.send(&ctx, None, cli_question());
         s.focus_chat = Some(0);

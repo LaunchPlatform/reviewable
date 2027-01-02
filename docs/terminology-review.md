@@ -21,7 +21,7 @@ Use the [glossary](../GLOSSARY.md) when describing a feature. This map replaces 
 
 ## Models, conversations and reviews
 
-- [ProviderOption](../src/ui/ai/models/provider_options.rs) identifies an Add model entry. [ModelProvider, ProviderKind and ProviderPreset](../src/ui/ai/models.rs) describe the integration, mechanism and defaults. Only [ApiModelConfig](../reviewable-ai/src/models.rs) has an API root and protocol. A connected CLI model belongs to a live [CLI provider](../src/ui/ai/cli_providers.rs).
+- [ProviderOption](../src/ui/ai/models/provider_options.rs) identifies an Add model entry. [ModelProvider, ProviderKind and ProviderPreset](../src/ui/ai/models.rs) describe the integration, mechanism and defaults. Only [ApiModelConfig](../reviewable-ai/src/models.rs) has an API root and protocol. A registered CLI model has a window-local ID. The [CLI provider](../src/ui/ai/cli_providers.rs) can register a remembered selection before opening a live connection.
 - [ChatAndNoteState](../src/ui/ai.rs) links a chat turn to a local note by key. [InlineDraft](../src/shell/inline.rs) holds unsent text across composer modes. [PrThreadState](../src/ui/text_view/patch/composer.rs) holds the PR discussions and parked drafts.
 - [PR access](../src/ui/pulls/mod.rs) waits for trust locally. [PrReviewState](../src/ui/pulls/reviews.rs) handles a private pending GitHub review and its verdict. Both adding to that review and publishing immediately write to GitHub.
 

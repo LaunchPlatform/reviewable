@@ -19,6 +19,11 @@ members = [".", "reviewable-ai", "reviewable-model"]
 inherits = "dev"
 debug = false
 
+# Windows verifies the full CLI executable twice on reconnect. Keep both
+# checks fast in previews without optimizing the whole application.
+[profile.fast.package."sha2@0.10"]
+opt-level = 3
+
 [workspace.package]
 edition = "2024"
 rust-version = "1.99.1"
