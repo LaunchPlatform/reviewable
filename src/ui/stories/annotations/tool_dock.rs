@@ -128,15 +128,28 @@ struct ChatTurn {
     inline: bool,
 }
 #[derive(Default)]
-pub(in crate::ui::stories) struct AiAnnotationQueue(Option<u64>);
+pub(in crate::ui::stories) struct AiAnnotationQueue {
+    annotation: Option<(u64, u64)>,
+    pending: Option<&'static str>,
+}
+
+impl AiAnnotationQueue {
+    pub(in crate::ui::stories) fn thinking() -> Self {
+        Self {
+            annotation: None,
+            pending: Some("What invalidates the cache?"),
+        }
+    }
+}
 
 impl StoryState for AiAnnotationQueue {
     fn ui(&mut self, ui: &mut Ui) {
         use crate::ui::{ai, inline_annotations};
-        let key = *self.0.get_or_insert_with(|| {
+        let (key, active) = *self.annotation.get_or_insert_with(|| {
             ai::ai_annotation_queue(
                 ui.ctx(),
                 EXPLANATION_MODEL,
+                self.pending,
                 &["Why clone the tree here?", "Can two lookups race?"],
             )
         });
@@ -158,6 +171,10 @@ impl StoryState for AiAnnotationQueue {
                     },
                 );
             }
+        }
+        if self.pending.is_some() && ui.button("Finish reply").clicked() {
+            ai::finish_annotation_reply(ui.ctx(), active, ANSWER);
+            self.pending = None;
         }
     }
 }
@@ -676,7 +693,7 @@ mod tests {
         use egui::{Event, Key, Modifiers};
         let ctx = egui::Context::default();
         ctx.global_style_mut(|style| style.animation_time = 0.);
-        let mut story = super::AiAnnotationQueue(None);
+        let mut story = super::AiAnnotationQueue::default();
         let first = "Why clone the tree here?";
         let frame = |story: &mut super::AiAnnotationQueue, events| {
             let input = egui::RawInput {
@@ -722,7 +739,7 @@ mod tests {
         use super::StoryState;
         let ctx = egui::Context::default();
         ctx.global_style_mut(|style| style.animation_time = 0.);
-        let mut story = super::AiAnnotationQueue(None);
+        let mut story = super::AiAnnotationQueue::default();
         click_in(&ctx, &mut story, "Can two lookups race?", &icon("trash"));
         click_in(
             &ctx,
