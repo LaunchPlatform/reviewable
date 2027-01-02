@@ -154,6 +154,20 @@ jobs:
           RUSTDOCFLAGS: "-D warnings"
         run: cargo doc --workspace --no-deps --all-features --locked
 
+  release-script:
+    name: Release script
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check release signing guard
+        run: |
+          bash -n scripts/release.sh
+          bash -n scripts/sign-release.sh
+          bash -n scripts/gpg-sign-guard.sh
+          bash scripts/gpg-sign-guard.sh --test
+
   deny:
     name: Cargo Deny
     runs-on: ubuntu-24.04

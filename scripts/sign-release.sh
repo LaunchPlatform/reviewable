@@ -60,6 +60,8 @@ done
 
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
+# shellcheck source=gpg-sign-guard.sh
+source "$repo_root/scripts/gpg-sign-guard.sh"
 
 allowed_fpr="$(awk -F '"' '/ALLOWED_GPG_PRIMARY_FPR:/{print $2; exit}' .github/workflows/release.yml)"
 if [ -z "$allowed_fpr" ]; then
@@ -73,7 +75,7 @@ if ! gpg --batch --with-colons --list-secret-keys "$allowed_fpr" >/dev/null 2>&1
 fi
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+trap 'gpg_sign_guard_clear || true; rm -rf "$tmp"' EXIT
 
 # Match the destination of the tag pushed by release.sh, including on forks.
 repo="${GH_REPO:-}"
@@ -110,9 +112,11 @@ if [ -z "${GPG_TTY:-}" ] && tty -s; then
   export GPG_TTY
 fi
 
+gpg_sign_guard_prepare "$allowed_fpr"
 gpg --detach-sign --armor --local-user "$allowed_fpr" \
   --output "$tmp/SHA256SUMS.txt.asc" \
   "$tmp/SHA256SUMS.txt"
+gpg_sign_guard_clear
 
 # Verify signature in an isolated keyring containing only the pinned release key.
 gnupg_home="$(mktemp -d)"
