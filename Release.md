@@ -8,6 +8,14 @@ Ship the **release build** to the preview channel on Thursday. Keep the previous
 - [x] Verify the package
 - [ ] Check the [installation guide](README.md)
 
+## Link destinations
+
+1. **Verify saved connections.** Check that [chat_store.rs](src/ui/context/chat_store.rs) saves the connection settings outside the checkout and restores them after a restart.
+
+| Check | Reference |
+| --- | --- |
+| Confirm the compiler version | [Rust release notes](https://doc.rust-lang.org/stable/releases.html) |
+
 ## UI smoke tests
 
 ### Component coverage
