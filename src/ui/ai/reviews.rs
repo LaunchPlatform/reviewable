@@ -68,7 +68,7 @@ impl Anchor {
             fresh.address.clone_from(&d.address);
             fresh
         };
-        draft.body.clone_from(change.body.as_ref()?);
+        draft.body.clone_from(change.wording()?);
         draft.delivery = Delivery::Ready;
         Some(draft)
     }
@@ -89,11 +89,31 @@ pub(in crate::ui) struct Change {
     root: Option<u64>,
     previous: Option<String>,
     body: Option<String>,
+    // Both views share the editor. Only the approved text crosses to the worker.
+    edit: std::sync::Mutex<Option<Edit>>,
+    approved_edit: OnceLock<String>,
     applied: OnceLock<()>,
     superseded: OnceLock<()>,
 }
 
+struct Edit {
+    text: String,
+    focus: Option<egui::Id>,
+}
+
+fn valid_body(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.len() <= 4096
+        && !text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+}
+
 impl Change {
+    fn wording(&self) -> Option<&String> {
+        self.approved_edit.get().or(self.body.as_ref())
+    }
+
     fn active(&self) -> bool {
         self.applied.get().is_some() && self.superseded.get().is_none() && self.body.is_some()
     }
@@ -194,18 +214,13 @@ impl Scope {
                 .position(|item| item.id == id && item.active())
                 .ok_or(DENIED)?;
             let old = &self.items[pos];
-            (old.id.clone(), old.root, old.body.clone(), Some(pos))
+            (old.id.clone(), old.root, old.wording().cloned(), Some(pos))
         };
         let body = if name == "delete_review_proposal" {
             None
         } else {
             let text = field(args, "body")?;
-            if text.len() > 4096
-                || text
-                    .chars()
-                    .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-                || previous.as_deref() == Some(text)
-            {
+            if !valid_body(text) || previous.as_deref() == Some(text) {
                 return Err(INVALID);
             }
             Some(text.to_owned())
@@ -216,6 +231,8 @@ impl Scope {
                 root,
                 previous,
                 body,
+                edit: std::sync::Mutex::default(),
+                approved_edit: OnceLock::new(),
                 applied: OnceLock::new(),
                 superseded: OnceLock::new(),
             }),
@@ -258,8 +275,8 @@ impl Actions {
                 .iter()
                 // Keep every ID and target available even with six 4 KiB bodies.
                 .map(|p| {
-                    let body=p.body.as_deref().unwrap_or_default();
-                    let preview=&body[..body.floor_char_boundary(256)];
+                    let body = p.wording().map_or("", String::as_str);
+                    let preview = &body[..body.floor_char_boundary(256)];
                     json!({"id":p.id,"reply_to":p.root.map(|r|r.to_string()),"body":preview,"truncated":preview.len()<body.len()})
                 })
                 .collect();
@@ -308,6 +325,88 @@ enum Handoff {
 }
 
 impl Change {
+    fn confirm(&self, ui: &mut egui::Ui) -> Option<Event> {
+        let mut edit = self.edit.try_lock().ok()?;
+        let field = ui.make_persistent_id("review-wording");
+        let mut valid = true;
+        if let Some(draft) = edit.as_mut() {
+            let input = ui.add(
+                egui::TextEdit::multiline(&mut draft.text)
+                    .id(field)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            if draft.focus == Some(field) {
+                input.request_focus();
+                draft.focus = None;
+            }
+            valid = valid_body(&draft.text);
+            if !valid {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "Enter a comment of up to 4096 bytes without unsupported control characters.",
+                );
+            }
+        } else if let Some(text) = &self.body {
+            crate::ui::inline_annotations::thread::body_text(ui, text);
+        }
+        ui.weak("Local only · Approval won’t post to GitHub");
+        ui.horizontal_wrapped(|ui| {
+            let label = if edit.is_some() {
+                "Approve edit"
+            } else {
+                "Approve"
+            };
+            let ready = if valid {
+                kit::Readiness::Ready
+            } else {
+                kit::Readiness::Empty
+            };
+            if kit::primary(ui, "check", label, ready) {
+                if let Some(draft) = edit.take() {
+                    let _ = self.approved_edit.set(draft.text);
+                }
+                return Some(Event::Decide(true));
+            }
+            if let Some(text) = &self.body {
+                if edit.is_some() {
+                    if ui.add(kit::button("Cancel edit")).clicked() {
+                        *edit = None;
+                        ui.ctx().request_repaint();
+                    }
+                } else if ui
+                    .add(kit::button(kit::action_label(
+                        ui,
+                        "pencil-simple",
+                        "Edit",
+                        ui.visuals().text_color(),
+                    )))
+                    .clicked()
+                {
+                    *edit = Some(Edit {
+                        text: text.clone(),
+                        focus: Some(field),
+                    });
+                    ui.ctx().request_repaint();
+                }
+            }
+            if ui
+                .add(kit::button(kit::action_label(
+                    ui,
+                    "x",
+                    "Reject",
+                    ui.visuals().text_color(),
+                )))
+                .clicked()
+            {
+                *edit = None;
+                return Some(Event::Decide(false));
+            }
+            None
+        })
+        .inner
+    }
+
     fn card(
         &self,
         ui: &mut egui::Ui,
@@ -338,7 +437,22 @@ impl Change {
                         ui.strong("Proposed");
                     }
                 }
-                if let Some(text) = &self.body {
+                if pending && decision.is_some_and(|a| a.decision.get().is_none()) {
+                    return self.confirm(ui);
+                }
+                // An approval may expire while the reviewer is still typing.
+                if !pending
+                    && let Ok(edit) = self.edit.try_lock()
+                    && let Some(draft) = edit.as_ref()
+                {
+                    ui.weak("Edit not applied");
+                    crate::ui::inline_annotations::thread::body_text(ui, &draft.text);
+                    if ui.add(kit::button("Copy edit")).clicked() {
+                        ui.ctx().copy_text(draft.text.clone());
+                    }
+                    return None;
+                }
+                if let Some(text) = self.wording() {
                     crate::ui::inline_annotations::thread::body_text(ui, text);
                 }
                 if self.active() {
@@ -362,27 +476,6 @@ impl Change {
                     && approval.decision.get() == Some(&false)
                 {
                     ui.weak("Rejected");
-                } else if pending && decision.is_some_and(|a| a.decision.get().is_none()) {
-                    ui.weak("Local only · Approval won’t post to GitHub");
-                    return ui
-                        .horizontal_wrapped(|ui| {
-                            if kit::primary(ui, "check", "Approve", kit::Readiness::Ready) {
-                                Some(Event::Decide(true))
-                            } else if ui
-                                .add(kit::button(kit::action_label(
-                                    ui,
-                                    "x",
-                                    "Reject",
-                                    ui.visuals().text_color(),
-                                )))
-                                .clicked()
-                            {
-                                Some(Event::Decide(false))
-                            } else {
-                                None
-                            }
-                        })
-                        .inner;
                 } else {
                     ui.weak(if pending { "Saving…" } else { "Not applied" });
                 }
@@ -433,7 +526,7 @@ pub(super) fn show(
             }
         });
         match ui
-            .push_id(("review", i), |ui| {
+            .push_id(("review", turn.id, i, inline.is_some()), |ui| {
                 change.card(ui, approval, status, editor)
             })
             .inner
@@ -444,7 +537,7 @@ pub(super) fn show(
                 }
             }
             Some(Event::Copy) => {
-                if let Some(text) = &change.body {
+                if let Some(text) = change.wording() {
                     ui.ctx().copy_text(text.clone());
                 }
             }
@@ -459,50 +552,78 @@ pub(super) fn show(
 }
 
 #[cfg(feature = "storybook")]
-fn sample(root: Option<u64>, decision: Option<bool>) -> (Change, super::Approval) {
-    let body = if root.is_some() {
-        "Agreed. Could we also test an empty path so this case stays covered?"
-    } else {
-        "Could we check the path before opening the file? An empty path currently skips the fallback."
-    };
-    let change = Change {
-        id: "p1".into(),
-        root,
-        previous: None,
-        body: Some(body.into()),
-        applied: OnceLock::new(),
-        superseded: OnceLock::new(),
-    };
-    let approval = super::Approval {
-        detail: String::new(),
-        decision: OnceLock::new(),
-    };
-    if let Some(value) = decision {
-        let _ = approval.decision.set(value);
-        if value {
-            let _ = change.applied.set(());
-        }
-    }
-    (change, approval)
+#[derive(Default)]
+pub(in crate::ui) struct Sample {
+    activity: super::actions::Activity,
 }
 
 #[cfg(feature = "storybook")]
-pub(in crate::ui) fn example(ui: &mut egui::Ui, root: Option<u64>, decision: &mut Option<bool>) {
-    let (change, approval) = sample(root, *decision);
-    if let Some(Event::Decide(value)) =
-        change.card(ui, Some(&approval), super::RequestStatus::Pending, None)
-    {
-        *decision = Some(value);
+impl Sample {
+    fn call(&self, root: Option<u64>) -> &ToolCall {
+        self.activity[0].get_or_init(|| {
+            let body = if root.is_some() {
+                "Agreed. Could we also test an empty path so this case stays covered?"
+            } else {
+                concat!(
+                    "Could we check the path before opening the file? ",
+                    "An empty path currently skips the fallback."
+                )
+            };
+            let change = Change {
+                id: "p1".into(),
+                root,
+                previous: None,
+                body: Some(body.into()),
+                edit: std::sync::Mutex::default(),
+                approved_edit: OnceLock::new(),
+                applied: OnceLock::new(),
+                superseded: OnceLock::new(),
+            };
+            let approval = super::Approval {
+                detail: String::new(),
+                decision: OnceLock::new(),
+            };
+            ToolCall {
+                approval: OnceLock::from(approval),
+                review: OnceLock::from(Arc::new(change)),
+                name: "propose_review_comment",
+                status: OnceLock::new(),
+            }
+        })
     }
-    if decision.is_some() && ui.button("Reset").clicked() {
-        *decision = None;
+
+    fn finish(&mut self, ui: &mut egui::Ui) -> bool {
+        let call = self.call(None);
+        let decision = call.approval.get().and_then(|a| a.decision.get());
+        if decision == Some(&true)
+            && let Some(change) = call.review.get()
+        {
+            let _ = change.applied.set(());
+        }
+        if decision.is_some() && ui.button("Reset").clicked() {
+            *self = Self::default();
+            return true;
+        }
+        false
+    }
+
+    pub(in crate::ui) fn example(&mut self, ui: &mut egui::Ui, root: Option<u64>) {
+        let call = self.call(root);
+        if let Some(change) = call.review.get()
+            && let Some(approval) = call.approval.get()
+            && let Some(Event::Decide(value)) =
+                change.card(ui, Some(approval), super::RequestStatus::Pending, None)
+        {
+            let _ = approval.decision.set(value);
+        }
+        self.finish(ui);
     }
 }
 
 #[cfg(feature = "storybook")]
 pub(in crate::ui) fn linked_example(
     ui: &mut egui::Ui,
-    decision: &mut Option<bool>,
+    sample: &mut Sample,
     editor: &mut Option<InlineDraft>,
 ) {
     let mut notes = super::ChatAndNoteState::default();
@@ -519,15 +640,8 @@ pub(in crate::ui) fn linked_example(
     let mut draft = InlineDraft::from_lines("cache.rs", 43, 43, crate::diff::SourceSide::After);
     draft.delivery = Delivery::Ready;
     let anchor = Anchor::capture(&draft, &[]);
-    let activity = super::actions::Activity::default();
-    let (change, approval) = sample(None, *decision);
-    let call = activity[0].get_or_init(|| ToolCall {
-        approval: OnceLock::from(approval),
-        review: OnceLock::from(Arc::new(change)),
-        name: "propose_review_comment",
-        status: OnceLock::new(),
-    });
-    turn.activity = Some(Arc::clone(&activity));
+    sample.call(None);
+    turn.activity = Some(Arc::clone(&sample.activity));
     turn.status = super::RequestStatus::Pending;
     ui.columns(2, |cols| {
         cols[0].monospace("43  let file = File::open(path)?;");
@@ -573,9 +687,7 @@ pub(in crate::ui) fn linked_example(
             *editor = None;
         }
     }
-    *decision = call.approval.get().and_then(|a| a.decision.get().copied());
-    if decision.is_some() && ui.button("Reset").clicked() {
-        *decision = None;
+    if sample.finish(ui) {
         *editor = None;
     }
 }
@@ -693,8 +805,46 @@ mod tests {
         );
     }
 
+    fn edit_in_chat(ctx: &egui::Context, text: &str) {
+        let glyph = kit::phosphor_icon("pencil-simple").unwrap().0;
+        super::super::tests::click(ctx, &format!("{glyph}Edit"));
+        for events in [
+            vec![],
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Paste(text.into()),
+            ],
+        ] {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(500., 640.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    super::super::header(
+                        ui,
+                        crate::ui::tool_dock::ToolDockState::default(),
+                        None,
+                        &mut vec![],
+                    );
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+    }
+
     #[test]
-    fn rejected_update_preserves_the_approved_draft() {
+    fn rejected_update_preserves_the_user_edit_approved_in_chat() {
         let mut draft = InlineDraft::from_lines("main.rs", 3, 4, crate::diff::SourceSide::Before);
         draft.delivery = Delivery::Ready;
         let mut host = Actions {
@@ -755,8 +905,18 @@ mod tests {
                 {
                     assert!(call.review.get().unwrap().applied.get().is_none());
                     let (icon, label) = if decision {
-                        ("check", "Approve")
+                        edit_in_chat(&ctx, "Discard this");
+                        super::super::tests::click(&ctx, "Cancel edit");
+                        assert!(a.decision.get().is_none());
+                        edit_in_chat(&ctx, "Reviewer wording\nSecond line");
+                        assert!(a.decision.get().is_none());
+                        ("check", "Approve edit")
                     } else {
+                        assert_eq!(
+                            call.review.get().unwrap().previous.as_deref(),
+                            Some("Reviewer wording\nSecond line")
+                        );
+                        edit_in_chat(&ctx, "Reject this change");
                         ("x", "Reject")
                     };
                     let glyph = kit::phosphor_icon(icon).unwrap().0;
@@ -792,7 +952,7 @@ mod tests {
             );
         }
         let opened = scope.anchor.draft(&scope.items[0], &[]).unwrap();
-        assert_eq!(opened.body, "Original");
+        assert_eq!(opened.body, "Reviewer wording\nSecond line");
         assert_eq!(opened.source_side, crate::diff::SourceSide::Before);
         assert_eq!(opened.delivery, Delivery::Ready);
     }

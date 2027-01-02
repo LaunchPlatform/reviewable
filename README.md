@@ -97,7 +97,7 @@ These settings apply to additional [lookups](docs/ask-ai.md#review-tools).
 Submitting still shares the question and its attachments.
 
 **Review proposals** defaults to **Ask each time**. Select lines and use **Ask AI**
-to propose a review comment or thread reply. Approve or reject it inline or in
+to propose a review comment or thread reply. Edit, approve or reject it inline or in
 AI chat. Approval saves the wording locally for this session. Choose **Open
 review draft** inline to edit and submit it. See [review tools](docs/ask-ai.md#additional-lookups)
 for listing, updating and deleting proposals.

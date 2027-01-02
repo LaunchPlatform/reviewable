@@ -1,5 +1,6 @@
 use super::{Story, StoryState};
 use crate::ui::ai::models::{ModelRegistry, Removal, Settings};
+use crate::ui::ai::reviews::Sample;
 
 #[derive(Default)]
 pub(super) struct Example(Settings, ModelRegistry);
@@ -94,14 +95,14 @@ pub(super) fn stories() -> Vec<Story> {
             tags: &["ai", "review", "approval"],
             group: "Review proposal",
             name: "New comment",
-            make: || Box::new(ReviewProposal(None, None)),
+            make: || Box::new(ReviewProposal(None, Sample::default())),
         },
         Story {
             folder: "Components/Review",
             tags: &["ai", "review", "approval"],
             group: "Review proposal",
             name: "Reply",
-            make: || Box::new(ReviewProposal(Some(317), None)),
+            make: || Box::new(ReviewProposal(Some(317), Sample::default())),
         },
         Story {
             folder: "Components/Review",
@@ -530,19 +531,19 @@ impl StoryState for ChatPath {
     }
 }
 
-struct ReviewProposal(Option<u64>, Option<bool>);
+struct ReviewProposal(Option<u64>, Sample);
 impl StoryState for ReviewProposal {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.set_max_width(
             ui.available_width()
                 .min(if self.0.is_some() { 320. } else { 520. }),
         );
-        crate::ui::ai::reviews::example(ui, self.0, &mut self.1);
+        self.1.example(ui, self.0);
     }
 }
 
 #[derive(Default)]
-struct LinkedProposal(Option<bool>, Option<crate::shell::InlineDraft>);
+struct LinkedProposal(Sample, Option<crate::shell::InlineDraft>);
 impl StoryState for LinkedProposal {
     fn ui(&mut self, ui: &mut egui::Ui) {
         crate::ui::ai::reviews::linked_example(ui, &mut self.0, &mut self.1);
