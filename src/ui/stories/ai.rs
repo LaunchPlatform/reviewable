@@ -91,7 +91,7 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             folder: "Components/Review",
-            tags: &["ai", "chat", "queue"],
+            tags: &["ai", "chat", "queue", "thinking"],
             group: "Code annotations",
             name: "Collapsed AI annotation while thinking",
             make: || Box::new(super::annotations::tool_dock::AiAnnotationQueue::thinking()),

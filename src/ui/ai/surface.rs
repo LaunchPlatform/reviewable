@@ -1013,7 +1013,15 @@ fn note_header(
     open: &mut Option<(usize, u64)>,
 ) {
     ui.horizontal_wrapped(|ui| {
+        const SPINNER_SIZE: f32 = 16.;
         ui.set_row_height(24.);
+        let right = ui.max_rect().right();
+        if n.collapsed {
+            // Wrap the byline early so the spinner fits beside its last word.
+            ui.set_max_width(
+                (ui.available_width() - ui.spacing().item_spacing.x - SPINNER_SIZE).max(0.),
+            );
+        }
         if n.annotation.is_some() {
             AnnotationKind::Ai.heading(ui, "Local note");
         } else if let Some((i, m)) = turns.first() {
@@ -1027,6 +1035,23 @@ fn note_header(
         } else {
             AnnotationKind::Ai.heading(ui, "Ask AI");
         }
+        if n.collapsed {
+            ui.expand_to_include_x(right);
+            if turns
+                .iter()
+                .any(|(_, m)| m.status == RequestStatus::Pending)
+            {
+                ui.add(
+                    egui::Spinner::new()
+                        .size(SPINNER_SIZE)
+                        .color(AnnotationKind::Ai.color(ui)),
+                )
+                .accessible_name("Thinking")
+                .on_hover_text("Thinking…");
+            } else {
+                ui.allocate_space(egui::Vec2::splat(SPINNER_SIZE));
+            }
+        }
         thread::header_tools(ui, |ui| {
             if widgets::ai_actions(
                 ui,
@@ -1037,24 +1062,6 @@ fn note_header(
             ) {
                 n.editing = true;
                 *focus = Some(n.key);
-            }
-            if n.collapsed {
-                let size = 16.;
-                if turns
-                    .iter()
-                    .any(|(_, m)| m.status == RequestStatus::Pending)
-                {
-                    ui.add(
-                        egui::Spinner::new()
-                            .size(size)
-                            .color(AnnotationKind::Ai.color(ui)),
-                    )
-                    .accessible_name("Thinking")
-                    .on_hover_text("Thinking…");
-                } else {
-                    // Keep wrapped controls at the same height when the reply finishes.
-                    ui.allocate_space(egui::Vec2::splat(size));
-                }
             }
         });
     });
@@ -1113,10 +1120,11 @@ mod tests {
             .iter_mut()
             .map(|m| (0, m))
             .collect();
-        let header = |note: &mut LocalNote, turns: &[(usize, &mut ChatTurn)]| {
+        turns[0].1.model_display_name = "Example Local".into();
+        let header = |width, note: &mut LocalNote, turns: &[(usize, &mut ChatTurn)]| {
             let mut height = 0.;
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                ui.set_width(126.);
+                ui.set_width(width);
                 widgets::style(ui);
                 note_header(
                     ui,
@@ -1129,23 +1137,46 @@ mod tests {
                 height = ui.min_rect().height();
             });
             out.textures_delta.clear();
-            let indicators = out
-                .platform_output
-                .accesskit_update
-                .as_ref()
-                .unwrap()
-                .nodes
+            let nodes = &out.platform_output.accesskit_update.as_ref().unwrap().nodes;
+            let indicators: Vec<_> = nodes
                 .iter()
                 .filter(|(_, node)| node.role() == egui::Role::ProgressIndicator)
-                .count();
-            (indicators, height)
+                .map(|(_, node)| node.bounds().unwrap())
+                .collect();
+            if let [spinner] = indicators.as_slice() {
+                let model = out
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == "Example Local" => Some(
+                            t.galley
+                                .rows
+                                .last()
+                                .unwrap()
+                                .rect()
+                                .translate(t.pos.to_vec2()),
+                        ),
+                        _ => None,
+                    })
+                    .unwrap();
+                let gap = spinner.x0 - f64::from(model.right());
+                assert!(
+                    (0.0..=12.0).contains(&gap)
+                        && (spinner.y0..=spinner.y1).contains(&f64::from(model.center().y)),
+                    "model {model:?}, spinner {spinner:?}"
+                );
+            }
+            (indicators.len(), height)
         };
-        assert_eq!(header(note, &turns).0, 0);
+        assert_eq!(header(780., note, &turns).0, 0);
         note.collapsed = true;
-        let (count, height) = header(note, &turns);
-        assert_eq!(count, 1);
-        turns[1].1.status = RequestStatus::Complete;
-        assert_eq!(header(note, &turns), (0, height));
+        for width in [780., 222., 126.] {
+            turns[1].1.status = RequestStatus::Pending;
+            let (count, height) = header(width, note, &turns);
+            assert_eq!(count, 1);
+            turns[1].1.status = RequestStatus::Complete;
+            assert_eq!(header(width, note, &turns), (0, height));
+        }
     }
 
     #[test]
