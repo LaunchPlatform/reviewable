@@ -1172,7 +1172,7 @@ mod tests {
         assert!(!settings.restoring(0));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn remembered_codex_never_retries_a_temporary_account_with_an_older_login() {
         let Some(root) = super::super::tests::saved_codex_checkout() else {
@@ -1193,7 +1193,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn remembered_codex_refresh_error_survives_worker_exit() {
         let Some(root) = super::super::tests::saved_codex_checkout() else {
@@ -1209,7 +1209,7 @@ mod tests {
         assert!(settings.resume_failed(0));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn remembered_codex_missing_model_fails_instead_of_cancelling() {
         use super::super::{ComposerDraft, RequestStatus, State, live::Response};

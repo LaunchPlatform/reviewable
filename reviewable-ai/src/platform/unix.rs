@@ -182,14 +182,25 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_discovery_searches_homebrew_before_system_directories() {
+        let mut dirs = Vec::new();
+        extend_fallback_dirs(&mut dirs, None);
+        assert_eq!(dirs.first(), Some(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(dirs.contains(&PathBuf::from("/usr/bin")));
+    }
+
     #[test]
     fn nix_codex_finds_its_packaged_sandbox_without_inheriting_path() {
-        let store = tempfile::tempdir().unwrap();
-        let package = store.path().join("hash-codex");
+        let dir = tempfile::tempdir().unwrap();
+        // Launch passes a canonical path, and macOS links its temp directory.
+        let store = dir.path().canonicalize().unwrap();
+        let package = store.join("hash-codex");
         let resources = package.join("codex-resources");
         fs::create_dir_all(&resources).unwrap();
         let binary = package.join("bin/codex");
-        let path = |provider| super::cli_path(provider, &binary, store.path());
+        let path = |provider| super::cli_path(provider, &binary, &store);
         assert_eq!(path(CliProvider::Codex), "/usr/bin:/bin");
         fs::write(resources.join("bwrap"), b"fixture").unwrap();
         assert_eq!(
@@ -202,7 +213,7 @@ mod tests {
             "/usr/bin:/bin"
         );
         fs::remove_file(resources.join("bwrap")).unwrap();
-        let tools = store.path().join("hash-bubblewrap/bin");
+        let tools = store.join("hash-bubblewrap/bin");
         fs::create_dir_all(&tools).unwrap();
         fs::write(tools.join("bwrap"), b"fixture").unwrap();
         symlink(tools.join("bwrap"), resources.join("bwrap")).unwrap();

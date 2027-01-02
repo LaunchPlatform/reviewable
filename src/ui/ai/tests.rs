@@ -3016,13 +3016,13 @@ fn removing_a_quote_keeps_the_typed_question() {
 
 // A stale CLI is a deterministic failure if startup attempts a resume. Isolate
 // the approval directory in a child so the test never touches the user's login.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn saved_codex_checkout() -> Option<reviewable_ai::installation::Checkout> {
     const CHILD: &str = "REVIEWABLE_TEST_LAZY_CODEX";
     let Some(root) = std::env::var_os(CHILD) else {
         let data = tempfile::tempdir().unwrap();
         let checkout = tempfile::tempdir().unwrap();
-        let approvals = data.path().join("reviewable/cli-approvals");
+        let approvals = crate::diagnostics::capture::approvals_in(data.path());
         std::fs::create_dir_all(&approvals).unwrap();
         let mut file = tempfile::NamedTempFile::new_in(&approvals).unwrap();
         std::io::Write::write_all(&mut file, br#"{"provider":"codex","entry":"/missing/codex","target":"/missing/codex","identity":[0,0,0,0],"login":"fixture"}"#).unwrap();
@@ -3032,6 +3032,7 @@ pub(super) fn saved_codex_checkout() -> Option<reviewable_ai::installation::Chec
             .arg(std::thread::current().name().unwrap())
             .env(CHILD, checkout.path())
             .env("XDG_DATA_HOME", data.path())
+            .env("HOME", data.path())
             .status()
             .unwrap();
         assert!(result.success(), "isolated Codex test failed");
@@ -3040,7 +3041,7 @@ pub(super) fn saved_codex_checkout() -> Option<reviewable_ai::installation::Chec
     Some(std::path::Path::new(&root).into())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn remembered_codex_is_selectable_before_verification() {
     let Some(_) = saved_codex_checkout() else {

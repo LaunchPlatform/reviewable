@@ -131,6 +131,30 @@ jobs:
             exit 1
           fi
 
+  test-macos:
+    name: Test macOS AI providers
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        run: |
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-test-macos
+
+      - name: Clippy (reviewable-ai)
+        run: cargo clippy -p reviewable-ai --all-targets --locked -- -D warnings
+
+      - name: Test (reviewable-ai)
+        run: cargo test -p reviewable-ai --locked
+
   doc:
     name: Rustdoc
     runs-on: ubuntu-24.04
