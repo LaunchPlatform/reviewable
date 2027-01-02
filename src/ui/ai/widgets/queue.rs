@@ -1,4 +1,5 @@
 use super::{Align, HoverActions, Layout, ScrollArea, Ui, action_label, kit};
+use crate::ui::inline_annotations::thread;
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) enum QueueAction {
@@ -71,12 +72,14 @@ fn editor(ui: &mut Ui, id: u64, value: &mut String) -> Option<QueueAction> {
     let response = ui.add(
         egui::TextEdit::multiline(value)
             .id_salt(("queued-edit", id))
+            .return_key(thread::AI_NEWLINE)
             .desired_rows(2)
             .desired_width(f32::INFINITY),
     );
+    let shortcut = thread::ask_shortcut(ui, &response);
     ui.horizontal(|ui| {
         let valid = !value.trim().is_empty() && value.len() <= super::super::live::MAX;
-        if ui.add_enabled(valid, kit::button("Save")).clicked() {
+        if ui.add_enabled(valid, kit::button("Save")).clicked() || (valid && shortcut) {
             action = Some(QueueAction::Save(id));
         }
         if ui.add(kit::button("Discard edit")).clicked()
