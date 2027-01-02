@@ -426,65 +426,59 @@ pub(super) fn composer(
     } else {
         "Leave a review comment…"
     };
-    let action = Frame::new()
-        .fill(ui.visuals().text_edit_bg_color())
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(6)
-        .inner_margin(8)
-        .show(ui, |ui| {
-            if ask || draft.delivery != Delivery::Unavailable {
-                text_field(ui, draft, id, hint);
-                // The opening gutter click and mode buttons are both outside TextEdit.
-                if opening || selected {
-                    ui.memory_mut(|m| m.request_focus(id));
-                }
+    let action = thread::composer_frame(ui, |ui| {
+        if ask || draft.delivery != Delivery::Unavailable {
+            text_field(ui, &mut draft.body, id, hint, 52.);
+            // The opening gutter click and mode buttons are both outside TextEdit.
+            if opening || selected {
+                ui.memory_mut(|m| m.request_focus(id));
             }
-            ui.horizontal_wrapped(|ui| {
-                if draft.confirming {
-                    ui.strong("Discard draft?");
-                    if ui.add(kit::button("Keep editing")).clicked() || escape {
-                        draft.confirming = false;
-                        *focus = true;
-                    } else if ui.add(kit::button("Discard changes")).clicked() {
-                        return Some(Action::Discard);
-                    }
-                    return None;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if draft.confirming {
+                ui.strong("Discard draft?");
+                if ui.add(kit::button("Keep editing")).clicked() || escape {
+                    draft.confirming = false;
+                    *focus = true;
+                } else if ui.add(kit::button("Discard changes")).clicked() {
+                    return Some(Action::Discard);
                 }
-                if discard || escape {
-                    if !draft.has_text() {
-                        return Some(Action::Discard);
-                    }
-                    draft.confirming = true;
-                    return None;
+                return None;
+            }
+            if discard || escape {
+                if !draft.has_text() {
+                    return Some(Action::Discard);
                 }
-                if ask {
-                    if super::ai::ask(ui, draft, submit.map(|_| ()), comments) {
-                        return Some(Action::Asked);
-                    }
-                    return None;
+                draft.confirming = true;
+                return None;
+            }
+            if ask {
+                if super::ai::ask(ui, draft, submit.map(|_| ()), comments) {
+                    return Some(Action::Asked);
                 }
-                if draft.delivery == Delivery::Unavailable {
-                    ui.weak("Open the full GitHub PR diff to comment.");
-                    return None;
-                }
-                let ready = if !matches!(status, RangeStatus::Inline | RangeStatus::File)
-                    || draft.body.trim().is_empty()
-                {
-                    kit::Readiness::Empty
-                } else {
-                    kit::Readiness::Ready
-                };
-                let label = if reply { "Reply now" } else { "Comment now" };
-                let action = thread::actions(ui, label, ready, posting);
-                if matches!(ready, kit::Readiness::Ready) {
-                    submit.or(action)
-                } else {
-                    action
-                }
-            })
-            .inner
+                return None;
+            }
+            if draft.delivery == Delivery::Unavailable {
+                ui.weak("Open the full GitHub PR diff to comment.");
+                return None;
+            }
+            let ready = if !matches!(status, RangeStatus::Inline | RangeStatus::File)
+                || draft.body.trim().is_empty()
+            {
+                kit::Readiness::Empty
+            } else {
+                kit::Readiness::Ready
+            };
+            let label = if reply { "Reply now" } else { "Comment now" };
+            let action = thread::actions(ui, label, ready, posting);
+            if matches!(ready, kit::Readiness::Ready) {
+                submit.or(action)
+            } else {
+                action
+            }
         })
-        .inner;
+        .inner
+    });
     // A forced fallback or a thread reply isn't a choice between modes.
     if !reply
         && (selected
@@ -686,13 +680,19 @@ fn edit(ui: &mut Ui, state: &mut InlineAnnotationUi<'_>) {
     }
 }
 
-fn text_field(ui: &mut Ui, draft: &mut InlineDraft, id: egui::Id, hint: &str) {
+pub(super) fn text_field(
+    ui: &mut Ui,
+    body: &mut String,
+    id: egui::Id,
+    hint: &str,
+    max_height: f32,
+) {
     egui::ScrollArea::vertical()
         .id_salt(("body", id))
-        .max_height(52.)
+        .max_height(max_height)
         .show(ui, |ui| {
             ui.add(
-                egui::TextEdit::multiline(&mut draft.body)
+                egui::TextEdit::multiline(body)
                     .id(id)
                     .hint_text(hint)
                     .frame(Frame::NONE)

@@ -451,51 +451,63 @@ pub(in crate::ui) fn composer_with_header<R>(
     header: impl FnOnce(&mut Ui),
     actions: impl FnOnce(&mut Ui, Readiness) -> R,
 ) -> (egui::Response, R) {
+    composer_frame(ui, |ui| {
+        header(ui);
+        let input = egui::TextEdit::multiline(draft)
+            .frame(Frame::NONE)
+            .desired_width(f32::INFINITY)
+            .desired_rows(2);
+        let edit = match mode {
+            InputMode::Ai(hint) => {
+                let input = input.return_key(AI_NEWLINE);
+                egui::ScrollArea::vertical()
+                    .id_salt("ai-input")
+                    .max_height(120.)
+                    .show(ui, |ui| ui.add(input.hint_text(hint)))
+                    .inner
+            }
+            #[cfg(feature = "storybook")]
+            InputMode::New(hint) => ui.add(input.hint_text(hint)),
+            InputMode::Edit { id, .. } => {
+                let filter = egui::EventFilter {
+                    escape: true,
+                    ..input.get_event_filter()
+                };
+                let input = input.id(id).event_filter(filter).hint_text("Edit comment…");
+                egui::ScrollArea::vertical()
+                    .id_salt(("body", id))
+                    .max_height(120.)
+                    .show(ui, |ui| ui.add(input))
+                    .inner
+            }
+        };
+        let ready = if draft.trim().is_empty()
+            || matches!(mode, InputMode::Edit { original, .. } if draft == original)
+        {
+            Readiness::Empty
+        } else {
+            Readiness::Ready
+        };
+        (edit, ui.horizontal(|ui| actions(ui, ready)).inner)
+    })
+}
+
+pub(in crate::ui) fn composer_frame<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
         .fill(ui.visuals().text_edit_bg_color())
         .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
         .corner_radius(6)
         .inner_margin(8)
-        .show(ui, |ui| {
-            header(ui);
-            let input = egui::TextEdit::multiline(draft)
-                .frame(Frame::NONE)
-                .desired_width(f32::INFINITY)
-                .desired_rows(2);
-            let edit = match mode {
-                InputMode::Ai(hint) => {
-                    let input = input.return_key(AI_NEWLINE);
-                    egui::ScrollArea::vertical()
-                        .id_salt("ai-input")
-                        .max_height(120.)
-                        .show(ui, |ui| ui.add(input.hint_text(hint)))
-                        .inner
-                }
-                #[cfg(feature = "storybook")]
-                InputMode::New(hint) => ui.add(input.hint_text(hint)),
-                InputMode::Edit { id, .. } => {
-                    let filter = egui::EventFilter {
-                        escape: true,
-                        ..input.get_event_filter()
-                    };
-                    let input = input.id(id).event_filter(filter).hint_text("Edit comment…");
-                    egui::ScrollArea::vertical()
-                        .id_salt(("body", id))
-                        .max_height(120.)
-                        .show(ui, |ui| ui.add(input))
-                        .inner
-                }
-            };
-            let ready = if draft.trim().is_empty()
-                || matches!(mode, InputMode::Edit { original, .. } if draft == original)
-            {
-                Readiness::Empty
-            } else {
-                Readiness::Ready
-            };
-            (edit, ui.horizontal(|ui| actions(ui, ready)).inner)
-        })
+        .show(ui, content)
         .inner
+}
+
+pub(in crate::ui) fn action_row<R>(ui: &mut Ui, actions: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.with_layout(
+        Layout::right_to_left(Align::Center).with_main_wrap(true),
+        actions,
+    )
+    .inner
 }
 
 pub(in crate::ui) fn actions(
@@ -504,40 +516,36 @@ pub(in crate::ui) fn actions(
     ready: Readiness,
     posting: super::Posting,
 ) -> Option<super::Action> {
-    ui.with_layout(
-        Layout::right_to_left(Align::Center).with_main_wrap(true),
-        |ui| {
-            if posting == super::Posting::PendingOrImmediate
-                && primary(ui, "plus", "Add to review", ready)
-            {
-                return Some(super::Action::AddToPendingReview);
-            }
-            let fill = if ui.visuals().dark_mode {
-                Color32::from_rgb(36, 62, 91)
-            } else {
-                Color32::from_rgb(221, 237, 255)
-            };
-            let direct = egui::Button::new(action_label(
-                ui,
-                "paper-plane-tilt",
-                single,
-                ui.visuals().strong_text_color(),
-            ))
-            .min_size(egui::vec2(84., 26.));
-            if ui
-                .add_enabled(
-                    matches!(ready, Readiness::Ready),
-                    kit::filled_button(direct, fill),
-                )
-                .accessible_name(single)
-                .clicked()
-            {
-                return Some(super::Action::PublishNow);
-            }
-            None
-        },
-    )
-    .inner
+    action_row(ui, |ui| {
+        if posting == super::Posting::PendingOrImmediate
+            && primary(ui, "plus", "Add to review", ready)
+        {
+            return Some(super::Action::AddToPendingReview);
+        }
+        let fill = if ui.visuals().dark_mode {
+            Color32::from_rgb(36, 62, 91)
+        } else {
+            Color32::from_rgb(221, 237, 255)
+        };
+        let direct = egui::Button::new(action_label(
+            ui,
+            "paper-plane-tilt",
+            single,
+            ui.visuals().strong_text_color(),
+        ))
+        .min_size(egui::vec2(84., 26.));
+        if ui
+            .add_enabled(
+                matches!(ready, Readiness::Ready),
+                kit::filled_button(direct, fill),
+            )
+            .accessible_name(single)
+            .clicked()
+        {
+            return Some(super::Action::PublishNow);
+        }
+        None
+    })
 }
 pub(in crate::ui) fn green(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {

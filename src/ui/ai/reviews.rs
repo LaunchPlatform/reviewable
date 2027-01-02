@@ -5,6 +5,7 @@ use super::{
     actions::{Actions, DENIED, INVALID, definition, field},
 };
 use crate::shell::{Delivery, InlineDraft, ReviewComment};
+use crate::ui::inline_annotations::{self, thread};
 use crate::ui::kit::{self, AnnotationKind};
 use reviewable_ai::provider::{Permission, Result, tools::Outcome};
 use serde_json::{Value, json};
@@ -99,7 +100,6 @@ pub(in crate::ui) struct Change {
 struct Edit {
     opened: u64,
     text: String,
-    focus: Option<egui::Id>,
 }
 
 fn valid_body(text: &str) -> bool {
@@ -328,86 +328,66 @@ enum Handoff {
 impl Change {
     fn confirm(&self, ui: &mut egui::Ui) -> Option<Event> {
         let mut edit = self.edit.try_lock().ok()?;
-        let field = ui.make_persistent_id("review-wording");
         let mut valid = true;
-        if let Some(draft) = edit.as_mut() {
-            let input = ui.add(
-                egui::TextEdit::multiline(&mut draft.text)
-                    // Keep undo history local to this opening of the editor.
-                    .id(field.with(draft.opened))
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY),
-            );
-            if draft.focus == Some(field) {
-                input.request_focus();
-                draft.focus = None;
-            }
-            valid = valid_body(&draft.text);
-            if !valid {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    "Enter a comment of up to 4096 bytes without unsupported control characters.",
-                );
-            }
-        } else if let Some(text) = &self.body {
-            crate::ui::inline_annotations::thread::body_text(ui, text);
-        }
-        ui.weak("Local only · Approval won’t post to GitHub");
-        ui.horizontal_wrapped(|ui| {
-            let label = if edit.is_some() {
-                "Approve edit"
-            } else {
-                "Approve"
-            };
-            let ready = if valid {
-                kit::Readiness::Ready
-            } else {
-                kit::Readiness::Empty
-            };
-            if kit::primary(ui, "check", label, ready) {
-                if let Some(draft) = edit.take() {
-                    let _ = self.approved_edit.set(draft.text);
+        let mut changed = false;
+        let mut cancel = false;
+        let event = thread::composer_frame(ui, |ui| {
+            if let Some(original) = &self.body {
+                let draft = edit.get_or_insert_with(|| Edit {
+                    opened: ui.ctx().cumulative_frame_nr(),
+                    text: original.clone(),
+                });
+                let id = ui.make_persistent_id(("proposal", draft.opened));
+                let focused = ui.is_enabled() && ui.memory(|m| m.has_focus(id));
+                cancel = focused
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                inline_annotations::text_field(ui, &mut draft.text, id, "Edit comment…", 120.);
+                changed = &draft.text != original;
+                valid = valid_body(&draft.text);
+                if !valid {
+                    ui.colored_label(ui.visuals().warn_fg_color,
+                        "Enter a comment of up to 4096 bytes without unsupported control characters.");
                 }
-                return Some(Event::Decide(true));
             }
-            if let Some(text) = &self.body {
-                if edit.is_some() {
-                    if ui.add(kit::button("Cancel edit")).clicked() {
-                        *edit = None;
-                        ui.ctx().request_repaint();
+            ui.horizontal_wrapped(|ui| {
+                thread::action_row(ui, |ui| {
+                    let label = if changed { "Approve edit" } else { "Approve" };
+                    let ready = if valid {
+                        kit::Readiness::Ready
+                    } else {
+                        kit::Readiness::Empty
+                    };
+                    if kit::primary(ui, "check", label, ready) {
+                        if changed && let Some(draft) = edit.take() {
+                            let _ = self.approved_edit.set(draft.text);
+                        }
+                        return Some(Event::Decide(true));
                     }
-                } else if ui
-                    .add(kit::button(kit::action_label(
-                        ui,
-                        "pencil-simple",
-                        "Edit",
-                        ui.visuals().text_color(),
-                    )))
-                    .clicked()
-                {
-                    *edit = Some(Edit {
-                        opened: ui.ctx().cumulative_frame_nr(),
-                        text: text.clone(),
-                        focus: Some(field),
-                    });
-                    ui.ctx().request_repaint();
-                }
-            }
-            if ui
-                .add(kit::button(kit::action_label(
-                    ui,
-                    "x",
-                    "Reject",
-                    ui.visuals().text_color(),
-                )))
-                .clicked()
-            {
-                *edit = None;
-                return Some(Event::Decide(false));
-            }
-            None
-        })
-        .inner
+                    if ui
+                        .add(kit::button(kit::action_label(
+                            ui,
+                            "x",
+                            "Reject",
+                            ui.visuals().text_color(),
+                        )))
+                        .clicked()
+                    {
+                        return Some(Event::Decide(false));
+                    }
+                    if changed && ui.add(kit::button("Cancel edit")).clicked() {
+                        cancel = true;
+                    }
+                    None
+                })
+            })
+            .inner
+        });
+        if cancel || event.is_some() {
+            *edit = None;
+            ui.ctx().request_repaint();
+        }
+        ui.weak("Approval saves locally. Nothing is posted.");
+        event
     }
 
     fn card(
@@ -418,73 +398,82 @@ impl Change {
         editor: Option<Handoff>,
     ) -> Option<Event> {
         let pending = status == super::RequestStatus::Pending;
-        let title = match (&self.previous, &self.body, self.root) {
-            (_, None, _) => "Delete review proposal?",
-            (Some(_), _, _) => "Update review proposal",
-            (_, _, Some(_)) => "Proposed review reply",
-            _ => "Proposed review comment",
-        };
-        AnnotationKind::Review
-            .frame(ui)
-            .show(ui, |ui| {
+        thread::annotation(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let title = if self.body.is_none() {
+                    "Delete proposal?"
+                } else if self.root.is_some() {
+                    "Reply"
+                } else {
+                    crate::shell::ComposerMode::ReviewComment.label()
+                };
                 AnnotationKind::Review.heading(ui, title);
                 if let Some(root) = self.root {
-                    ui.weak(format!("Reply to comment #{root}"));
+                    ui.weak(format!("#{root}"));
                 }
-                if let Some(old) = &self.previous {
-                    if self.body.is_some() {
-                        ui.weak("Current");
-                    }
-                    crate::ui::inline_annotations::thread::body_text(ui, old);
-                    if self.body.is_some() {
-                        ui.strong("Proposed");
-                    }
-                }
-                if pending && decision.is_some_and(|a| a.decision.get().is_none()) {
-                    return self.confirm(ui);
-                }
-                // An approval may expire while the reviewer is still typing.
-                if !pending
-                    && let Ok(edit) = self.edit.try_lock()
-                    && let Some(draft) = edit.as_ref()
-                {
-                    ui.weak("Edit not applied");
-                    crate::ui::inline_annotations::thread::body_text(ui, &draft.text);
-                    if ui.add(kit::button("Copy edit")).clicked() {
-                        ui.ctx().copy_text(draft.text.clone());
-                    }
-                    return None;
-                }
-                if let Some(text) = self.wording() {
-                    crate::ui::inline_annotations::thread::body_text(ui, text);
-                }
-                if self.active() {
-                    ui.weak("Saved locally · Not posted");
-                    if let Some(handoff) = editor {
-                        let (label, event) = match handoff {
-                            Handoff::Draft => ("Open review draft", Event::Draft),
-                            Handoff::Copy => ("Copy wording", Event::Copy),
-                        };
-                        if ui.add(kit::button(label)).clicked() {
-                            return Some(event);
-                        }
-                    }
-                } else if self.applied.get().is_some() {
-                    ui.weak(if self.body.is_none() {
-                        "Deleted locally"
+                AnnotationKind::Ai.heading(
+                    ui,
+                    if self.previous.is_some() && self.body.is_some() {
+                        "AI revision"
                     } else {
-                        "Superseded"
-                    });
-                } else if let Some(approval) = decision
-                    && approval.decision.get() == Some(&false)
-                {
-                    ui.weak("Rejected");
-                } else {
-                    ui.weak(if pending { "Saving…" } else { "Not applied" });
+                        "AI proposal"
+                    },
+                );
+            });
+            if let Some(old) = &self.previous {
+                if self.body.is_some() {
+                    ui.weak("Current");
                 }
-                None
-            })
-            .inner
+                thread::review_text(ui, old);
+                if self.body.is_some() {
+                    ui.strong("Proposed");
+                }
+            }
+            if pending && decision.is_some_and(|a| a.decision.get().is_none()) {
+                return self.confirm(ui);
+            }
+            // An approval may expire while the reviewer is still typing.
+            if !pending
+                && let Ok(edit) = self.edit.try_lock()
+                && let Some(draft) = edit.as_ref()
+                && self.body.as_ref() != Some(&draft.text)
+            {
+                ui.weak("Edit not applied");
+                thread::review_text(ui, &draft.text);
+                if ui.add(kit::button("Copy edit")).clicked() {
+                    ui.ctx().copy_text(draft.text.clone());
+                }
+                return None;
+            }
+            if let Some(text) = self.wording() {
+                thread::review_text(ui, text);
+            }
+            if self.active() {
+                ui.weak("Saved locally · Not posted");
+                if let Some(handoff) = editor {
+                    let (label, event) = match handoff {
+                        Handoff::Draft => ("Open review draft", Event::Draft),
+                        Handoff::Copy => ("Copy wording", Event::Copy),
+                    };
+                    if ui.add(kit::button(label)).clicked() {
+                        return Some(event);
+                    }
+                }
+            } else if self.applied.get().is_some() {
+                ui.weak(if self.body.is_none() {
+                    "Deleted locally"
+                } else {
+                    "Superseded"
+                });
+            } else if let Some(approval) = decision
+                && approval.decision.get() == Some(&false)
+            {
+                ui.weak("Rejected");
+            } else {
+                ui.weak(if pending { "Saving…" } else { "Not applied" });
+            }
+            None
+        })
     }
 }
 
@@ -841,12 +830,6 @@ mod tests {
         }
     }
 
-    fn open_editor(ctx: &egui::Context) {
-        let glyph = kit::phosphor_icon("pencil-simple").unwrap().0;
-        super::super::tests::click(ctx, &format!("{glyph}Edit"));
-        editor_frame(ctx, vec![]);
-    }
-
     fn replace_text(ctx: &egui::Context, text: &str) {
         editor_frame(
             ctx,
@@ -916,12 +899,12 @@ mod tests {
                 {
                     assert!(call.review.get().unwrap().applied.get().is_none());
                     let (icon, label) = if decision {
-                        open_editor(&ctx);
+                        super::super::tests::click(&ctx, "Original");
                         replace_text(&ctx, "Discard this");
                         editor_frame(&ctx, vec![]);
                         super::super::tests::click(&ctx, "Cancel edit");
                         assert!(a.decision.get().is_none());
-                        open_editor(&ctx);
+                        super::super::tests::click(&ctx, "Original");
                         editor_frame(&ctx, vec![shortcut(egui::Key::Z)]);
                         {
                             let edit = call.review.get().unwrap().edit.lock().unwrap();
@@ -935,7 +918,7 @@ mod tests {
                             call.review.get().unwrap().previous.as_deref(),
                             Some("Reviewer wording\nSecond line")
                         );
-                        open_editor(&ctx);
+                        super::super::tests::click(&ctx, "Edited");
                         replace_text(&ctx, "Reject this change");
                         ("x", "Reject")
                     };

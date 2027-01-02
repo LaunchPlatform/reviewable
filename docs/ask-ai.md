@@ -82,8 +82,8 @@ to request a new review comment or a reply. For a reply, select lines overlappin
 one open, published thread, or specify its root GitHub comment ID. Include the
 context you want the model to use. These tools do not read the discussion.
 
-The same proposal appears inline and in AI chat. Choose **Edit** in either
-view to revise a pending comment or reply. Both views share your changes.
+The same proposal appears inline and in AI chat. Edit a pending comment or
+reply directly in the review composer in either view. Both views share your changes.
 **Cancel edit** restores the agent’s wording. **Approve edit** saves your
 version locally. **Approve** accepts the original wording. **Reject** leaves any earlier wording intact. **Open review draft**
 copies approved wording into the inline editor when it is free. Review and submit
