@@ -1,9 +1,14 @@
-//! Where the folder picker starts and what it lists. The window is `ui::folder_picker`.
+//! Where the folder picker starts, what it lists and the state behind its window.
+//! The window is `ui::folder_picker`.
+
+mod host;
 
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+
+pub(in crate::ui) use host::FolderPicker;
 
 /// Maximum number of child folders collected per directory listing.
 const MAX_CHILD_DIRS: usize = 400;
@@ -11,7 +16,7 @@ const MAX_CHILD_DIRS: usize = 400;
 /// Emit a progress detail update every this many discovered subdirectories.
 const PROGRESS_STEP: usize = 50;
 
-pub(super) fn browse_start(text: &str) -> PathBuf {
+fn browse_start(text: &str) -> PathBuf {
     let entered = PathBuf::from(text.trim());
     if entered.is_dir() {
         entered
@@ -22,7 +27,7 @@ pub(super) fn browse_start(text: &str) -> PathBuf {
     }
 }
 
-pub(super) fn home_dir() -> PathBuf {
+fn home_dir() -> PathBuf {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
@@ -30,16 +35,12 @@ pub(super) fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-pub(super) enum ChildDirsOutcome {
+enum ChildDirsOutcome {
     Ready(Result<Vec<PathBuf>, String>),
     Cancelled,
 }
 
-pub(super) fn child_dirs_cancellable<F>(
-    path: &Path,
-    cancel: &AtomicBool,
-    mut report: F,
-) -> ChildDirsOutcome
+fn child_dirs_cancellable<F>(path: &Path, cancel: &AtomicBool, mut report: F) -> ChildDirsOutcome
 where
     F: FnMut(String),
 {
@@ -81,7 +82,7 @@ where
 }
 
 #[cfg(test)]
-pub(super) fn child_dirs(path: &Path) -> Result<Vec<PathBuf>, String> {
+fn child_dirs(path: &Path) -> Result<Vec<PathBuf>, String> {
     let cancel = AtomicBool::new(false);
     match child_dirs_cancellable(path, &cancel, |_| {}) {
         ChildDirsOutcome::Ready(result) => result,
@@ -90,7 +91,7 @@ pub(super) fn child_dirs(path: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// What the background folder-picker worker should resolve and list.
-pub(super) enum PickerTarget {
+enum PickerTarget {
     /// Resolve the starting directory from user input off-thread via [`browse_start`].
     FromInput(String),
     /// List a specific directory path.
@@ -98,13 +99,13 @@ pub(super) enum PickerTarget {
 }
 
 /// Result of a background folder-picker listing job.
-pub(super) enum PickerOutcome {
+enum PickerOutcome {
     Ready(FolderBrowse),
     Cancelled,
 }
 
 /// Resolves `target` and lists its child folders while checking `cancel` cooperatively.
-pub(super) fn load_folder_listing_with_progress<F>(
+fn load_folder_listing_with_progress<F>(
     target: &PickerTarget,
     cancel: &AtomicBool,
     mut report: F,

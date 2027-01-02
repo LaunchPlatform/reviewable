@@ -1142,7 +1142,7 @@ impl crate::ui::ReviewApp {
         // A field, popup or mode change cancels an incomplete z chord.
         let mut pan = std::mem::take(&mut self.pan_keys);
         if self.session.is_none()
-            || self.picker.is_some()
+            || self.picker.is_open()
             || self.command_panel.is_open()
             || egui::Popup::is_any_open(ctx)
             || ctx.egui_wants_keyboard_input()
@@ -4362,13 +4362,9 @@ mod tests {
         app.about = crate::ui::AboutState::Open;
         assert!(!visible(&mut app, 0.2));
         app.about = crate::ui::AboutState::Closed;
-        app.picker = Some(crate::ui::PickerState {
-            input: crate::ui::folder_picker::Input::default(),
-            browse: None,
-            pending_label: String::new(),
-        });
+        app.picker.show_fixture(None);
         assert!(!visible(&mut app, 0.3));
-        app.picker = None;
+        app.picker.close();
         assert!(visible(&mut app, 0.4));
     }
 

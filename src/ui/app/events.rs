@@ -11,8 +11,6 @@ use crate::diff::UnifiedModel;
 use crate::shell::file_click_opens_new_tab;
 use crate::ui::Cmd;
 use crate::ui::Hover;
-use crate::ui::PickerState;
-use crate::ui::PickerWait;
 use crate::ui::ProjectSearchCmd;
 use crate::ui::RepositorySession;
 use crate::ui::SourceDocument;
@@ -25,9 +23,6 @@ use crate::ui::cli_install::CliProgressView;
 use crate::ui::drop_overlay::DropOverlayProps;
 use crate::ui::drop_overlay::DropPreview;
 use crate::ui::folder_picker::FolderPickerEvent;
-use crate::ui::folder_picker::FolderPickerFolder;
-use crate::ui::folder_picker::FolderPickerLoading;
-use crate::ui::folder_picker::FolderPickerProps;
 use crate::ui::hover_toolbar::HoverToolbarEvent;
 use crate::ui::hover_toolbar::HoverToolbarProps;
 use crate::ui::inspection::InspectionEvent;
@@ -189,30 +184,14 @@ pub(super) fn dependency_action(
 /// Draws the open folder picker. Its listing is loaded on a background thread.
 pub(in crate::ui) fn folder_picker(
     ui: &egui::Ui,
-    picker: Option<&mut PickerState>,
-    wait: Option<&PickerWait>,
+    picker: &mut super::FolderPicker,
     delay: std::time::Duration,
     cmds: &mut Vec<Cmd>,
 ) {
-    let Some(picker) = picker else {
+    let Some((props, input)) = picker.view(delay) else {
         return;
     };
-    let props = FolderPickerProps {
-        folder: picker.browse.as_ref().map(|browse| FolderPickerFolder {
-            current: &browse.dir,
-            repositories: &browse.repositories,
-            places: &browse.places,
-            listing: &browse.listing,
-        }),
-        pending_label: &picker.pending_label,
-        loading: wait
-            .filter(|wait| wait.started_at.elapsed() >= delay)
-            .map(|wait| FolderPickerLoading {
-                title: wait.title,
-                detail: &wait.detail,
-            }),
-    };
-    let Some(event) = crate::ui::folder_picker::show(ui, &props, &mut picker.input) else {
+    let Some(event) = crate::ui::folder_picker::show(ui, &props, input) else {
         return;
     };
     cmds.push(Cmd::Picker(match event {
@@ -1143,7 +1122,7 @@ impl crate::ui::ReviewApp {
     pub(super) fn menu_shortcuts(&mut self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
         use crate::ui::project_menu::{Edit, Event, View, take_key};
         use egui::{Key, Modifiers};
-        if self.picker.is_some()
+        if self.picker.is_open()
             || self.command_panel.is_open()
             || egui::Popup::is_any_open(ctx)
             || self.tool_dock.expanded

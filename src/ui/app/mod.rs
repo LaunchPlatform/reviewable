@@ -51,7 +51,7 @@ pub(in crate::ui) use settings::Preferences;
 pub(super) use jobs::ViewLoadMode;
 pub(super) use local_inline_drafts::LocalInlineDrafts;
 pub(super) use nav::DeferredNavLoad;
-pub(super) use picker::FolderBrowse;
+pub(super) use picker::FolderPicker;
 pub(super) use session::ReloadCommits;
 pub(super) use session::RestoreCompareRequest;
 pub(super) use session::RestoreJobRequest;
@@ -120,9 +120,7 @@ impl super::ReviewApp {
             diff_mode: DiffMode::Unified,
             tool_dock: super::tool_dock::ToolDockState::default(),
             jump: None,
-            picker: None,
-            picker_wait: None,
-            picker_generation: 0,
+            picker: FolderPicker::new(std::sync::Arc::clone(&repaint_lock)),
             about: super::AboutState::Closed,
             github: github::Connection::default(),
             cli: super::CliState::default(),
@@ -240,7 +238,7 @@ impl super::ReviewApp {
             review: self.in_review(),
             nav: self.nav_mode,
         };
-        let initial = (self.picker.is_none()
+        let initial = (!self.picker.is_open()
             && !self.command_panel.is_open()
             && self.about == super::AboutState::Closed
             && !egui::Popup::is_any_open(ui.ctx())
@@ -365,7 +363,7 @@ impl super::ReviewApp {
         let delay = self.progress_show_delay();
         let started_times = [
             self.open_wait.as_ref().map(|wait| wait.started_at),
-            self.picker_wait.as_ref().map(|wait| wait.started_at),
+            self.picker.load_started_at(),
             self.view_wait.as_ref().map(|wait| wait.started_at),
             self.git_wait.as_ref().map(|wait| wait.started_at),
             self.cli_wait.as_ref().map(|wait| wait.started_at),
@@ -1505,13 +1503,7 @@ impl super::ReviewApp {
         if self.internal_page().is_none() {
             self.finish_code_interactions(ui, hit, open_path, cmds);
         }
-        events::folder_picker(
-            ui,
-            self.picker.as_mut(),
-            self.picker_wait.as_ref(),
-            self.progress_show_delay,
-            cmds,
-        );
+        events::folder_picker(ui, &mut self.picker, self.progress_show_delay, cmds);
         if self.about == super::AboutState::Open {
             events::about_window(ui, cmds);
         }
@@ -1788,7 +1780,9 @@ impl super::ReviewApp {
         {
             self.navigate_patch(request);
         }
-        self.poll_picker(ctx);
+        if let Err(message) = self.picker.poll(ctx) {
+            self.error = Some(message);
+        }
         self.poll_trust(ctx);
         self.poll_search(ctx);
         self.poll_hover_probe(ctx);
@@ -1957,7 +1951,7 @@ impl super::ReviewApp {
             } else {
                 area
             };
-            if self.picker.is_none() && self.about == super::AboutState::Closed {
+            if !self.picker.is_open() && self.about == super::AboutState::Closed {
                 events::document_modes(ui, anchor, self, &mut cmds);
                 map_area.max.y -= super::document_modes::HEIGHT;
             }
@@ -1992,7 +1986,7 @@ impl super::ReviewApp {
     }
 
     fn project_shortcuts(&self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
-        if self.picker.is_none() && !self.command_panel.is_open() {
+        if !self.picker.is_open() && !self.command_panel.is_open() {
             Self::take_settings_shortcut(ctx, cmds);
             if !ctx.any_popup_open() {
                 ctx.input_mut(|input| {
@@ -3361,7 +3355,6 @@ mod drag_and_drop_tests {
     use crate::test_support::git;
     use crate::ui::ReviewApp;
     use crate::ui::SourceDocument;
-    use crate::ui::app::FolderBrowse;
 
     #[derive(Debug)]
     struct TestDroppedFile(PathBuf);
@@ -3525,11 +3518,7 @@ mod drag_and_drop_tests {
         let repo = make_repo("dnd-open");
         let ctx = egui::Context::default();
         let mut app = ReviewApp::new(None);
-        app.picker = Some(crate::ui::PickerState {
-            input: crate::ui::folder_picker::Input::default(),
-            browse: Some(FolderBrowse::at(repo.to_path_buf())),
-            pending_label: String::new(),
-        });
+        app.picker.show_fixture(Some(repo.to_path_buf()));
 
         let _ = run_frame(&mut app, &ctx, Vec::new(), vec![repo.to_path_buf()]);
         assert!(
@@ -3540,7 +3529,7 @@ mod drag_and_drop_tests {
             app.session.is_none(),
             "the UI frame must return before the background open completes"
         );
-        assert!(app.picker.is_none(), "drop should close the folder picker");
+        assert!(!app.picker.is_open(), "drop should close the folder picker");
         app.progress_show_delay = std::time::Duration::ZERO;
         let loading_texts = run_frame(&mut app, &ctx, Vec::new(), Vec::new());
         assert!(
@@ -4370,20 +4359,13 @@ mod project_search_tests {
 #[cfg(test)]
 mod async_picker_tests {
     use std::path::PathBuf;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::Ordering;
-    use std::sync::mpsc;
     use std::time::Duration;
     use std::time::Instant;
 
     use crate::test_support::TempDir;
     use crate::ui::Cmd;
     use crate::ui::PickerAction;
-    use crate::ui::PickerUpdate;
-    use crate::ui::PickerWait;
     use crate::ui::ReviewApp;
-    use crate::ui::app::FolderBrowse;
 
     fn run_frame(app: &mut ReviewApp, ctx: &egui::Context, time: f64) -> Vec<String> {
         let input = egui::RawInput {
@@ -4417,7 +4399,7 @@ mod async_picker_tests {
 
     fn wait_for_picker(app: &mut ReviewApp, ctx: &egui::Context) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while app.picker_wait.is_some() {
+        while app.picker.is_loading() {
             assert!(
                 Instant::now() < deadline,
                 "timed out waiting for background folder listing"
@@ -4444,15 +4426,13 @@ mod async_picker_tests {
 
         // Browse opens the picker immediately with a background worker and no loaded listing yet.
         app.apply(Cmd::Browse);
-        assert!(app.picker.is_some(), "picker window opens immediately");
+        assert!(app.picker.is_open(), "picker window opens immediately");
         assert!(
-            app.picker_wait.is_some(),
+            app.picker.is_loading(),
             "folder resolution and listing run on a background worker"
         );
         assert!(
-            app.picker
-                .as_ref()
-                .is_some_and(|state| state.browse.is_none()),
+            app.picker.listing().is_none(),
             "UI thread must not block to populate browse synchronously"
         );
         // Paint two frames so the newly opened egui::Window finishes laying out its contents.
@@ -4470,8 +4450,7 @@ mod async_picker_tests {
         wait_for_picker(&mut app, &ctx);
         let browse = app
             .picker
-            .as_ref()
-            .and_then(|state| state.browse.as_ref())
+            .listing()
             .expect("listing should populate after worker completes");
         assert_eq!(browse.dir, temp.to_path_buf());
         let names: Vec<String> = browse
@@ -4486,21 +4465,14 @@ mod async_picker_tests {
         // Entering a child folder keeps the previous listing intact until the worker finishes.
         let alpha = temp.join("alpha");
         app.apply(Cmd::Picker(PickerAction::Enter(alpha.clone())));
-        assert!(app.picker_wait.is_some());
+        assert!(app.picker.is_loading());
         assert_eq!(
-            app.picker
-                .as_ref()
-                .and_then(|state| state.browse.as_ref())
-                .map(|b| b.dir.clone()),
+            app.picker.listing().map(|b| b.dir.clone()),
             Some(temp.to_path_buf()),
             "previous directory stays visible while the next directory loads"
         );
         wait_for_picker(&mut app, &ctx);
-        let alpha_browse = app
-            .picker
-            .as_ref()
-            .and_then(|state| state.browse.as_ref())
-            .expect("alpha loaded");
+        let alpha_browse = app.picker.listing().expect("alpha loaded");
         assert_eq!(alpha_browse.dir, alpha);
         assert_eq!(
             alpha_browse.listing.as_ref().unwrap(),
@@ -4509,26 +4481,23 @@ mod async_picker_tests {
 
         // Up navigates asynchronously back to the parent directory.
         app.apply(Cmd::Picker(PickerAction::Up));
-        assert!(app.picker_wait.is_some());
+        assert!(app.picker.is_loading());
         wait_for_picker(&mut app, &ctx);
         assert_eq!(
-            app.picker
-                .as_ref()
-                .and_then(|state| state.browse.as_ref())
-                .map(|b| b.dir.clone()),
+            app.picker.listing().map(|b| b.dir.clone()),
             Some(temp.to_path_buf())
         );
 
         // Choose closes the picker and starts a non-blocking repository open.
         app.apply(Cmd::Picker(PickerAction::Choose));
-        assert!(app.picker.is_none());
-        assert!(app.picker_wait.is_none());
+        assert!(!app.picker.is_open());
+        assert!(!app.picker.is_loading());
         assert!(app.open_wait.is_some());
         app.apply(Cmd::CancelOpen);
     }
 
     #[test]
-    fn superseding_navigation_cancels_previous_worker_and_drops_stale_generations() {
+    fn superseding_navigation_cancels_previous_worker_and_drops_its_result() {
         let temp = TempDir::with_files(
             "async-picker-gen",
             &[("first/one/keep", ""), ("second/two/keep", "")],
@@ -4542,57 +4511,18 @@ mod async_picker_tests {
         app.apply(Cmd::Browse);
         wait_for_picker(&mut app, &ctx);
 
-        app.apply(Cmd::Picker(PickerAction::Enter(first.clone())));
-        let first_gen = app.picker_generation;
-        let first_cancel = Arc::clone(
-            &app.picker_wait
-                .as_ref()
-                .expect("first navigation starts worker")
-                .cancel,
-        );
+        let first_load = app.picker.hold_load(Instant::now());
+        first_load.finish(first);
         app.apply(Cmd::Picker(PickerAction::Enter(second.clone())));
         assert!(
-            first_cancel.load(Ordering::Relaxed),
+            first_load.is_cancelled(),
             "superseding navigation must cancel the previous worker"
         );
-        assert!(app.picker_generation > first_gen);
         wait_for_picker(&mut app, &ctx);
         assert_eq!(
-            app.picker
-                .as_ref()
-                .and_then(|state| state.browse.as_ref())
-                .map(|b| b.dir.clone()),
-            Some(second.clone()),
-            "latest navigation must win"
-        );
-
-        // A stale result carrying an older generation is dropped instead of overwriting state.
-        let (tx, rx) = mpsc::channel();
-        let stale_gen = app.picker_generation.saturating_sub(1);
-        tx.send(PickerUpdate::Done(FolderBrowse {
-            dir: first,
-            listing: Ok(Vec::new()),
-            repositories: std::collections::HashMap::new(),
-            places: Vec::new(),
-        }))
-        .unwrap();
-        app.picker_wait = Some(PickerWait {
-            started_at: std::time::Instant::now(),
-            generation: stale_gen,
-            title: "Loading folder",
-            detail: "Reading folders…".to_owned(),
-            cancel: Arc::new(AtomicBool::new(false)),
-            rx,
-        });
-        app.poll_background(&ctx);
-        assert!(app.picker_wait.is_none());
-        assert_eq!(
-            app.picker
-                .as_ref()
-                .and_then(|state| state.browse.as_ref())
-                .map(|b| b.dir.clone()),
+            app.picker.listing().map(|b| b.dir.clone()),
             Some(second),
-            "stale generation result must be ignored"
+            "latest navigation must win"
         );
     }
 
@@ -4608,12 +4538,11 @@ mod async_picker_tests {
 
         // Cancelling the initial Browse dismisses the picker cleanly.
         app.apply(Cmd::Browse);
-        let initial_cancel = Arc::clone(&app.picker_wait.as_ref().expect("loading").cancel);
+        assert!(app.picker.is_loading());
         app.apply(Cmd::Picker(PickerAction::Cancel));
-        assert!(initial_cancel.load(Ordering::Relaxed));
-        assert!(app.picker_wait.is_none());
+        assert!(!app.picker.is_loading());
         assert!(
-            app.picker.is_none(),
+            !app.picker.is_open(),
             "cancelling initial open with no prior directory dismisses the picker"
         );
 
@@ -4622,8 +4551,7 @@ mod async_picker_tests {
         wait_for_picker(&mut app, &ctx);
         let expected_before: Vec<PathBuf> = app
             .picker
-            .as_ref()
-            .and_then(|state| state.browse.as_ref())
+            .listing()
             .expect("loaded")
             .listing
             .as_ref()
@@ -4631,19 +4559,11 @@ mod async_picker_tests {
             .clone();
 
         // Hold an in-flight channel deterministically to test mid-flight cancellation.
-        let (_tx, rx) = mpsc::channel();
-        let nav_cancel = Arc::new(AtomicBool::new(false));
-        app.picker_generation = app.picker_generation.saturating_add(1);
-        app.picker_wait = Some(PickerWait {
-            started_at: std::time::Instant::now()
+        let nav_load = app.picker.hold_load(
+            Instant::now()
                 .checked_sub(super::PROGRESS_SHOW_DELAY)
                 .expect("progress delay fits"),
-            generation: app.picker_generation,
-            title: "Loading folder",
-            detail: "Reading folders…".to_owned(),
-            cancel: Arc::clone(&nav_cancel),
-            rx,
-        });
+        );
 
         // Paint two frames so the newly opened egui::Window finishes laying out its contents.
         let _ = run_frame(&mut app, &ctx, 0.15);
@@ -4656,17 +4576,16 @@ mod async_picker_tests {
 
         app.apply(Cmd::Picker(PickerAction::Cancel));
         assert!(
-            nav_cancel.load(Ordering::Relaxed),
+            nav_load.is_cancelled(),
             "cancel must signal cooperative cancellation to the worker"
         );
         assert!(
-            app.picker_wait.is_none(),
+            !app.picker.is_loading(),
             "cancel must dismiss picker progress immediately"
         );
         let browse = app
             .picker
-            .as_ref()
-            .and_then(|state| state.browse.as_ref())
+            .listing()
             .expect("previous directory remains open after cancelling navigation");
         assert_eq!(browse.dir, temp.to_path_buf());
         assert_eq!(browse.listing.as_ref().unwrap(), &expected_before);
@@ -4679,6 +4598,30 @@ mod async_picker_tests {
                     .any(|text| text.contains("Open project")),
             "cancelling navigation should restore the picker footer"
         );
+    }
+
+    #[test]
+    fn a_stopped_listing_closes_the_picker_and_shows_an_error() {
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        drop(app.picker.hold_load(Instant::now()));
+
+        app.poll_background(&ctx);
+        assert!(!app.picker.is_open());
+        assert_eq!(
+            app.error.as_deref(),
+            Some("Folder browser stopped unexpectedly.")
+        );
+    }
+
+    #[test]
+    fn closing_the_picker_cancels_its_listing() {
+        let mut app = ReviewApp::new(None);
+        let load = app.picker.hold_load(Instant::now());
+
+        app.apply(Cmd::Picker(PickerAction::Close));
+        assert!(!app.picker.is_open());
+        assert!(load.is_cancelled());
     }
 }
 

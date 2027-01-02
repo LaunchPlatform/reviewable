@@ -408,3 +408,11 @@ index and results from other language services remain available.
 For regression tests, vary the language, source side, index availability and spelling.
 Use the same word in code and prose, and test the actions independently. See
 `analysis::interaction::tests` and the PR diff view tests in `ui::text_view::patch`.
+
+## Background jobs
+
+Blocking work runs off the UI thread through the shared job runner in `src/ui/worker.rs`. `Worker` delivers one result. `StreamWorker` also delivers updates, such as progress text, before its result. Both wake the UI after each delivery and when the job panics, and the owner reads them without blocking in `eframe::App::logic`.
+
+The owner keeps at most one job in a slot. Dropping or replacing the job sets its cancellation flag and discards anything it sent, so a superseded result cannot reach newer state. A generation counter is kept only when code outside the slot compares it.
+
+A subsystem owns its slot together with the state the job updates. Callers ask for an operation and receive an outcome, and `ReviewApp` applies effects outside that subsystem, such as showing an error. The folder picker (`src/ui/app/picker/host.rs`) follows this pattern. Older jobs in `src/ui/app/jobs.rs` still pair a wait field with a generation counter.

@@ -1104,7 +1104,7 @@ impl crate::ui::ReviewApp {
         }
         self.preferences.remember_project(&root);
         self.path_input = root.display().to_string();
-        self.close_picker();
+        self.picker.close();
         let same_root = self
             .session
             .as_ref()
