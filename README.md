@@ -272,6 +272,22 @@ python -I scripts/preview.py --install
 .\preview
 ```
 
+The same install adds `preview-storybook.cmd`. Run the installer again if
+you already have only `preview.cmd`. Use a PR number or branch to open
+the Storybook catalog, list examples, or review a selection in order.
+
+```powershell
+.\preview-storybook 123
+.\preview-storybook new-awesome-feature --list
+.\preview-storybook 123 --review --component "PR stack" --story "Open dependencies" --component "Pull requests" --story "Overview and changed files"
+```
+
+Use **Next** and **Previous** to step through the review. You can reuse
+everything after the standalone `--` in a Storybook Cargo command.
+Both launchers share the last preview target and lock. Close one before
+starting the other. Run `.\preview-storybook` without a target to refresh
+the checkout using the same rules as `.\preview`.
+
 To [capture diagnostics](docs/diagnostics.md#capture-one-run-for-sharing)
 for one preview, use a new file outside the checkout. Reinstall the launcher
 after updating `scripts/preview.py` so the local copy accepts `--log-file`.
@@ -294,7 +310,7 @@ falls back to the same branch name, or refreshes the last detached preview.
 To recover edits, switch back to the original branch and use
 the printed `git stash apply --index` command.
 
-In `LaunchPlatform/reviewable`, the preview opens the matching PR when the
+In `LaunchPlatform/reviewable`, the app preview opens the matching PR when the
 open PR list loads. A branch preview matches the exact head branch in that
 repository. If there is no unique match, the current view stays open.
 
@@ -302,7 +318,7 @@ The version button at the bottom right shows “Preview” on preview builds.
 Hover over it to see the target and short commit ID. PR previews include the
 branch name when an authenticated GitHub CLI confirms it for the fetched
 commit. Older builds get a click-through Windows overlay. The installer
-keeps `preview.cmd` and `.reviewable-preview.py` local via Git's info/exclude
+keeps both launchers and `.reviewable-preview.py` local via Git's info/exclude
 so they survive switching branches. Run `python -I scripts/test_preview.py`
 to test switching against a disposable local remote.
 

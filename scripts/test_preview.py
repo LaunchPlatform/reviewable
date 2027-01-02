@@ -30,7 +30,7 @@ def commit(root, content):
 
 def run(*args):
     with patch.object(sys, "argv", ["preview", *args]):
-        preview.main()
+        return preview.main()
 
 
 def capture_launch(launched):
@@ -140,6 +140,58 @@ class PreviewTests(unittest.TestCase):
                     self.assertEqual(app, ["--log-file", str(log), "."] if args else ["."])
                     self.assertEqual(switch.call_args.args[0], "123" if args else None)
 
+    def test_storybook_reviews_fetched_pr_and_refreshes_without_app_arguments(self):
+        upstream = self.folder / "upstream"
+        local = self.folder / "checkout with spaces"
+        git(self.folder, "init", "-qb", "main", str(upstream))
+        commit(upstream, "initial")
+        git(self.folder, "clone", "-q", str(upstream), str(local))
+        preview.ROOT = local
+        run("--install")
+        head = commit(upstream, "feature")
+        git(upstream, "update-ref", "refs/pull/123/head", head)
+        selection = ["--review", "--component", "PR stack", "--component", "Git view",
+                     "--story", "Two commits compared", "--component", "PR stack",
+                     "--story", "Open dependencies"]
+        with patch.object(subprocess, "call", return_value=7) as cargo:
+            self.assertEqual(run("--storybook", "123", *selection), 7)
+            self.assertEqual(git(local, "rev-parse", "HEAD"), head)
+            self.assertEqual(cargo.call_args.kwargs["cwd"], local)
+            command = cargo.call_args.args[0]
+            self.assertEqual(command[:4], ["cargo", "run", "--profile", "fast"])
+            self.assertEqual(command[command.index("--bin") + 1], "storybook")
+            self.assertEqual(command[command.index("--features") + 1], "storybook")
+            self.assertEqual(command[command.index("--") + 1:], selection)
+            newer = commit(upstream, "update")
+            git(upstream, "update-ref", "refs/pull/123/head", newer)
+            run("--storybook", "--list", "--component", "PR stack")
+            self.assertEqual(git(local, "rev-parse", "HEAD"), newer)
+            self.assertEqual(cargo.call_args.args[0][-4:], ["--", "--list", "--component", "PR stack"])
+            run("--storybook", "main")
+            self.assertEqual(cargo.call_args.args[0][-1], "--")
+            self.assertFalse(git(local, "status", "--porcelain"))
+
+    def test_bad_storybook_selection_never_switches(self):
+        with patch.object(preview, "switch") as switch:
+            for flags in (["--review"], ["--review", "--story", "Orphan"],
+                          ["--review", "--component", "A", "--story", "B", "--story", "C"],
+                          ["--log-file", "a"], ["--list", "--story", "A"]):
+                with self.subTest(flags=flags), self.assertRaises(SystemExit) as error:
+                    run("--storybook", "123", *flags)
+                self.assertEqual(error.exception.code, 2)
+            switch.assert_not_called()
+
+    def test_storybook_launcher_collision_aborts_install(self):
+        git(self.folder, "init", "-q")
+        preview.ROOT = self.folder
+        shim = self.folder / "preview-storybook.cmd"
+        shim.write_text("mine")
+        with self.assertRaisesRegex(SystemExit, "preview-storybook.cmd"):
+            run("--install")
+        self.assertEqual(shim.read_text(), "mine")
+        self.assertFalse((self.folder / "preview.cmd").exists())
+        self.assertFalse((self.folder / ".reviewable-preview.py").exists())
+
     def test_existing_log_is_rejected_before_switch(self):
         log = self.folder / "existing.jsonl"
         log.write_text("preserve")
@@ -187,6 +239,8 @@ class PreviewTests(unittest.TestCase):
                        cwd=self.folder / "other", check=True)
         self.assertFalse((self.folder / "other/preview.cmd").exists())
         self.assertTrue((self.folder / "intended/preview.cmd").is_file())
+        shim = self.folder / "intended/preview-storybook.cmd"
+        self.assertIn('python -I "%~dp0.reviewable-preview.py" --storybook %*', shim.read_text())
 
     def check_refresh(self, name, remote_name):
         upstream = self.folder / "upstream"
