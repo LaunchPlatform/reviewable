@@ -168,6 +168,30 @@ impl State {
         }
     }
 
+    pub(in crate::ui) fn take_recovery(&mut self) -> Option<crate::ui::Cmd> {
+        self.viewer
+            .get_mut()
+            .recovery
+            .take()
+            .map(crate::ui::Cmd::RecoverDependencies)
+    }
+
+    pub(in crate::ui) fn recovery_index(&self, trust: TrustChoice) -> Option<&Arc<SymbolIndex>> {
+        let analysis = &self.source_index.analysis;
+        if !self.can_analyze(trust) || analysis.worker.is_some() {
+            return None;
+        }
+        analysis.result.as_ref()?.as_ref().ok()
+    }
+
+    pub(in crate::ui) fn install_recovery(&mut self, ctx: &egui::Context, index: Arc<SymbolIndex>) {
+        self.viewer
+            .get_mut()
+            .inspection_mut()
+            .refresh_async(ctx, &index);
+        self.source_index.analysis.result = Some(Ok(index));
+    }
+
     pub(super) fn project_index(&self) -> Option<Arc<SymbolIndex>> {
         self.snapshot_tree()?;
         match &self.source_index.analysis.result {

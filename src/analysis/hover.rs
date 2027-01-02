@@ -45,6 +45,7 @@ pub(crate) fn hover_position(
 
 #[derive(Debug)]
 pub(crate) struct Client {
+    pub(super) recovery: Arc<super::recovery::Control>,
     pub(crate) focus: super::schedule::Focus,
     tx: mpsc::SyncSender<Request>,
     #[cfg(test)]
@@ -93,6 +94,19 @@ struct Request {
 }
 
 impl Client {
+    pub(crate) fn generation(&self) -> u64 {
+        self.recovery.epoch()
+    }
+
+    pub(crate) fn dependency_offer(&self) -> Option<super::recovery::Offer> {
+        self.recovery.offer()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_dependency_offer(&self, offer: super::recovery::Offer) {
+        self.recovery.set_offer(offer);
+    }
+
     // Only the standalone benchmark may wait for shutdown. Dropping a
     // normal client on the UI thread must remain nonblocking.
     #[cfg(test)]
@@ -111,6 +125,7 @@ impl Client {
             #[cfg(test)]
             worker: None,
             focus: super::schedule::Focus::default(),
+            recovery: Arc::default(),
         }
     }
 
@@ -170,6 +185,7 @@ impl Inbox {
         Self {
             client: Arc::new(Client {
                 focus: super::schedule::Focus::default(),
+                recovery: Arc::default(),
                 tx,
                 #[cfg(test)]
                 worker: None,
@@ -211,13 +227,15 @@ pub(super) fn start(
 ) -> Option<Arc<Client>> {
     let Inbox {
         client,
-        rx,
+        mut rx,
         mut sources,
         waiting,
     } = conn
         .inbox
         .take()
         .unwrap_or_else(|| Inbox::new(files.to_vec()));
+    conn.rust.control = Arc::downgrade(&client.recovery);
+    let jobs = client.recovery.connect(&conn.rust);
     let worker = std::thread::Builder::new()
         .name("language-hover".into())
         .spawn(move || {
@@ -225,6 +243,25 @@ pub(super) fn start(
                 answer(&mut conn, &root, &mut sources, req);
             }
             loop {
+                if let Ok(job) = jobs.try_recv() {
+                    // Lend the same interactive queue to the definition sweep. Holding
+                    // the client between jobs would prevent disconnect on tab close.
+                    if let Some(client) = job.index.rust_hover.clone() {
+                        conn.inbox = Some(Inbox {
+                            client,
+                            rx,
+                            sources,
+                            waiting: None,
+                        });
+                        job.run(&mut conn, &root);
+                        let inbox = conn
+                            .inbox
+                            .take()
+                            .expect("refresh preserves the hover queue");
+                        rx = inbox.rx;
+                        sources = inbox.sources;
+                    }
+                }
                 let req = match rx.recv_timeout(Duration::from_millis(200)) {
                     Ok(req) => req,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,

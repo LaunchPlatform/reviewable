@@ -15,6 +15,7 @@ pub(in crate::ui) struct HoverToolbarProps {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum HoverToolbarEvent {
     Retry,
+    Dependencies(DependencyAction),
     TypeDefinition(usize),
     Explain(ExplainTarget),
     CallPath,
@@ -32,15 +33,22 @@ pub(in crate::ui) struct HoverToolbarReport {
 pub(in crate::ui) enum Header<'a> {
     Project(super::type_hover::Phase),
     Unavailable,
+    Dependencies {
+        confirm: bool,
+        offer: crate::analysis::recovery::Offer,
+    },
     Loading,
     Ready(&'a crate::analysis::hover::Info),
+    RetryNavigation(Option<&'a crate::analysis::hover::Info>),
 }
 
 impl<'a> Header<'a> {
     fn action(self) -> Option<HoverToolbarEvent> {
         match self {
             Self::Unavailable => Some(HoverToolbarEvent::Retry),
-            Self::Ready(info) if info.targets.first().is_some_and(|t| t.primary) => {
+            Self::Ready(info) | Self::RetryNavigation(Some(info))
+                if info.targets.first().is_some_and(|t| t.primary) =>
+            {
                 Some(HoverToolbarEvent::TypeDefinition(0))
             }
             _ => None,
@@ -48,7 +56,7 @@ impl<'a> Header<'a> {
     }
 
     pub(super) fn info(self) -> Option<&'a crate::analysis::hover::Info> {
-        if let Self::Ready(info) = self {
+        if let Self::Ready(info) | Self::RetryNavigation(Some(info)) = self {
             Some(info)
         } else {
             None
@@ -294,14 +302,117 @@ fn reveal_header(
     (event, divider)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum DependencyAction {
+    Ask,
+    Allow,
+    Cancel,
+    Copy,
+    Reload,
+}
+
+fn dependencies(ui: &mut egui::Ui, prompt: Header<'_>) -> Option<DependencyAction> {
+    use super::kit;
+    use DependencyAction::{Allow, Ask, Cancel, Copy, Reload};
+    let confirm = matches!(prompt, Header::Dependencies { confirm: true, .. });
+    if confirm {
+        ui.strong("Download missing dependencies once?");
+        ui.label(
+            "cargo fetch --locked may contact registries and Git repositories for this revision.",
+        );
+    } else {
+        ui.weak("Type unavailable · Rust dependencies missing");
+    }
+    ui.horizontal_wrapped(|ui| {
+        if confirm {
+            // A double click on Download must not approve the second step.
+            let allow = ui.add(kit::button("Allow once"));
+            if allow.clicked() && !allow.double_clicked() && !allow.triple_clicked() {
+                return Some(Allow);
+            }
+            if ui.add(kit::button("Cancel")).clicked() {
+                return Some(Cancel);
+            }
+        } else {
+            if ui
+                .add(kit::button((
+                    kit::icon_control("download-simple", "↓", 15.),
+                    "Download dependencies",
+                )))
+                .clicked()
+            {
+                return Some(Ask);
+            }
+            if ui
+                .add(kit::button((
+                    kit::icon_control("copy", "", 15.),
+                    "Copy command",
+                )))
+                .on_hover_text(
+                    "Run cargo fetch --locked in a trusted checkout of this revision, then retry.",
+                )
+                .clicked()
+            {
+                return Some(Copy);
+            }
+            if ui
+                .add(kit::button((
+                    kit::icon_control("arrow-clockwise", "", 15.),
+                    "Retry",
+                )))
+                .on_hover_text("Reload the Cargo workspace offline and retry type inference")
+                .clicked()
+            {
+                return Some(Reload);
+            }
+        }
+        None
+    })
+    .inner
+}
+
 fn signature_contents(ui: &mut egui::Ui, top: Header<'_>) -> Option<HoverToolbarEvent> {
     match top {
+        Header::RetryNavigation(info) => {
+            if let Some(info) = info
+                && let Some(event) = signature_contents(ui, Header::Ready(info))
+            {
+                return Some(event);
+            }
+            if ui
+                .add(super::kit::button((
+                    super::kit::icon_control("arrow-clockwise", "", 15.),
+                    "Retry navigation",
+                )))
+                .on_hover_text("Refresh symbol definitions offline")
+                .clicked()
+            {
+                return Some(HoverToolbarEvent::Dependencies(DependencyAction::Reload));
+            }
+        }
         Header::Ready(info) => {
             let event = header(ui, info);
             if let Some(module) = &info.module {
                 ui.add(egui::Label::new(egui::RichText::new(module).small().weak()).truncate());
             }
             return event;
+        }
+        Header::Dependencies {
+            offer: crate::analysis::recovery::Offer::ReloadOnly,
+            ..
+        } => {
+            ui.weak("Rust dependencies missing");
+            ui.label("Automatic downloads require Cargo.toml and Cargo.lock at the project root.");
+            if ui
+                .add(super::kit::button("Retry"))
+                .on_hover_text("Reload after preparing the Cargo cache manually")
+                .clicked()
+            {
+                return Some(HoverToolbarEvent::Dependencies(DependencyAction::Reload));
+            }
+        }
+        Header::Dependencies { .. } => {
+            return dependencies(ui, top).map(HoverToolbarEvent::Dependencies);
         }
         Header::Unavailable => {
             ui.weak("Type unavailable").on_hover_text(UNAVAILABLE_HINT);

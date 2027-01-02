@@ -189,6 +189,10 @@ impl PatchState {
     }
 
     fn symbol_action(&mut self, cmd: &Cmd, path: &str) -> bool {
+        if let Cmd::RecoverDependencies(request) = cmd {
+            self.recovery = Some(request.clone());
+            return true;
+        }
         if let Cmd::TypeDefinition(target) = cmd {
             if let Some(view) = crate::shell::ViewSnapshot::dependency(target) {
                 self.request_navigation(PatchNavigation::Dependency(Box::new(view)));

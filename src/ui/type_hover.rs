@@ -19,6 +19,8 @@ enum Stage {
 
 pub(super) struct Pending {
     client: Weak<Client>,
+    pub(super) confirm: bool,
+    generation: u64,
     file: String,
     pub(super) line: u32,
     column: u32,
@@ -107,6 +109,8 @@ pub(super) fn update<'a>(
     }) {
         *pending = Some(Pending {
             client: Arc::downgrade(client),
+            confirm: false,
+            generation: client.generation(),
             file: hover.file.clone(),
             line,
             column,
@@ -117,6 +121,11 @@ pub(super) fn update<'a>(
         });
     }
     let state = pending.as_mut()?;
+    let generation = client.generation();
+    if state.generation != generation {
+        state.generation = generation;
+        state.retry();
+    }
     if ctx.input(|i| {
         super::text_view::jump_modifiers(i.modifiers)
             && i.modifiers.shift
@@ -155,7 +164,15 @@ pub(super) fn update<'a>(
 }
 
 impl Pending {
+    pub(super) fn recovery(
+        &self,
+        mode: crate::analysis::recovery::Mode,
+    ) -> Option<crate::analysis::recovery::Request> {
+        crate::analysis::recovery::Request::new(&self.client, self.generation, mode)
+    }
+
     pub(super) fn retry(&mut self) {
+        self.confirm = false;
         self.ticket = None;
         self.visible = Stage::Loading;
     }
@@ -187,14 +204,36 @@ impl Pending {
                 Stage::Loading
             };
         }
+        let offer = self
+            .client
+            .upgrade()
+            .and_then(|client| client.dependency_offer());
+        let retry = offer == Some(crate::analysis::recovery::Offer::RetryNavigation);
         let info = match self.visible {
             Stage::Hidden => return None,
-            Stage::Unavailable => return Some((Header::Unavailable, false)),
+            Stage::Unavailable => {
+                let header = match offer {
+                    _ if retry => Header::RetryNavigation(None),
+                    Some(offer) => Header::Dependencies {
+                        confirm: self.confirm,
+                        offer,
+                    },
+                    None => Header::Unavailable,
+                };
+                return Some((header, false));
+            }
             Stage::Loading => return Some((Header::Loading, false)),
             Stage::Signature => ticket.preview()?,
             Stage::Linked => ticket.info()?,
         };
-        Some((Header::Ready(info), false))
+        Some((
+            if retry {
+                Header::RetryNavigation(Some(info))
+            } else {
+                Header::Ready(info)
+            },
+            false,
+        ))
     }
 }
 pub(super) fn shortcut(ui: &egui::Ui, hit: &super::IdentHit, client: Option<&Arc<Client>>) -> bool {

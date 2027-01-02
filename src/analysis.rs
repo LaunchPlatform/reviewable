@@ -11,6 +11,7 @@
 pub(crate) mod hover;
 pub(crate) mod interaction;
 mod metrics;
+pub(crate) mod recovery;
 pub(crate) mod schedule;
 mod services;
 use crate::timing::detail;
@@ -607,6 +608,10 @@ where
         next: 1,
         deferred: std::collections::BTreeMap::new(),
         quiescent: false,
+        rust: recovery::CargoWorkspace {
+            toolchain: launch.toolchain,
+            ..Default::default()
+        },
         stderr: stderr_log,
     };
     let mut server = Server(child);
@@ -659,6 +664,7 @@ pub(crate) struct Conn {
     // while an interactive request owns the reader.
     deferred: std::collections::BTreeMap<i64, Option<Value>>,
     quiescent: bool,
+    rust: recovery::CargoWorkspace,
     stderr: Arc<Mutex<String>>,
 }
 
@@ -749,11 +755,7 @@ where
         started.elapsed().as_millis()
     ));
     drop(loading);
-    let window = std::env::var("REVIEWABLE_RA_WINDOW")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .filter(|&v| v > 0)
-        .map_or(threads * 2, |v| v.min(128));
+    let window = definition_window(threads);
     detail(format_args!("window={window}"));
     query_definitions(
         conn,
@@ -764,6 +766,14 @@ where
         report,
         (window, sweep),
     )
+}
+
+fn definition_window(threads: usize) -> usize {
+    std::env::var("REVIEWABLE_RA_WINDOW")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&v| v > 0)
+        .map_or(threads * 2, |v| v.min(128))
 }
 
 fn initialize_server(
@@ -980,7 +990,6 @@ fn query_definitions(
     let mut links: Vec<(usize, SemanticLink)> = Vec::new();
     // Keep a single reader. wait_id parks replies from this bounded window
     // during hover, including out-of-order replies.
-    let mut inbox = conn.inbox.take();
     let mut completed = 0;
     let mut checkpoint = 128;
     let mut published = 0;
@@ -991,12 +1000,12 @@ fn query_definitions(
         if cancel.load(Ordering::Relaxed) {
             return Err(DriveError::Cancelled);
         }
-        let interactive = inbox.as_mut().is_some_and(hover::Inbox::requested);
-        if interactive && let Some(active) = &mut inbox {
+        let interactive = conn.inbox.as_mut().is_some_and(hover::Inbox::requested);
+        if interactive {
             for id in pending.keys() {
                 conn.deferred.entry(*id).or_default();
             }
-            active.serve(conn, root);
+            conn.serve_hover(root);
         }
         // Drain before rebuilding so the time spent publishing never counts
         // against the deadline of a request in flight.
@@ -1048,7 +1057,7 @@ fn query_definitions(
             break;
         };
         let deadline = sent + Duration::from_secs(20);
-        let reply = conn.definition_reply(cancel, deadline, inbox.as_ref())?;
+        let reply = conn.definition_reply(cancel, deadline)?;
         let Some((id, message)) = reply else {
             if Instant::now() < deadline {
                 continue;
@@ -1066,6 +1075,9 @@ fn query_definitions(
             pending.remove(&oldest);
             conn.notify("$/cancelRequest", &json!({"id":oldest}))
                 .map_err(DriveError::Failed)?;
+            if conn.rust.recovering {
+                return Err(DriveError::Failed("Definition request timed out.".into()));
+            }
             completed += 1;
             report_progress(completed);
             continue;
@@ -1108,6 +1120,10 @@ fn query_definitions(
             used_retry[slot] = true;
             retries.push_back(slot);
             continue;
+        } else if conn.rust.recovering && message.get("result").is_none() {
+            // A successful null result removes an obsolete link. A failed
+            // request cannot establish that the old link is obsolete.
+            return Err(DriveError::Failed("Definition request failed.".into()));
         }
         completed += 1;
         report_progress(completed);
@@ -1115,7 +1131,6 @@ fn query_definitions(
     if cancel.load(Ordering::Relaxed) {
         return Err(DriveError::Cancelled);
     }
-    conn.inbox = inbox;
     links.sort_unstable_by_key(|(slot, _)| *slot);
     Ok(links.into_iter().map(|(_, link)| link).collect())
 }
@@ -1160,7 +1175,6 @@ impl Conn {
         &mut self,
         cancel: &AtomicBool,
         deadline: Instant,
-        inbox: Option<&hover::Inbox>,
     ) -> Result<Option<(i64, Value)>, DriveError> {
         if let Some(reply) = self
             .deferred
@@ -1169,7 +1183,7 @@ impl Conn {
         {
             return Ok(Some(reply));
         }
-        let until = if inbox.is_some() {
+        let until = if self.inbox.is_some() {
             deadline.min(Instant::now() + Duration::from_millis(50))
         } else {
             deadline
@@ -1260,6 +1274,15 @@ impl Conn {
         true
     }
 
+    fn serve_hover(&mut self, root: &Path) {
+        if let Some(mut inbox) = self.inbox.take() {
+            if inbox.requested() {
+                inbox.serve(self, root);
+            }
+            self.inbox = Some(inbox);
+        }
+    }
+
     fn note(&mut self, message: &Value) {
         if self.kind != AnalyzerKind::Rust {
             self.handle_service_message(message);
@@ -1268,11 +1291,24 @@ impl Conn {
         if message.get("method").and_then(Value::as_str) != Some("experimental/serverStatus") {
             return;
         }
+        self.rust.unhealthy =
+            message.pointer("/params/health").and_then(Value::as_str) == Some("error");
+        self.rust.missing = message
+            .pointer("/params/message")
+            .and_then(Value::as_str)
+            .is_some_and(recovery::missing_dependencies);
         if let Some(quiescent) = message
             .pointer("/params/quiescent")
             .and_then(Value::as_bool)
         {
             self.quiescent = quiescent;
+            // During explicit recovery verify the revision before publishing the new epoch.
+            if quiescent
+                && !self.rust.recovering
+                && let Some(control) = self.rust.control.upgrade()
+            {
+                control.status(&self.rust);
+            }
         }
     }
 }
@@ -1561,6 +1597,7 @@ mod tests {
             next: 1,
             deferred: std::collections::BTreeMap::new(),
             quiescent: false,
+            rust: super::recovery::CargoWorkspace::default(),
             stderr: Arc::new(Mutex::new(String::new())),
         };
         let docs = std::collections::HashMap::from([("lib.rs", super::Document::new("foo", uri))]);
@@ -1618,6 +1655,7 @@ mod tests {
             next: 1,
             deferred: std::collections::BTreeMap::new(),
             quiescent: false,
+            rust: super::recovery::CargoWorkspace::default(),
             stderr: Arc::new(Mutex::new(String::new())),
         };
         let doc = super::Document::new("a\r\n😀b", uri);
@@ -1653,7 +1691,7 @@ mod tests {
         );
     }
 
-    fn test_connection(rx: std::sync::mpsc::Receiver<serde_json::Value>) -> super::Conn {
+    pub(super) fn test_connection(rx: std::sync::mpsc::Receiver<serde_json::Value>) -> super::Conn {
         use std::sync::{Arc, Mutex};
         super::Conn {
             kind: super::AnalyzerKind::Rust,
@@ -1669,8 +1707,274 @@ mod tests {
             next: 1,
             deferred: std::collections::BTreeMap::new(),
             quiescent: false,
+            rust: super::recovery::CargoWorkspace::default(),
             stderr: Arc::new(Mutex::new(String::new())),
         }
+    }
+    #[test]
+    fn dependency_reload_does_not_publish_failed_definition_queries_as_misses() {
+        use std::sync::{atomic::AtomicBool, mpsc};
+        let root = crate::test_support::TempDir::new("failed-definitions");
+        let uri = super::file_uri(&root.join("lib.rs")).unwrap();
+        let docs = std::collections::HashMap::from([("lib.rs", super::Document::new("run", uri))]);
+        let queries = [super::AnalysisQuery {
+            file: "lib.rs".into(),
+            name: "run".into(),
+            start: 0,
+            end: 3,
+            macro_call: false,
+        }];
+        for (reply, success) in [
+            (json!({"error":{"code":-32603}}), false),
+            (json!({"result":null}), true),
+        ] {
+            let (tx, rx) = mpsc::channel();
+            let mut conn = test_connection(rx);
+            conn.rust.recovering = true;
+            let mut message = reply;
+            message["id"] = json!(1);
+            tx.send(message).unwrap();
+            let result = super::query_definitions(
+                &mut conn,
+                &root,
+                &docs,
+                &queries,
+                &AtomicBool::default(),
+                &mut |_| {},
+                (2, None),
+            );
+            assert_eq!(result.is_ok(), success);
+        }
+    }
+
+    #[test]
+    fn dependency_reload_rejects_unhealthy_workspace() {
+        interrupted_reload("error");
+    }
+
+    #[test]
+    fn dependency_reload_can_retry_cancelled_navigation_without_fetch() {
+        interrupted_reload("ok");
+    }
+
+    fn interrupted_reload(health: &str) {
+        use super::recovery::{Mode, Request, Update};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+        use std::time::Duration;
+        let root = crate::test_support::TempDir::new("reload-interrupted");
+        let (tx, rx) = mpsc::channel();
+        let mut conn = test_connection(rx);
+        conn.rust.missing = true;
+        let client = super::hover::start(conn, root.to_path_buf(), &[]).unwrap();
+        let mut index = crate::symbols::SymbolIndex::default();
+        index.set_hover(super::AnalyzerKind::Rust, Some(Arc::clone(&client)));
+        let (updates, changes) = mpsc::channel();
+        let request = || Request::new(&Arc::downgrade(&client), client.generation(), Mode::Reload);
+        let cancel = Arc::new(AtomicBool::default());
+        let first = AtomicBool::new(true);
+        let stop = health == "ok";
+        assert!(request().unwrap().start(
+            &Arc::new(index),
+            Arc::clone(&cancel),
+            updates,
+            move || {
+                if stop && !first.swap(false, Ordering::Relaxed) {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            }
+        ));
+        let next = || changes.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(next(), Update::Reloading));
+        tx.send(json!({"id":1,"result":null})).unwrap();
+        tx.send(json!({"method":"experimental/serverStatus","params":{"quiescent":true,"health":health,"message":if stop {None} else {Some("failed to load workspace")}}})).unwrap();
+        if stop {
+            assert!(matches!(next(), Update::Refreshing));
+        }
+        assert!(matches!(next(), Update::Done(Err(_))));
+        assert!(request().is_some(), "offline retry must remain available");
+        if !stop {
+            // A late healthy status can resolve types, but cannot repair navigation.
+            tx.send(json!({"method":"experimental/serverStatus","params":{"quiescent":true,"health":"ok"}})).unwrap();
+            let (wake, done) = mpsc::channel();
+            let _ticket = client
+                .request("lib.rs", 0, 0, move || wake.send(()).unwrap())
+                .unwrap();
+            tx.send(json!({"id":2,"result":{"contents":"let n: usize"}}))
+                .unwrap();
+            tx.send(json!({"id":3,"result":null})).unwrap();
+            done.recv_timeout(Duration::from_secs(3)).unwrap();
+        }
+        assert_eq!(
+            client.dependency_offer(),
+            Some(super::recovery::Offer::RetryNavigation)
+        );
+    }
+
+    #[test]
+    fn dependency_status_follows_late_workspace_events() {
+        use std::sync::mpsc;
+        let root = crate::test_support::TempDir::new("late-status");
+        let (tx, rx) = mpsc::channel();
+        let client = super::hover::start(test_connection(rx), root.to_path_buf(), &[]).unwrap();
+        for (id, message, missing) in [
+            (
+                1,
+                Some("cargo metadata: no matching package named egui found (--offline)"),
+                true,
+            ),
+            (3, None, false),
+        ] {
+            tx.send(json!({"method":"experimental/serverStatus","params":{"quiescent":true,"message":message}})).unwrap();
+            let (wake, done) = mpsc::channel();
+            let _ticket = client
+                .request("lib.rs", 0, 0, move || wake.send(()).unwrap())
+                .unwrap();
+            tx.send(json!({"id":id,"result":{"contents":"let n: usize"}}))
+                .unwrap();
+            tx.send(json!({"id":id+1,"result":null})).unwrap();
+            done.recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap();
+            assert_eq!(client.recovery.missing(), missing);
+        }
+    }
+
+    #[test]
+    fn dependency_recovery_rejects_a_new_head_with_identical_sources() {
+        use super::recovery::{Job, Update};
+        use crate::test_support::{TempDir, git};
+        use std::sync::{Arc, mpsc};
+        let root = TempDir::new("changed-head");
+        let (_tx, rx) = mpsc::channel();
+        let mut conn = test_connection(rx);
+        conn.rust.missing = true;
+        let client = super::hover::start(conn, root.to_path_buf(), &[]).unwrap();
+        git(&root, &["init", "-q"]);
+        git(&root, &["commit", "--allow-empty", "-m", "new"]);
+        let mut index = crate::symbols::SymbolIndex::default();
+        index.set_hover(super::AnalyzerKind::Rust, Some(Arc::clone(&client)));
+        let (updates, changes) = mpsc::channel();
+        assert!(client.recovery.submit(Job {
+            index: Arc::new(index),
+            mode: super::recovery::Mode::Reload,
+            cancel: Arc::default(),
+            updates,
+            wake: Box::new(|| {})
+        }));
+        assert!(
+            matches!(changes.recv_timeout(std::time::Duration::from_secs(3)),Ok(Update::Done(Err(reason))) if reason.contains("changed"))
+        );
+    }
+
+    #[test]
+    fn dependency_reload_reuses_the_live_client_and_retries_the_closure() {
+        use super::recovery::{Job, Update};
+        use std::sync::{Arc, atomic::AtomicBool, mpsc};
+        use std::time::Duration;
+        let path = "lib.rs";
+        let src = "fn sample(ctx: &egui::Context) { ctx.input(|i| i.time); unknown().update(); }\nstruct A; impl A {\nfn update(&self) {} }";
+        let root = crate::test_support::TempDir::with_files("closure", &[(path, src)]);
+        let mut index = crate::symbols::index_repo(&root);
+        let line = super::interaction::SourceLine {
+            file: path,
+            number: Some(1),
+            diff_kind: None,
+            text: src.lines().next().unwrap(),
+            tokens: &[],
+            index: Some(&index),
+        };
+        let target = line.target(src.find("i|").unwrap()).unwrap();
+        assert_eq!(target.name, "i");
+        assert!(target.actions.kind.supports_type());
+        let (row, column) =
+            super::hover::hover_position(&index, line.file, target.name, 1, target.byte_column)
+                .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut conn = test_connection(rx);
+        conn.note(&json!({"method":"experimental/serverStatus","params":{
+            "quiescent":true, "message":"cargo metadata: no matching package named egui found in offline mode (--offline)"
+        }}));
+        let client =
+            super::hover::start(conn, root.to_path_buf(), &[(path.into(), src.into())]).unwrap();
+        assert!(client.recovery.missing());
+
+        index.set_hover(super::AnalyzerKind::Rust, Some(Arc::clone(&client)));
+        index.replace_semantic(
+            super::AnalyzerKind::Swift,
+            vec![super::SemanticLink {
+                file: "app.swift".into(),
+                start: 0,
+                end: 4,
+                target_file: "lib.swift".into(),
+                target_line: 1,
+                target_utf16: None,
+                target_name: "show".into(),
+            }],
+        );
+        let (updates, changes) = mpsc::channel();
+        let submit = |mode| {
+            client.recovery.submit(Job {
+                index: Arc::new(index.clone()),
+                mode,
+                cancel: Arc::new(AtomicBool::default()),
+                updates: updates.clone(),
+                wake: Box::new(|| {}),
+            })
+        };
+        let next = || changes.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(submit(super::recovery::Mode::Fetch));
+        assert!(matches!(next(),Update::Done(Err(reason)) if reason.contains("lockfile")));
+        let request = super::recovery::Request::new(
+            &Arc::downgrade(&client),
+            client.generation(),
+            super::recovery::Mode::Reload,
+        )
+        .unwrap();
+        let mut replacement = index.clone();
+        let (other, _) = super::hover::fixture();
+        replacement.set_hover(super::AnalyzerKind::Rust, Some(other));
+        assert!(!request.start(
+            &Arc::new(replacement),
+            Arc::default(),
+            updates.clone(),
+            || {}
+        ));
+        assert!(request.start(&Arc::new(index.clone()), Arc::default(), updates, || {}));
+        assert!(matches!(next(), Update::Reloading));
+        tx.send(json!({"id":1,"result":null})).unwrap();
+        tx.send(json!({"method":"experimental/serverStatus","params":{"quiescent":false,"message":null}})).unwrap();
+        tx.send(json!({"method":"experimental/serverStatus","params":{"quiescent":true,"message":null}})).unwrap();
+        assert!(matches!(next(), Update::Refreshing));
+        assert!(index.semantic_queries().iter().any(|q| q.name == "update"));
+        let hover_id = 2 + index.semantic_queries().len();
+        let uri = super::file_uri(&root.join(path)).unwrap();
+        for id in 2..hover_id {
+            tx.send(
+                json!({"id":id,"result":{"uri":uri,"range":{"start":{"line":2,"character":3}}}}),
+            )
+            .unwrap();
+        }
+        assert!(!client.recovery.missing());
+        assert_eq!(client.recovery.epoch(), 1);
+        let Update::Done(Ok(refreshed)) = next() else {
+            panic!("expected refreshed index");
+        };
+        assert!(refreshed.has_semantic(super::AnalyzerKind::Rust));
+        assert!(refreshed.has_semantic(super::AnalyzerKind::Swift));
+        let selected = super::hover::client_for(Some(&refreshed), None, path).unwrap();
+        assert!(Arc::ptr_eq(selected, &client));
+        let (wake, done) = mpsc::channel();
+        let ticket = selected
+            .request(path, row, column, move || wake.send(()).unwrap())
+            .unwrap();
+        tx.send(json!({"id":hover_id,"result":{"contents":{"kind":"markdown","value":"```rust\ni: &InputState\n```"}}})).unwrap();
+        tx.send(json!({"id":hover_id+1,"result":null})).unwrap();
+        tx.send(json!({"id":hover_id+2,"result":null})).unwrap();
+        done.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(ticket.text(), Some("i: &InputState"));
     }
     #[test]
     fn cold_hover_drain_preserves_only_pending_replies() {

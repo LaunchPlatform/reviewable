@@ -132,9 +132,41 @@ pub(in crate::ui) fn hover_toolbar(
             role: hover.role,
             inspection_source: hover.inspection_source,
         }),
-        Some(HoverToolbarEvent::Retry) | None => {}
+        Some(HoverToolbarEvent::Retry | HoverToolbarEvent::Dependencies(_)) | None => {}
     }
     Some(report)
+}
+
+pub(super) fn dependency_action(
+    ctx: &egui::Context,
+    event: Option<HoverToolbarEvent>,
+    pending: &mut super::super::type_hover::Pending,
+    cmds: &mut Vec<Cmd>,
+) {
+    use super::super::hover_toolbar::DependencyAction;
+    match event {
+        Some(HoverToolbarEvent::Retry) => pending.retry(),
+        Some(HoverToolbarEvent::Dependencies(action)) => match action {
+            DependencyAction::Ask => pending.confirm = true,
+            DependencyAction::Cancel => pending.confirm = false,
+            DependencyAction::Copy => {
+                ctx.copy_text(crate::analysis::recovery::FETCH_COMMAND.into());
+            }
+            DependencyAction::Allow | DependencyAction::Reload => {
+                pending.confirm = false;
+                let mode = if action == DependencyAction::Allow {
+                    crate::analysis::recovery::Mode::Fetch
+                } else {
+                    crate::analysis::recovery::Mode::Reload
+                };
+                if let Some(request) = pending.recovery(mode) {
+                    cmds.push(Cmd::RecoverDependencies(request));
+                }
+            }
+        },
+        _ => return,
+    }
+    ctx.request_repaint();
 }
 
 /// Draws the open folder picker. Its listing is loaded on a background thread.
@@ -577,6 +609,7 @@ pub(in crate::ui) enum ProgressCancel {
     /// Abort in-flight `rust-analyzer` name resolution without demoting trust.
     Analysis,
     ReviewAnalysis,
+    Dependencies,
     /// Abort an in-flight `revw` CLI installer operation.
     Cli,
     /// Abort an in-flight fetch or upstream read and keep the previous reading.
@@ -590,6 +623,7 @@ impl ProgressCancel {
             Self::Open
             | Self::View
             | Self::Analysis
+            | Self::Dependencies
             | Self::ReviewAnalysis
             | Self::Cli
             | Self::Git => Some("Cancel"),
@@ -603,6 +637,7 @@ impl ProgressCancel {
             Self::View => Some(Cmd::CancelViewLoad),
             Self::Analysis => Some(Cmd::CancelAnalysis),
             Self::ReviewAnalysis => Some(Cmd::CancelReviewAnalysis),
+            Self::Dependencies => Some(Cmd::CancelDependencies),
             Self::Cli => Some(Cmd::Cli(crate::ui::CliAction::Cancel)),
             Self::Git => Some(Cmd::CancelGitRead),
         }

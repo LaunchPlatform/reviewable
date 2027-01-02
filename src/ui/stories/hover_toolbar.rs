@@ -49,6 +49,27 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             folder: "Components/Code",
+            tags: &["inspection", "hover"],
+            group: "Type hover",
+            name: "Missing Rust dependencies",
+            make: || Box::new(Fixture::new(Placement::Missing(false))),
+        },
+        Story {
+            folder: "Components/Code",
+            tags: &["inspection", "hover"],
+            group: "Type hover",
+            name: "Interrupted navigation refresh",
+            make: || Box::new(Fixture::new(Placement::Interrupted)),
+        },
+        Story {
+            folder: "Components/Code",
+            tags: &["inspection", "hover"],
+            group: "Type hover",
+            name: "Missing Cargo workspace lockfile",
+            make: || Box::new(Fixture::new(Placement::NoLock)),
+        },
+        Story {
+            folder: "Components/Code",
             tags: &["inspection", "hover", "empty"],
             group: "Type hover",
             name: "Type unavailable",
@@ -120,6 +141,9 @@ pub(super) fn stories() -> Vec<Story> {
 #[derive(Clone, Copy)]
 enum Placement {
     Unavailable,
+    Missing(bool),
+    NoLock,
+    Interrupted,
     Project(Phase),
     Loading,
     Inline,
@@ -218,6 +242,12 @@ impl Fixture {
                 ui.ctx().request_repaint();
             }
             ui.add_space(200.);
+        } else if matches!(
+            self.placement,
+            Placement::Missing(_) | Placement::NoLock | Placement::Interrupted | Placement::Typed
+        ) {
+            // Leave room for the confirmation and retry rows above the name.
+            ui.add_space(152.);
         } else {
             ui.add_space(64.);
         }
@@ -298,8 +328,8 @@ impl StoryState for Fixture {
             previous: self.previous,
             offer: self.offer,
         };
-        let info =
-            matches!(self.placement, Placement::Typed).then(|| crate::analysis::hover::Info {
+        let info = matches!(self.placement, Placement::Typed | Placement::Interrupted).then(|| {
+            crate::analysis::hover::Info {
                 text: "let result: Result<User, Error>".into(),
                 module: Some("app::model".into()),
                 targets: ["Result", "User", "Error"]
@@ -310,16 +340,39 @@ impl StoryState for Fixture {
                     })
                     .into(),
                 ..Default::default()
-            });
+            }
+        });
         let signature = self.signature();
         let status = match self.placement {
             Placement::Script | Placement::Updates(2 | 3) => Some(Header::Ready(&signature)),
             Placement::Project(phase) => Some(Header::Project(phase)),
+            Placement::Interrupted => Some(Header::RetryNavigation(info.as_ref())),
+            Placement::NoLock => Some(Header::Dependencies {
+                confirm: false,
+                offer: crate::analysis::recovery::Offer::ReloadOnly,
+            }),
+            Placement::Missing(confirm) => Some(Header::Dependencies {
+                confirm,
+                offer: crate::analysis::recovery::Offer::Download,
+            }),
             Placement::Unavailable => Some(Header::Unavailable),
             Placement::Loading | Placement::Updates(1) => Some(Header::Loading),
             _ => info.as_ref().map(Header::Ready),
         };
         let report = crate::ui::hover_toolbar::show(ui, &props, status);
+        if let Some(HoverToolbarEvent::Dependencies(action)) = report.event {
+            use crate::ui::hover_toolbar::DependencyAction;
+            match action {
+                DependencyAction::Ask => self.placement = Placement::Missing(true),
+                DependencyAction::Cancel => self.placement = Placement::Missing(false),
+                DependencyAction::Allow | DependencyAction::Reload => {
+                    self.placement = Placement::Typed;
+                }
+                DependencyAction::Copy => ui
+                    .ctx()
+                    .copy_text(crate::analysis::recovery::FETCH_COMMAND.into()),
+            }
+        }
         if report.event == Some(HoverToolbarEvent::Retry) {
             self.placement = Placement::Typed;
         }

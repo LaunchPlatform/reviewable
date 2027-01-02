@@ -398,6 +398,13 @@ language should not need a keyword list in the viewer. Language service selectio
 UTF-16 request coordinates live in `analysis::hover`. The viewer owns the delay,
 pointer geometry, click stability and presentation of replies.
 
+When a type is unavailable, the selected language service can offer dependency
+recovery. The symbol hover toolbar presents that offer and collects consent.
+Analysis checks that the request still belongs to the same service and revision.
+For Rust it reloads the Cargo workspace in the live process, retries the active
+hover and refreshes Rust definitions in the existing symbol index. The syntax
+index and results from other language services remain available.
+
 For regression tests, vary the language, source side, index availability and spelling.
 Use the same word in code and prose, and test the actions independently. See
 `analysis::interaction::tests` and the PR diff view tests in `ui::text_view::patch`.

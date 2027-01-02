@@ -149,6 +149,11 @@ Approving access lets the request proceed. It does not give the PR an Approve ve
 objects and caches for that author and repository. **Review once** uses temporary Git storage.
 Neither decision signs in to a model provider or grants AI tool permissions.
 
+**Allow once** in the **symbol hover toolbar** authorizes one Cargo dependency
+download for the active revision. It does not change project trust or PR author
+trust. The **Cargo workspace** is the set of Rust packages Cargo manages together.
+See [Rust type hover](README.md#rust-type-hover).
+
 For behavior and setup, see [the user guide](README.md), [GitHub](docs/github.md),
 [Ask AI](docs/ask-ai.md), [CLI providers](docs/cli-providers.md) and
 [language services](docs/language-services.md).

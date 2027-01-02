@@ -360,11 +360,26 @@ toolchain overrides. Check `rustup show active-toolchain` outside the checkout a
 install the components for that toolchain too if it differs. Fetch dependencies
 from a trusted checkout matching the After revision.
 
-If `let mut event = None` shows **Type unavailable** while other variables work,
-check that the analyzer can see the standard library sources for `Option`. If only
-dependency methods fail, check the Cargo cache. Reopen the review after changing
-the setup so a fresh server loads it. **Retry** repeats a query on the existing
-server. On the Before side of a diff, navigation uses syntax only.
+Rust type hover requires **project trust**. For a **PR snapshot**, it also
+requires **PR author trust**. **Review once** and the **Before** side of a
+diff use syntax only.
+
+When Cargo reports missing dependencies, the **symbol hover toolbar** offers
+**Download dependencies** and **Copy command** if the project root contains
+both `Cargo.toml` and `Cargo.lock`. Choose **Allow once** to run
+`cargo fetch --locked` for the active revision. Cargo may contact registries
+and Git hosts. The Rust language service stays offline.
+
+To fetch manually, run the copied command in a trusted checkout matching the
+active file or the **After** revision of the diff. Then choose **Retry**.
+Reviewable reloads the Cargo workspace in the existing rust-analyzer process,
+retries the active hover and refreshes the Rust results in the symbol index.
+You can cancel from the progress indicator. If navigation refresh stops after
+the type appears, choose **Retry navigation** to refresh definitions offline.
+
+For other unavailable types, **Retry** repeats the hover query. If standard
+types such as `Option` are missing, check `rust-src` and reopen the project
+or PR after installing it.
 
 ## Indexing performance
 
