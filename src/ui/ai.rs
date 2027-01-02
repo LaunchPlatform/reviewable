@@ -257,6 +257,8 @@ struct LocalNote {
     location: Location,
     dismissed: bool,
     collapsed: bool,
+    #[serde(skip)]
+    unread_reply: Option<u64>,
     input: ComposerDraft,
     #[serde(skip)]
     editing: bool,
@@ -297,6 +299,7 @@ impl ChatAndNoteState {
             location,
             dismissed: false,
             collapsed: false,
+            unread_reply: None,
             input: ComposerDraft {
                 model: self.annotation_model(),
                 ..ComposerDraft::default()
@@ -522,6 +525,12 @@ impl State {
                 m.answer = text.into();
                 m.rendered = Some(body);
                 m.status = RequestStatus::Complete;
+                if let Some(key) = m.note_key
+                    && let Some(note) = self.chat_and_notes.notes.iter_mut().find(|n| n.key == key)
+                    && note.collapsed
+                {
+                    note.unread_reply = Some(id);
+                }
             } else {
                 m.status = RequestStatus::Failed;
             }
@@ -584,7 +593,7 @@ pub(super) fn ai_annotation_queue(
     model_display_name: &str,
     pending: Option<&str>,
     questions: &[&str],
-) -> u64 {
+) -> (u64, u64) {
     with(ctx, |s| {
         s.chat_and_notes.tool_tabs.create();
         let document = Document {
@@ -631,8 +640,31 @@ pub(super) fn ai_annotation_queue(
             }
             s.enqueue(ctx, id);
         }
-        key
+        (key, active)
     })
+}
+
+#[cfg(feature = "storybook")]
+pub(super) fn finish_annotation_reply(ctx: &Context, id: u64, answer: &str) {
+    use crate::shell::markdown::{Block, Cell, Span, Style};
+    let body = Markdown(vec![Block::Line(Cell {
+        spans: vec![Span {
+            text: answer.into(),
+            style: Style::Text {
+                strong: false,
+                emphasis: false,
+                heading: None,
+                strike: false,
+            },
+            link: None,
+            revision: None,
+            edits: None,
+        }],
+        ..Cell::default()
+    })]);
+    with(ctx, |s| {
+        s.complete(id, Some((answer.into(), Arc::new(body))));
+    });
 }
 
 #[cfg(feature = "storybook")]

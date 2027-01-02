@@ -1013,13 +1013,13 @@ fn note_header(
     open: &mut Option<(usize, u64)>,
 ) {
     ui.horizontal_wrapped(|ui| {
-        const SPINNER_SIZE: f32 = 16.;
+        const INDICATOR_SIZE: f32 = 16.;
         ui.set_row_height(24.);
         let right = ui.max_rect().right();
         if n.collapsed {
             // Wrap the byline early so the spinner fits beside its last word.
             ui.set_max_width(
-                (ui.available_width() - ui.spacing().item_spacing.x - SPINNER_SIZE).max(0.),
+                (ui.available_width() - ui.spacing().item_spacing.x - INDICATOR_SIZE).max(0.),
             );
         }
         if n.annotation.is_some() {
@@ -1043,13 +1043,24 @@ fn note_header(
             {
                 ui.add(
                     egui::Spinner::new()
-                        .size(SPINNER_SIZE)
+                        .size(INDICATOR_SIZE)
                         .color(AnnotationKind::Ai.color(ui)),
                 )
                 .accessible_name("Thinking")
                 .on_hover_text("Thinking…");
+            } else if let Some(id) = n.unread_reply
+                && turns.iter().any(|(_, turn)| turn.id == id)
+            {
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::Vec2::splat(INDICATOR_SIZE), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(rect.center(), 4., AnnotationKind::Ai.color(ui));
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Status, true, "New reply")
+                });
+                response.on_hover_text("New reply");
             } else {
-                ui.allocate_space(egui::Vec2::splat(SPINNER_SIZE));
+                ui.allocate_space(egui::Vec2::splat(INDICATOR_SIZE));
             }
         }
         thread::header_tools(ui, |ui| {
@@ -1064,6 +1075,9 @@ fn note_header(
                 *focus = Some(n.key);
             }
         });
+        if !n.collapsed {
+            n.unread_reply = None;
+        }
     });
 }
 
@@ -1113,15 +1127,18 @@ mod tests {
             let id = chat.submit(Some(key), ComposerDraft::default());
             chat.turn(id).unwrap().status = status;
         }
-        let note = &mut chat.notes[0];
-        note.editing = false;
-        let mut turns: Vec<_> = chat.tool_tabs.chats[0]
-            .turns
-            .iter_mut()
-            .map(|m| (0, m))
-            .collect();
-        turns[0].1.model_display_name = "Example Local".into();
-        let header = |width, note: &mut LocalNote, turns: &[(usize, &mut ChatTurn)]| {
+        chat.notes[0].editing = false;
+        let turns = &mut chat.tool_tabs.chats[0].turns;
+        turns[0].model_display_name = "Example Local".into();
+        let reply = turns[1].id;
+        let header = |width, state: &mut State| {
+            let chat = &mut state.chat_and_notes;
+            let note = &mut chat.notes[0];
+            let turns: Vec<_> = chat.tool_tabs.chats[0]
+                .turns
+                .iter_mut()
+                .map(|m| (0, m))
+                .collect();
             let mut height = 0.;
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 ui.set_width(width);
@@ -1130,7 +1147,7 @@ mod tests {
                     ui,
                     note,
                     kit::HoverActions::for_card(ui),
-                    turns,
+                    &turns,
                     &mut None,
                     &mut None,
                 );
@@ -1166,16 +1183,42 @@ mod tests {
                     "model {model:?}, spinner {spinner:?}"
                 );
             }
-            (indicators.len(), height)
+            let dot = out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Circle(circle) => Some(circle.center),
+                _ => None,
+            });
+            (indicators, dot, height)
         };
-        assert_eq!(header(780., note, &turns).0, 0);
-        note.collapsed = true;
+        let answer = || {
+            Some((
+                "Ready".into(),
+                std::sync::Arc::new(super::super::Markdown::parse("Ready")),
+            ))
+        };
+        assert_eq!(header(780., &mut state).0.len(), 0);
+        state.complete(reply, answer());
+        state.chat_and_notes.notes[0].collapsed = true;
+        assert!(header(780., &mut state).1.is_none());
         for width in [780., 222., 126.] {
-            turns[1].1.status = RequestStatus::Pending;
-            let (count, height) = header(width, note, &turns);
-            assert_eq!(count, 1);
-            turns[1].1.status = RequestStatus::Complete;
-            assert_eq!(header(width, note, &turns), (0, height));
+            state.chat_and_notes.turn(reply).unwrap().status = RequestStatus::Pending;
+            let (spinners, dot, height) = header(width, &mut state);
+            assert_eq!(spinners.len(), 1);
+            assert!(dot.is_none());
+            state.complete(reply, answer());
+            let (idle, dot, done_height) = header(width, &mut state);
+            assert_eq!(idle.len(), 0);
+            assert_eq!(height, done_height);
+            let spinner = spinners[0];
+            let dot = dot.expect("reply finished while collapsed");
+            assert!(
+                (f64::from(dot.x) - f64::midpoint(spinner.x0, spinner.x1)).abs() < 1.
+                    && (f64::from(dot.y) - f64::midpoint(spinner.y0, spinner.y1)).abs() < 1.
+            );
+            assert_eq!(header(width, &mut state).1, Some(dot));
+            state.chat_and_notes.notes[0].collapsed = false;
+            header(width, &mut state);
+            state.chat_and_notes.notes[0].collapsed = true;
+            assert!(header(width, &mut state).1.is_none());
         }
     }
 

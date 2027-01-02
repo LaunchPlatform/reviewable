@@ -129,14 +129,14 @@ struct ChatTurn {
 }
 #[derive(Default)]
 pub(in crate::ui::stories) struct AiAnnotationQueue {
-    key: Option<u64>,
+    annotation: Option<(u64, u64)>,
     pending: Option<&'static str>,
 }
 
 impl AiAnnotationQueue {
     pub(in crate::ui::stories) fn thinking() -> Self {
         Self {
-            key: None,
+            annotation: None,
             pending: Some("What invalidates the cache?"),
         }
     }
@@ -145,7 +145,7 @@ impl AiAnnotationQueue {
 impl StoryState for AiAnnotationQueue {
     fn ui(&mut self, ui: &mut Ui) {
         use crate::ui::{ai, inline_annotations};
-        let key = *self.key.get_or_insert_with(|| {
+        let (key, active) = *self.annotation.get_or_insert_with(|| {
             ai::ai_annotation_queue(
                 ui.ctx(),
                 EXPLANATION_MODEL,
@@ -171,6 +171,10 @@ impl StoryState for AiAnnotationQueue {
                     },
                 );
             }
+        }
+        if self.pending.is_some() && ui.button("Finish reply").clicked() {
+            ai::finish_annotation_reply(ui.ctx(), active, ANSWER);
+            self.pending = None;
         }
     }
 }
