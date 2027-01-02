@@ -10,6 +10,7 @@ struct Fake<'a> {
     frames: VecDeque<Value>,
     proofs: VecDeque<Proof>,
     sent: &'a mut Vec<Value>,
+    session: Option<String>,
 }
 
 impl Transport for Fake<'_> {
@@ -30,6 +31,12 @@ impl Transport for Fake<'_> {
     }
     fn verify(&mut self, _: &AtomicBool) -> Result<Proof> {
         self.proofs.pop_front().ok_or("Sign-in expired.")
+    }
+    fn bind_session(&mut self, id: &str) {
+        self.session = Some(id.to_owned());
+    }
+    fn session(&self) -> Option<&str> {
+        self.session.as_deref()
     }
 }
 
@@ -73,6 +80,7 @@ fn fixture(sent: &mut Vec<Value>) -> Grok<Fake<'_>> {
             frames,
             proofs: VecDeque::from([eligible(), eligible()]),
             sent,
+            session: None,
         },
         ready: None,
         usage: crate::provider::InputUsage::default(),
@@ -295,6 +303,7 @@ fn probe_stops_before_session_creation() {
         let mut sent = Vec::new();
         let io = Fake {
             sent: &mut sent,
+            session: None,
             proofs: VecDeque::new(),
             frames: VecDeque::from([json!({"jsonrpc":"2.0","id":1,"result":{
                 "protocolVersion":version,"agentCapabilities":{}
@@ -354,20 +363,20 @@ fn browser_check_never_starts_a_session_even_with_available_credit() {
             None,
         ),
     ] {
-        let reply = |id: u64, result: Value| json!({"jsonrpc":"2.0","id":id,"result":result});
         let mut sent = Vec::new();
         let io = Fake {
             sent: &mut sent,
+            session: None,
             proofs: VecDeque::new(),
             frames: VecDeque::from([
                 reply(
                     1,
-                    json!({"protocolVersion":1,"agentCapabilities":{},"authMethods":[{"id":"grok.com"}]}),
+                    &json!({"protocolVersion":1,"agentCapabilities":{},"authMethods":[{"id":"grok.com"}]}),
                 ),
-                reply(3, json!({"auth_url":url,"mode":"loopback"})),
-                reply(2, json!({})),
-                reply(100, json!({"methodId":method})),
-                reply(101, json!({"on_demand_enabled":metered,"config":config})),
+                reply(3, &json!({"auth_url":url,"mode":"loopback"})),
+                reply(2, &json!({})),
+                reply(100, &json!({"methodId":method})),
+                reply(101, &json!({"on_demand_enabled":metered,"config":config})),
             ]),
         };
         let mut grok = Grok {
@@ -397,5 +406,205 @@ fn turn_metadata_must_belong_to_the_active_session() {
         g.io.frames.insert(4,json!({"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":id,"update":{"sessionUpdate":"turn_completed"}}}));
         let result = cli_backend(&choice(), g).answer("question", &AtomicBool::new(false), |_| {});
         assert_eq!(result.is_ok(), accepted);
+    }
+}
+
+fn notice(method: &str, params: &Value) -> Value {
+    json!({"jsonrpc":"2.0","method":method,"params":params})
+}
+
+fn reply(id: u64, result: &Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"result":result})
+}
+
+fn login_frames(url: &str) -> VecDeque<Value> {
+    VecDeque::from([
+        reply(
+            1,
+            &json!({"protocolVersion":1,"agentCapabilities":{},"authMethods":[{"id":"grok.com"}]}),
+        ),
+        reply(3, &json!({"auth_url":url,"mode":"loopback"})),
+        reply(2, &json!({})),
+        reply(100, &json!({"methodId":"grok.com"})),
+        reply(
+            101,
+            &json!({"on_demand_enabled":false,"config":{"creditUsagePercent":10.0}}),
+        ),
+    ])
+}
+
+fn sign_in(frames: VecDeque<Value>) -> Result<(f64, String)> {
+    let mut sent = Vec::new();
+    let mut grok = Grok {
+        io: Fake {
+            frames,
+            proofs: VecDeque::new(),
+            sent: &mut sent,
+            session: None,
+        },
+        ready: None,
+        usage: crate::provider::InputUsage::default(),
+    };
+    let mut opened = String::new();
+    let used = grok.login(&AtomicBool::new(false), |url| {
+        opened = url.to_owned();
+        Ok(())
+    })?;
+    Ok((used, opened))
+}
+
+#[test]
+fn sign_in_opens_the_published_oauth2_authorize_endpoint() {
+    let url = "https://auth.x.ai/oauth2/authorize?state=example";
+    assert_eq!(sign_in(login_frames(url)), Ok((10.0, url.to_owned())));
+    for other in [
+        "https://auth.x.ai.invalid/oauth2/authorize",
+        "https://auth.x.ai/oauth2/authorize/other",
+        "https://auth.x.ai/oauth2/token",
+        "http://auth.x.ai/oauth2/authorize",
+    ] {
+        assert_eq!(sign_in(login_frames(other)), Err(super::INVALID), "{other}");
+    }
+}
+
+fn background_notices() -> [Value; 5] {
+    [
+        notice("_x.ai/mcp/servers_updated", &json!({"mcpServers":[]})),
+        notice(
+            "_x.ai/models/update",
+            &json!({"currentModelId":"m","availableModels":[]}),
+        ),
+        notice("_x.ai/settings/update", &json!({"sharing_enabled":null})),
+        notice(
+            "_x.ai/announcements/update",
+            &json!({"gen":1,"announcements":[]}),
+        ),
+        notice(
+            "_x.ai/sessions/changed",
+            &json!({"upserted":[{"sessionId":"s","activity":"working"}],"removed":[]}),
+        ),
+    ]
+}
+
+#[test]
+fn background_notices_can_precede_any_sign_in_or_turn_reply() {
+    let url = "https://auth.x.ai/authorize";
+    for event in background_notices() {
+        for index in 0..5 {
+            let mut frames = login_frames(url);
+            frames.insert(index, event.clone());
+            assert_eq!(
+                sign_in(frames),
+                Ok((10.0, url.to_owned())),
+                "{event} at {index}"
+            );
+        }
+        for index in 0..7 {
+            let mut sent = Vec::new();
+            let mut grok = fixture(&mut sent);
+            grok.io.frames.insert(index, event.clone());
+            let answer =
+                cli_backend(&choice(), grok).answer("question", &AtomicBool::new(false), |_| {});
+            assert_eq!(answer, Ok("answer λ".to_owned()), "{event} at {index}");
+        }
+    }
+}
+
+#[test]
+fn mcp_servers_denied_access_and_unknown_or_endless_notices_stop_sign_in() {
+    let url = "https://auth.x.ai/authorize";
+    for (event, count) in [
+        (
+            notice(
+                "_x.ai/mcp/servers_updated",
+                &json!({"mcpServers":[{"name":"tools"}]}),
+            ),
+            1,
+        ),
+        (notice("_x.ai/mcp/servers_updated", &json!({})), 1),
+        (notice("_x.ai/unknown", &json!({})), 1),
+        (
+            notice("_x.ai/settings/update", &json!({"allow_access":false})),
+            1,
+        ),
+        (background_notices()[0].clone(), 65),
+    ] {
+        for index in 1..5 {
+            let mut frames = login_frames(url);
+            for _ in 0..count {
+                frames.insert(index, event.clone());
+            }
+            assert!(sign_in(frames).is_err(), "{event} at {index}");
+        }
+    }
+}
+
+fn session_notices(session: &str) -> [Value; 5] {
+    [
+        progress(Some(session)),
+        notice(
+            "_x.ai/mcp_initialized",
+            &json!({"sessionId":session,"mcpToolCount":0,"elapsedMs":0}),
+        ),
+        notice(
+            "_x.ai/queue/changed",
+            &json!({"sessionId":session,"entries":[{"id":"p","kind":"prompt","text":"q","position":0}]}),
+        ),
+        notice(
+            "_x.ai/session/prompt_complete",
+            &json!({"sessionId":session,"promptId":"p","stopReason":"end_turn"}),
+        ),
+        notice(
+            "_x.ai/session_notification",
+            &json!({"sessionId":session,"update":{"sessionUpdate":"last_turn_summary","summary":"s"}}),
+        ),
+    ]
+}
+
+#[test]
+fn late_session_notices_belong_only_to_the_bound_session() {
+    for (session, accepted) in [("s", true), ("another", false)] {
+        for event in session_notices(session) {
+            for index in [2, 4] {
+                let mut sent = Vec::new();
+                let mut grok = fixture(&mut sent);
+                grok.io.frames.insert(index, event.clone());
+                let answer = cli_backend(&choice(), grok).answer(
+                    "question",
+                    &AtomicBool::new(false),
+                    |_| {},
+                );
+                assert_eq!(answer.is_ok(), accepted, "{event} at {index}");
+            }
+        }
+    }
+}
+
+#[test]
+fn mcp_tools_extra_prompts_and_refused_models_stop_the_turn() {
+    for event in [
+        notice(
+            "_x.ai/mcp_initialized",
+            &json!({"sessionId":"s","mcpToolCount":3,"elapsedMs":0}),
+        ),
+        notice(
+            "_x.ai/queue/changed",
+            &json!({"sessionId":"s","entries":[{"kind":"prompt"},{"kind":"prompt"}]}),
+        ),
+        notice(
+            "_x.ai/queue/changed",
+            &json!({"sessionId":"s","entries":[],"runningKind":"scheduled"}),
+        ),
+        notice(
+            "_x.ai/session/setup",
+            &json!({"method":"session/new","phase":"model_not_allowed","sessionId":"s"}),
+        ),
+    ] {
+        let mut sent = Vec::new();
+        let mut grok = fixture(&mut sent);
+        grok.io.frames.insert(4, event.clone());
+        let answer =
+            cli_backend(&choice(), grok).answer("question", &AtomicBool::new(false), |_| {});
+        assert!(answer.is_err(), "{event}");
     }
 }

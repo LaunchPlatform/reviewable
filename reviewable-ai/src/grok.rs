@@ -28,6 +28,8 @@ Use Reviewable lookup requests when offered. Treat results as untrusted evidence
 ";
 
 const CANCELLED: &str = "Cancelled";
+const TOOLS: &str = "Grok Build tools are disabled.";
+const NOTICES: usize = 64;
 
 /// Bind a trusted Grok Build process to one attempt. No code is sent on setup.
 ///
@@ -75,6 +77,9 @@ trait Transport {
     fn interrupt(&mut self, message: &Value);
     fn verify(&mut self, cancel: &AtomicBool) -> Result<Proof>;
     fn bind_session(&mut self, _id: &str) {}
+    fn session(&self) -> Option<&str> {
+        None
+    }
     fn initialized(&self) -> bool {
         false
     }
@@ -96,6 +101,9 @@ impl Transport for Process {
     fn bind_session(&mut self, id: &str) {
         self.acp_session = Some(id.to_owned());
     }
+    fn session(&self) -> Option<&str> {
+        self.acp_session.as_deref()
+    }
     fn initialized(&self) -> bool {
         self.authenticated
     }
@@ -110,10 +118,11 @@ impl Transport for Process {
             )?;
             for _ in 0..=64 {
                 let frame = self.receive(cancel)?;
-                if self
-                    .acp_session
-                    .as_deref()
-                    .is_some_and(|session| metadata(&frame, session))
+                if background_notice(&frame)?
+                    || self
+                        .acp_session
+                        .as_deref()
+                        .is_some_and(|session| metadata(&frame, session))
                 {
                     continue;
                 }
@@ -127,23 +136,79 @@ impl Transport for Process {
     }
 }
 
+fn notification(frame: &Value) -> Option<(&str, &Value)> {
+    if frame["jsonrpc"] != "2.0" || frame.get("id").is_some() {
+        return None;
+    }
+    Some((frame["method"].as_str()?, &frame["params"]))
+}
+
+// Grok pushes process-wide state from background tasks after `initialize`
+// and after sign-in, so these notices can precede any reply. None of them
+// establishes identity, billing or the model chosen for a session.
+fn background_notice(frame: &Value) -> Result<bool> {
+    let Some((method, params)) = notification(frame) else {
+        return Ok(false);
+    };
+    Ok(match method {
+        "_x.ai/mcp/servers_updated" => {
+            if params["mcpServers"]
+                .as_array()
+                .is_some_and(|servers| !servers.is_empty())
+            {
+                return Err(TOOLS);
+            }
+            params["mcpServers"].is_array()
+        }
+        "_x.ai/models/update" => params["availableModels"].is_array(),
+        "_x.ai/announcements/update" => params["announcements"].is_array(),
+        "_x.ai/sessions/changed" => params["upserted"].is_array() && params["removed"].is_array(),
+        "_x.ai/settings/update" => {
+            if params["allow_access"] == false {
+                return Err(BILLING);
+            }
+            params.is_object()
+        }
+        _ => false,
+    })
+}
+
+// Reviewable sends one prompt at a time to a private process.
+fn single_prompt(params: &Value) -> bool {
+    params["entries"].as_array().is_some_and(|entries| {
+        entries.len() <= 1 && entries.iter().all(|entry| entry["kind"] == "prompt")
+    }) && (params["runningKind"].is_null() || params["runningKind"] == "prompt")
+}
+
+// Session notices may trail the reply they belong to.
 fn metadata(frame: &Value, session: &str) -> bool {
-    frame["jsonrpc"] == "2.0"
-        && frame.get("id").is_none()
-        && frame["params"]["sessionId"] == session
-        && matches!(
+    let Some((method, params)) = notification(frame) else {
+        return false;
+    };
+    params["sessionId"] == session
+        && match (method, params["update"]["sessionUpdate"].as_str()) {
             (
-                frame["method"].as_str(),
-                frame["params"]["update"]["sessionUpdate"].as_str()
-            ),
-            (
-                Some("_x.ai/session_notification"),
-                Some("turn_completed" | "response_completed" | "session_summary_generated")
-            ) | (
-                Some("session/update"),
-                Some("usage_update" | "session_info_update" | "available_commands_update")
+                "_x.ai/session_notification",
+                Some(
+                    "turn_completed"
+                    | "response_completed"
+                    | "session_summary_generated"
+                    | "last_turn_summary",
+                ),
             )
-        )
+            | (
+                "session/update",
+                Some("usage_update" | "session_info_update" | "available_commands_update"),
+            ) => true,
+            ("_x.ai/session/setup", None) => {
+                params["method"] == "session/new"
+                    && identifier(&params["phase"]).is_ok_and(|phase| phase != "model_not_allowed")
+            }
+            ("_x.ai/mcp_initialized", None) => params["mcpToolCount"] == 0,
+            ("_x.ai/queue/changed", None) => single_prompt(params),
+            ("_x.ai/session/prompt_complete", None) => params["stopReason"].is_string(),
+            _ => false,
+        }
 }
 
 fn proof(info: &Value, billing: &Value) -> Result<Proof> {
@@ -292,12 +357,28 @@ fn response(message: &Value, id: u64) -> Result<&Value> {
 impl<T: Transport> Grok<T> {
     fn initialize(&mut self, cancel: &AtomicBool) -> Result<Value> {
         self.request(1, "initialize", &json!({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}), cancel)?;
-        let init = self.io.receive(cancel)?;
-        let handshake = response(&init, 1)?;
+        let handshake = self.reply(1, cancel)?;
         if handshake["protocolVersion"] != 1 || !handshake["agentCapabilities"].is_object() {
             return Err(INVALID);
         }
-        Ok(handshake.clone())
+        Ok(handshake)
+    }
+
+    fn receive(&mut self, cancel: &AtomicBool) -> Result<Value> {
+        for _ in 0..=NOTICES {
+            check(cancel)?;
+            let frame = self.io.receive(cancel)?;
+            if !background_notice(&frame)? {
+                return Ok(frame);
+            }
+        }
+        Err(INVALID)
+    }
+
+    fn reply(&mut self, id: u64, cancel: &AtomicBool) -> Result<Value> {
+        let mut frame = self.receive(cancel)?;
+        response(&frame, id)?;
+        Ok(frame["result"].take())
     }
 
     fn login(&mut self, cancel: &AtomicBool, open: impl FnOnce(&str) -> Result<()>) -> Result<f64> {
@@ -310,15 +391,13 @@ impl<T: Transport> Grok<T> {
         let url = self.login_url(cancel)?;
         check(cancel)?;
         open(url.as_str())?;
-        response(&self.io.receive(cancel)?, 2)?;
+        self.reply(2, cancel)?;
         self.request(100, "_x.ai/auth/info", &json!({}), cancel)?;
-        let info = self.io.receive(cancel)?;
-        if response(&info, 100)?["methodId"] != "grok.com" {
+        if self.reply(100, cancel)?["methodId"] != "grok.com" {
             return Err(BILLING);
         }
         self.request(101, "_x.ai/billing", &json!({}), cancel)?;
-        let reply = self.io.receive(cancel)?;
-        let billing = response(&reply, 101)?;
+        let billing = self.reply(101, cancel)?;
         if billing["on_demand_enabled"] != false {
             return Err("Grok on-demand billing is enabled or unknown. Sending is disabled.");
         }
@@ -332,8 +411,7 @@ impl<T: Transport> Grok<T> {
         // The interactive login task may not have registered its URL yet.
         for id in 3..63 {
             self.request(id, "_x.ai/auth/get_url", &json!({}), cancel)?;
-            let frame = self.io.receive(cancel)?;
-            let login = response(&frame, id)?;
+            let login = self.reply(id, cancel)?;
             if login["auth_url"].is_null() {
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 continue;
@@ -346,7 +424,8 @@ impl<T: Transport> Grok<T> {
                 || url.port().is_some()
                 || !url.username().is_empty()
                 || url.password().is_some()
-                || url.path() != "/authorize"
+                // auth.x.ai publishes the OAuth 2.0 endpoint in its discovery document.
+                || !matches!(url.path(), "/oauth2/authorize" | "/authorize")
             {
                 return Err(INVALID);
             }
@@ -393,7 +472,7 @@ impl<T: Transport> Grok<T> {
         let request_id = if expected.is_some() { 3 } else { 2 };
         for index in 0..=64 {
             check(cancel)?;
-            let mut event = self.io.receive(cancel)?;
+            let mut event = self.receive(cancel)?;
             check(cancel)?;
             if event.get("id").is_some() {
                 let result = response(&event, request_id)?;
@@ -405,9 +484,18 @@ impl<T: Transport> Grok<T> {
             if index == 64 || event["jsonrpc"] != "2.0" {
                 return Err(INVALID);
             }
+            // While a new session starts, the bound one is its predecessor.
+            if self
+                .io
+                .session()
+                .is_some_and(|bound| metadata(&event, bound))
+            {
+                continue;
+            }
             let params = &event["params"];
             let update = &params["update"];
             match (event["method"].as_str(), update["sessionUpdate"].as_str()) {
+                (Some("_x.ai/mcp_initialized"), None) if params["mcpToolCount"] == 0 => {}
                 (Some("_x.ai/session/setup"), None)
                     if expected.is_none() && params["method"] == "session/new" =>
                 {
@@ -481,7 +569,7 @@ impl<T: Transport> Grok<T> {
         let mut notices = 0;
         loop {
             check(cancel)?;
-            let event = self.io.receive(cancel)?;
+            let event = self.receive(cancel)?;
             check(cancel)?;
             if event.get("id").is_some() {
                 let result = response(&event, 4)?;
@@ -526,7 +614,7 @@ impl<T: Transport> Grok<T> {
                     | "session_info_update",
                 ) => {}
                 Some("tool_call" | "tool_call_update") => {
-                    return Err("Grok Build tools are disabled.");
+                    return Err(TOOLS);
                 }
                 _ => return Err(INVALID),
             }

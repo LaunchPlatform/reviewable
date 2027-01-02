@@ -67,6 +67,45 @@ done
 "#;
 
 #[test]
+fn grok_background_notices_survive_revalidation_and_a_second_session() {
+    let script = GROK
+        .replace(
+            r#"  echo '{"jsonrpc":"2.0","id":'"$2"#,
+            r#"  echo '{"jsonrpc":"2.0","method":"_x.ai/models/update","params":{"currentModelId":"example","availableModels":[]}}'
+  echo '{"jsonrpc":"2.0","id":'"$2"#,
+        )
+        .replace("https://auth.x.ai/authorize", "https://auth.x.ai/oauth2/authorize")
+        .replace(
+            "for n in 0 1 2; do\n",
+            r#"for n in 0 1 2; do
+  opts=$(echo "$opts" | sed 's/"sessionId":"s[0-9]*"/"sessionId":"s'"$n"'"/')
+"#,
+        )
+        .replace(
+            r#"  reply session/new 2 "$opts"
+"#,
+            r#"  if [ "$n" != 0 ]; then
+    read -r request
+    case "$request" in *"session/new"*) ;; *) exit 1;; esac
+    echo '{"jsonrpc":"2.0","method":"_x.ai/mcp_initialized","params":{"sessionId":"s'$((n-1))'","mcpToolCount":0,"elapsedMs":0}}'
+    echo '{"jsonrpc":"2.0","id":2,"result":'"$opts"'}'
+  else
+    reply session/new 2 "$opts"
+  fi
+  echo '{"jsonrpc":"2.0","method":"_x.ai/session/setup","params":{"method":"session/new","phase":"response_ready","sessionId":"s'"$n"'"}}'
+"#,
+        )
+        .replace(r#""sessionId":"s","update""#, r#""sessionId":"s'"$n"'","update""#);
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let connection = connect(CliProvider::GrokBuild, &script, &dir, &Checkout::default());
+    let cancel = AtomicBool::new(false);
+    for prompt in ["first", "second"] {
+        let reply = connection.answer("example", prompt, &cancel, |_| {});
+        assert_eq!(reply.as_deref(), Ok("answer"));
+    }
+}
+
+#[test]
 fn reuses_only_the_authenticated_process_and_streams_both_turns() {
     for (provider, script) in [(CliProvider::Codex, CODEX), (CliProvider::GrokBuild, GROK)] {
         let cancel = AtomicBool::new(false);
