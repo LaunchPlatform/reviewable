@@ -4512,9 +4512,7 @@ mod async_picker_tests {
         wait_for_picker(&mut app, &ctx);
 
         let first_load = app.picker.hold_load(Instant::now());
-        first_load.finish(crate::ui::app::picker::PickerOutcome::Ready(
-            crate::ui::app::picker::FolderBrowse::at(first),
-        ));
+        first_load.finish(first);
         app.apply(Cmd::Picker(PickerAction::Enter(second.clone())));
         assert!(
             first_load.is_cancelled(),
@@ -4539,9 +4537,9 @@ mod async_picker_tests {
         app.path_input = temp.display().to_string();
 
         // Cancelling the initial Browse dismisses the picker cleanly.
-        let initial_load = app.picker.hold_load(Instant::now());
+        app.apply(Cmd::Browse);
+        assert!(app.picker.is_loading());
         app.apply(Cmd::Picker(PickerAction::Cancel));
-        assert!(initial_load.is_cancelled());
         assert!(!app.picker.is_loading());
         assert!(
             !app.picker.is_open(),
@@ -4600,6 +4598,30 @@ mod async_picker_tests {
                     .any(|text| text.contains("Open project")),
             "cancelling navigation should restore the picker footer"
         );
+    }
+
+    #[test]
+    fn a_stopped_listing_closes_the_picker_and_shows_an_error() {
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        drop(app.picker.hold_load(Instant::now()));
+
+        app.poll_background(&ctx);
+        assert!(!app.picker.is_open());
+        assert_eq!(
+            app.error.as_deref(),
+            Some("Folder browser stopped unexpectedly.")
+        );
+    }
+
+    #[test]
+    fn closing_the_picker_cancels_its_listing() {
+        let mut app = ReviewApp::new(None);
+        let load = app.picker.hold_load(Instant::now());
+
+        app.apply(Cmd::Picker(PickerAction::Close));
+        assert!(!app.picker.is_open());
+        assert!(load.is_cancelled());
     }
 }
 

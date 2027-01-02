@@ -218,7 +218,7 @@ mod tests {
     use super::Worker;
     use std::sync::mpsc;
     use std::time::Duration;
-    #[cfg(test)]
+
     #[test]
     fn disconnected_is_terminal_and_distinct_from_pending() {
         let (tx, rx) = mpsc::channel::<()>();

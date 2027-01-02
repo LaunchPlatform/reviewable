@@ -15,6 +15,7 @@ enum Message<U, T> {
 /// replacing the worker in a slot is enough to supersede the previous job.
 pub(in crate::ui) struct StreamWorker<U, T> {
     worker: Worker<Message<U, T>>,
+    ended: bool,
 }
 
 /// The running job's connection to its [`StreamWorker`].
@@ -43,7 +44,7 @@ pub(in crate::ui) struct Stopped;
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::ui) struct Batch<U, T> {
     pub(in crate::ui) updates: Vec<U>,
-    /// Present once the job has ended. The owner then releases the worker.
+    /// Present in the one poll that observes the end of the job.
     pub(in crate::ui) outcome: Option<Result<T, Stopped>>,
 }
 
@@ -74,25 +75,31 @@ impl<U: Send + 'static, T: Send + 'static> StreamWorker<U, T> {
                 run_job(flag, sender, |_| Message::Done(work(&reporter)));
             },
         )?;
-        Ok(Self { worker })
+        Ok(Self {
+            worker,
+            ended: false,
+        })
     }
 
-    /// Drains queued messages without blocking.
+    /// Drains queued messages without blocking. Polls after the outcome
+    /// return an empty batch.
     pub(in crate::ui) fn poll(&mut self) -> Batch<U, T> {
         let mut updates = Vec::new();
+        if self.ended {
+            return Batch {
+                updates,
+                outcome: None,
+            };
+        }
         let outcome = loop {
             match self.worker.rx.try_recv() {
                 Ok(Message::Update(update)) => updates.push(update),
-                Ok(Message::Done(result)) => {
-                    // As in `Worker::poll`, a delivered result may hand its
-                    // cancel flag on to a child worker.
-                    self.worker.cancel = None;
-                    break Some(Ok(result));
-                }
+                Ok(Message::Done(result)) => break Some(Ok(result)),
                 Err(mpsc::TryRecvError::Empty) => break None,
                 Err(mpsc::TryRecvError::Disconnected) => break Some(Err(Stopped)),
             }
         };
+        self.ended = outcome.is_some();
         Batch { updates, outcome }
     }
 }
@@ -113,7 +120,11 @@ impl<U, T> StreamWorker<U, T> {
             cancel: Some(Arc::clone(&cancel)),
             rx,
         };
-        (Self { worker }, Fixture { cancel, tx })
+        let stream = Self {
+            worker,
+            ended: false,
+        };
+        (stream, Fixture { cancel, tx })
     }
 }
 
@@ -196,6 +207,11 @@ mod tests {
                 updates: vec![3],
                 outcome: Some(Ok("done"))
             }
+        );
+        assert_eq!(
+            worker.poll().outcome,
+            None,
+            "a delivered result is not reported again as a stopped job"
         );
     }
 

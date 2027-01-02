@@ -14,7 +14,6 @@ type LoadWorker = StreamWorker<String, PickerOutcome>;
 ///
 /// A listing belongs to the open picker, so closing the picker or starting
 /// another listing cancels it and discards its result.
-#[derive(Default)]
 pub(in crate::ui) struct FolderPicker {
     open: Option<OpenPicker>,
     notify: Arc<OnceLock<egui::Context>>,
@@ -238,10 +237,7 @@ impl FolderPicker {
     }
 
     /// Replaces any listing with one the test controls, started at `started_at`.
-    pub(in crate::ui) fn hold_load(
-        &mut self,
-        started_at: Instant,
-    ) -> crate::ui::worker::Fixture<String, PickerOutcome> {
+    pub(in crate::ui) fn hold_load(&mut self, started_at: Instant) -> HeldLoad {
         let (worker, fixture) = LoadWorker::fixture();
         self.open.get_or_insert_default().load = Some(Load {
             started_at,
@@ -249,7 +245,26 @@ impl FolderPicker {
             detail: "Reading folders…".to_owned(),
             worker,
         });
-        fixture
+        HeldLoad(fixture)
+    }
+}
+
+/// A listing that stays pending until the test finishes or drops it.
+#[cfg(test)]
+pub(in crate::ui) struct HeldLoad(crate::ui::worker::Fixture<String, PickerOutcome>);
+
+#[cfg(test)]
+impl HeldLoad {
+    pub(in crate::ui) fn finish(&self, dir: PathBuf) {
+        self.0.finish(PickerOutcome::Ready(FolderBrowse::at(dir)));
+    }
+
+    pub(in crate::ui) fn is_cancelled(&self) -> bool {
+        self.0.is_cancelled()
+    }
+
+    fn report(&self, detail: String) {
+        self.0.report(detail);
     }
 }
 
@@ -261,15 +276,6 @@ mod tests {
     use std::sync::mpsc;
 
     const TIMEOUT: Duration = Duration::from_secs(5);
-
-    fn listing(dir: &str) -> FolderBrowse {
-        FolderBrowse {
-            dir: PathBuf::from(dir),
-            listing: Ok(Vec::new()),
-            repositories: std::collections::HashMap::new(),
-            places: Vec::new(),
-        }
-    }
 
     fn shown(picker: &FolderPicker) -> Option<&Path> {
         picker.listing().map(|browse| browse.dir.as_path())
@@ -290,17 +296,15 @@ mod tests {
     }
 
     fn showing(dir: &str) -> FolderPicker {
-        let mut picker = FolderPicker::default();
-        picker
-            .hold_load(Instant::now())
-            .finish(PickerOutcome::Ready(listing(dir)));
+        let mut picker = FolderPicker::new(Arc::default());
+        picker.hold_load(Instant::now()).finish(PathBuf::from(dir));
         picker.poll(&egui::Context::default()).unwrap();
         picker
     }
 
     #[test]
     fn progress_shows_the_latest_detail_after_the_delay() {
-        let mut picker = FolderPicker::default();
+        let mut picker = FolderPicker::new(Arc::default());
         let load = picker.hold_load(Instant::now());
         load.report("Finding folder…".to_owned());
         load.report("Found 50 folders…".to_owned());
@@ -320,7 +324,7 @@ mod tests {
 
         picker
             .hold_load(Instant::now())
-            .finish(PickerOutcome::Ready(listing("/other")));
+            .finish(PathBuf::from("/other"));
         picker.poll(&egui::Context::default()).unwrap();
         assert_eq!(picker.chosen(), Some(PathBuf::from("/other")));
     }
@@ -331,7 +335,7 @@ mod tests {
         let next = temp.join("next");
         let mut picker = showing("/repo");
         let stale = picker.hold_load(Instant::now());
-        stale.finish(PickerOutcome::Ready(listing("/stale")));
+        stale.finish(PathBuf::from("/stale"));
 
         picker.enter(next.clone()).unwrap();
         assert!(stale.is_cancelled(), "the superseded listing is cancelled");
@@ -344,7 +348,7 @@ mod tests {
     fn cancelling_keeps_the_current_folder_and_ignores_a_queued_result() {
         let mut picker = showing("/repo");
         let load = picker.hold_load(Instant::now());
-        load.finish(PickerOutcome::Ready(listing("/late")));
+        load.finish(PathBuf::from("/late"));
 
         picker.cancel_load();
         picker.poll(&egui::Context::default()).unwrap();
@@ -357,7 +361,7 @@ mod tests {
     fn cancelling_the_first_listing_or_closing_stops_the_running_job() {
         let stops: [fn(&mut FolderPicker); 2] = [FolderPicker::cancel_load, FolderPicker::close];
         for stop in stops {
-            let mut picker = FolderPicker::default();
+            let mut picker = FolderPicker::new(Arc::default());
             picker.show_fixture(None);
             let (seen, observed) = mpsc::channel();
             picker
@@ -389,7 +393,7 @@ mod tests {
     fn a_panicking_listing_reports_an_error_and_falls_back() {
         let fail = |_: &Reporter<'_, String>| -> PickerOutcome { panic!("simulated failure") };
 
-        let mut first = FolderPicker::default();
+        let mut first = FolderPicker::new(Arc::default());
         first.show_fixture(None);
         first
             .start("Opening folder", "Finding folder…", fail)

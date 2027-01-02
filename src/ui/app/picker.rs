@@ -99,7 +99,7 @@ enum PickerTarget {
 }
 
 /// Result of a background folder-picker listing job.
-pub(in crate::ui) enum PickerOutcome {
+enum PickerOutcome {
     Ready(FolderBrowse),
     Cancelled,
 }
