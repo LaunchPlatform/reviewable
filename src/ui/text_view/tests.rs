@@ -3149,6 +3149,55 @@ fn minimap_renders_next_to_scrollbar_and_clicking_hunk_jumps_in_unified_and_spli
 }
 
 #[test]
+fn minimap_last_hunk_is_clickable_above_document_modes() {
+    use crate::ui::{Cmd, DiffMode};
+    let diff = format!(
+        "@@ -1,190 +1,200 @@\n{}{}",
+        " context\n".repeat(190),
+        "+added\n".repeat(10)
+    );
+    let mut app = crate::ui::ReviewApp::new(None);
+    let mut session = crate::ui::fixtures::file_session(
+        "/tmp/reviewable-minimap-end".into(),
+        crate::symbols::SymbolIndex::default(),
+        "src/lib.rs",
+        "fn main() {}\n",
+    );
+    session.center = crate::ui::SourceDocument::diff(
+        "src/lib.rs".to_owned(),
+        crate::diff::parse_unified(&diff),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    app.session = Some(session);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800., 500.));
+    for (mode, time) in [(DiffMode::Unified, 0.), (DiffMode::Split, 1.)] {
+        app.diff_mode = mode;
+        wait_for_minimap(&mut app, &ctx);
+        let _ = paint_center_cmds(&mut app, &ctx, screen, Vec::new(), time);
+        let _ = paint_center_cmds(&mut app, &ctx, screen, Vec::new(), time + 0.6);
+        let pos = screen.right_bottom() - egui::vec2(24., crate::ui::document_modes::HEIGHT + 12.);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let cmds = paint_center_cmds(
+            &mut app,
+            &ctx,
+            screen,
+            vec![egui::Event::PointerMoved(pos), button(true), button(false)],
+            time + 0.7,
+        );
+        assert!(
+            cmds.iter().any(|cmd| matches!(cmd, Cmd::RevealHunk { .. })),
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
 fn minimap_comment_click_tracks_live_threads_on_each_side_of_a_replacement() {
     use crate::ui::Cmd;
     use crate::ui::fixtures::note;

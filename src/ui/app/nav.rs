@@ -4271,6 +4271,8 @@ mod tests {
             icon
         };
         let away = screen.center();
+        // Let egui finish the area entrance animation before sampling idle opacity.
+        let _ = frame(-0.5, away);
         let _ = frame(0., away);
         let (button, idle) = frame(0.1, away).expect("windowed fullscreen button");
         for i in 1..=8 {
@@ -4296,6 +4298,35 @@ mod tests {
             .drop_without_applying_deltas();
         assert!(app.is_fullscreen());
         assert_eq!(app.nav_mode, NavMode::Off);
+    }
+
+    #[test]
+    fn fullscreen_controls_leave_dialogs_unobstructed() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+        app.toggle_fullscreen();
+        let icon = crate::ui::kit::phosphor_icon("corners-in")
+            .unwrap()
+            .0
+            .to_string();
+        let visible = |app: &mut ReviewApp, time| {
+            paint_texts(&ctx, app, time)
+                .iter()
+                .any(|text| text == &icon || text.contains("press F to exit fullscreen"))
+        };
+        let _ = visible(&mut app, 0.);
+        assert!(visible(&mut app, 0.1));
+        app.about = crate::ui::AboutState::Open;
+        assert!(!visible(&mut app, 0.2));
+        app.about = crate::ui::AboutState::Closed;
+        app.picker = Some(crate::ui::PickerState {
+            input: crate::ui::folder_picker::Input::default(),
+            browse: None,
+            pending_label: String::new(),
+        });
+        assert!(!visible(&mut app, 0.3));
+        app.picker = None;
+        assert!(visible(&mut app, 0.4));
     }
 
     #[test]

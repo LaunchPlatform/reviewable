@@ -1954,7 +1954,9 @@ impl super::ReviewApp {
         } else {
             area
         };
-        let show_modes = document.width() > 0. || fullscreen;
+        let show_modes = (document.width() > 0. || fullscreen)
+            && self.picker.is_none()
+            && self.about == super::AboutState::Closed;
         let mut map_area = area;
         if show_modes {
             events::document_modes(ui, anchor, self, &mut cmds);
