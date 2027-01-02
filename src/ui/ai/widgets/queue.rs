@@ -122,7 +122,7 @@ impl Row<'_> {
             return editor(ui, self.id, value);
         }
         let actions = HoverActions::for_card(ui);
-        ui.colored_label(kit::accent(ui), format!("You   {}", self.question));
+        super::bubble(ui, self.question);
         ui.horizontal(|ui| {
             ui.weak("Queued");
             controls(ui, actions, self.id)

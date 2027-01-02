@@ -880,10 +880,8 @@ pub(in crate::ui) fn inline(
                     if follow_up {
                         ui.separator();
                     }
-                    if m.status != RequestStatus::Queued
-                        && (follow_up || m.status == RequestStatus::Pending)
-                    {
-                        ui.colored_label(kit::accent(ui), format!("You   {}", m.question));
+                    if m.status != RequestStatus::Queued {
+                        widgets::bubble(ui, &m.question);
                     }
                     if follow_up {
                         let label = m.attribution(previous);

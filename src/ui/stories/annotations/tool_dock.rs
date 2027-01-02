@@ -348,7 +348,7 @@ impl Preview {
 
     fn event(&mut self, ui: &mut Ui) {
         let card = ChatAnnotation {
-            question: "Why clone the tree here?",
+            question: super::QUESTION,
             source: "src/cache.rs:43",
             collapsible: true,
         };
@@ -535,6 +535,7 @@ impl Preview {
                 self.reveal_chat = true;
             }
             Collapsed(self.inline.collapsed).show_body(ui, |ui| {
+                bubble(ui, super::QUESTION);
                 ui.scope(|ui| {
                     super::thread::body_text(ui, EXPLANATION);
                     crate::ui::ai::widgets::inline_copy(ui, EXPLANATION, None);

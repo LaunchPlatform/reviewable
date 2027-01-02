@@ -2520,7 +2520,7 @@ fn typing_after_quoting_appends_below_the_new_quote() {
 }
 
 #[test]
-fn inline_links_show_each_turns_display_name_only() {
+fn completed_inline_turns_keep_each_question_and_link_only_display_names() {
     use crate::ui::inline_annotations;
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
@@ -2539,8 +2539,11 @@ fn inline_links_show_each_turns_display_name_only() {
             None,
         );
         let model = s.chat_and_notes.models.api_models[0].id;
-        s.chat_and_notes.submit(Some(key), question(model));
-        let id = s.chat_and_notes.submit(Some(key), question(model));
+        let first = s.chat_and_notes.submit(Some(key), question(model));
+        s.chat_and_notes.turn(first).unwrap().status = RequestStatus::Complete;
+        let mut follow_up = question(model);
+        follow_up.text = "What if the file changes?".into();
+        let id = s.chat_and_notes.submit(Some(key), follow_up);
         let turn = s.chat_and_notes.turn(id).unwrap();
         turn.status = RequestStatus::Complete;
         turn.thinking = "Finished reading".into();
@@ -2570,6 +2573,15 @@ fn inline_links_show_each_turns_display_name_only() {
             _ => None,
         })
         .collect::<Vec<_>>();
+    assert_eq!(
+        labels
+            .iter()
+            .copied()
+            .filter(|label| label.ends_with('?'))
+            .collect::<Vec<_>>(),
+        ["why?", "What if the file changes?"],
+        "{labels:?}"
+    );
     assert!(
         labels.contains(&"Ollama") && labels.contains(&"Local · Work"),
         "{labels:?}"
