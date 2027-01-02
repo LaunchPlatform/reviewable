@@ -284,9 +284,14 @@ the Storybook catalog, list examples, or review a selection in order.
 
 Use **Next** and **Previous** to step through the review. You can reuse
 everything after the standalone `--` in a Storybook Cargo command.
-Both launchers share the last preview target and lock. Close one before
-starting the other. Run `.\preview-storybook` without a target to refresh
-the checkout using the same rules as `.\preview`.
+
+Open as many Storybook windows as you need, including while the app preview
+is running. Each uses a separate detached worktree and Cargo output directory.
+Your checkout, uncommitted files and app preview stay in place. A new concurrent
+window needs a first build. Closing it removes its clean worktree and keeps the
+build cache under the Git directory for reuse. Storybook refreshes its last
+target when you omit the PR or branch and the source checkout is unchanged.
+Otherwise it follows the current branch or detached app preview.
 
 To [capture diagnostics](docs/diagnostics.md#capture-one-run-for-sharing)
 for one preview, use a new file outside the checkout. Reinstall the launcher
@@ -301,7 +306,8 @@ The app writes the file locally. Close the preview and review it before sharing.
 Omit `--log-file` on the next run to stop capturing.
 
 Only preview code you trust. Cargo can execute code from the target during
-the build. Close the previous preview first. The command fetches the PR head
+the build. Close the previous **app** preview before running `.\preview` again.
+The app command fetches the PR head
 or remote branch from `github.com` (or `origin` if absent), stashes staged,
 unstaged and untracked changes, then checks out the commit detached and
 runs the fast build. Ignored caches and local branch tips stay in place.
