@@ -9,6 +9,40 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
+pub(crate) fn shows_project_phase(file: &str) -> bool {
+    super::interaction::rust_source(file)
+}
+
+pub(crate) fn client_for<'a>(
+    index: Option<&'a crate::symbols::SymbolIndex>,
+    interactive: Option<&'a Arc<Client>>,
+    file: &str,
+) -> Option<&'a Arc<Client>> {
+    index
+        .and_then(|idx| idx.hover_client(file))
+        .or_else(|| interactive.filter(|_| crate::analysis::interaction::rust_source(file)))
+}
+
+/// Validate the displayed position and translate its source byte to the
+/// zero-based UTF-16 coordinates used by the hover worker.
+pub(crate) fn hover_position(
+    index: &crate::symbols::SymbolIndex,
+    file: &str,
+    name: &str,
+    line: u32,
+    column: u32,
+) -> Option<(u32, u32)> {
+    let text = index.line_text(file, line)?;
+    let byte = usize::try_from(column).ok()?;
+    if !text.get(byte..)?.starts_with(name) {
+        return None;
+    }
+    Some((
+        line.checked_sub(1)?,
+        u32::try_from(text.get(..byte)?.encode_utf16().count()).ok()?,
+    ))
+}
+
 #[derive(Debug)]
 pub(crate) struct Client {
     pub(crate) focus: super::schedule::Focus,
@@ -70,7 +104,7 @@ impl Client {
             .expect("hover shutdown");
     }
 
-    #[cfg(any(test, feature = "storybook"))]
+    #[cfg(test)]
     fn fixture(tx: mpsc::SyncSender<Request>) -> Self {
         Self {
             tx,
@@ -486,22 +520,6 @@ fn rust_block(text: &str) -> Option<(&str, &str)> {
     }
     let (body, rest) = block.split_once("```")?;
     Some((body.trim(), rest))
-}
-
-/// Serve offline hover requests on the next Storybook frame.
-#[cfg(feature = "storybook")]
-pub(crate) fn story_client(
-    signature: fn(u32, u32) -> Option<&'static str>,
-) -> (Arc<Client>, impl Fn()) {
-    let (tx, rx) = mpsc::sync_channel::<Request>(2);
-    let poll = move || {
-        for request in rx.try_iter() {
-            let answer = signature(request.line, request.column).map(Info::from);
-            let _ = request.result.set(answer);
-            (request.wake)();
-        }
-    };
-    (Arc::new(Client::fixture(tx)), poll)
 }
 
 #[cfg(test)]

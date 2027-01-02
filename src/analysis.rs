@@ -9,6 +9,7 @@
 //! SourceKit-LSP on the same choice; that server is looked up on the host.
 
 pub(crate) mod hover;
+pub(crate) mod interaction;
 mod metrics;
 pub(crate) mod schedule;
 mod services;

@@ -1,7 +1,7 @@
 //! One hover generation per code view. The ticket owns its reply slot, so
 //! a late response can never update a newer token or a replacement index.
 use super::{Hover, hover_toolbar::Header, inspection::InspectionSource};
-use crate::analysis::hover::{Client, Ticket};
+use crate::analysis::hover::{Client, Ticket, client_for, hover_position};
 use crate::symbols::SymbolIndex;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -56,36 +56,17 @@ pub(super) struct Source<'a> {
     pub phase: Option<Phase>,
 }
 
-fn rust_name(hover: &Hover) -> bool {
-    hover.inspection_source != Some(InspectionSource::Before)
-        && std::path::Path::new(&hover.file)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
-}
-
 impl Source<'_> {
     pub(super) fn header(self, hover: Option<&Hover>) -> Option<Header<'static>> {
-        if !hover.is_some_and(rust_name)
-            || self.interactive.is_some()
-            || self.index.is_some_and(|index| index.rust_hover.is_some())
+        if !hover.is_some_and(|h| {
+            h.inspection_source != Some(InspectionSource::Before)
+                && crate::analysis::hover::shows_project_phase(&h.file)
+        }) || hover.is_some_and(|h| client_for(self.index, self.interactive, &h.file).is_some())
         {
             return None;
         }
         self.phase.map(Header::Project)
     }
-}
-
-pub(super) fn client_for<'a>(
-    index: Option<&'a SymbolIndex>,
-    interactive: Option<&'a Arc<Client>>,
-    file: &str,
-) -> Option<&'a Arc<Client>> {
-    index.and_then(|idx| idx.hover_client(file)).or_else(|| {
-        interactive.filter(|_| {
-            crate::analysis::AnalyzerKind::for_file(file)
-                == Some(crate::analysis::AnalyzerKind::Rust)
-        })
-    })
 }
 
 pub(super) fn update<'a>(
@@ -154,17 +135,12 @@ pub(super) fn update<'a>(
         return None;
     }
     if state.ticket.is_none() {
-        let text = index.line_text(&hover.file, line)?;
-        let byte = usize::try_from(column).ok()?;
-        if !text.get(byte..)?.starts_with(&hover.name) {
-            return None;
-        }
-        let character = u32::try_from(text.get(..byte)?.encode_utf16().count()).ok()?;
+        let (row, character) = hover_position(index, &hover.file, &hover.name, line, column)?;
         let wake = ctx.clone();
         let preview = ctx.clone();
         state.ticket = client.request_with_preview(
             &hover.file,
-            line.checked_sub(1)?,
+            row,
             character,
             move || preview.request_repaint(),
             move || {
@@ -222,7 +198,8 @@ impl Pending {
     }
 }
 pub(super) fn shortcut(ui: &egui::Ui, hit: &super::IdentHit, client: Option<&Arc<Client>>) -> bool {
-    hit.inspection_source != Some(InspectionSource::Before)
+    hit.actions.kind.supports_type()
+        && hit.inspection_source != Some(InspectionSource::Before)
         && client.is_some()
         && ui.input(|i| {
             super::text_view::jump_modifiers(i.modifiers)
@@ -510,6 +487,7 @@ mod tests {
             token: egui::Rect::from_min_size(egui::pos2(120.0, 200.0), egui::vec2(40.0, 18.0)),
             bar: None,
             offer: ToolbarOffer {
+                kind: crate::analysis::interaction::Kind::Identifier,
                 definition: true,
                 ..ToolbarOffer::default()
             },

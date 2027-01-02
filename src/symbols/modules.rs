@@ -600,7 +600,7 @@ fn symbol_covering<'a>(
     }
 }
 
-pub(super) fn is_path_keyword(name: &str) -> bool {
+pub(crate) fn is_path_keyword(name: &str) -> bool {
     matches!(name, "crate" | "self" | "super")
 }
 

@@ -1292,7 +1292,7 @@ struct Hover {
 }
 
 struct IdentHit {
-    explain: Option<hover_toolbar::ExplainTarget>,
+    actions: crate::analysis::interaction::Actions,
     name: String,
     file: String,
     line: Option<u32>,
@@ -1303,14 +1303,11 @@ struct IdentHit {
     end: usize,
     side: u8,
     token: egui::Rect,
-    definition: crate::shell::LocalDefinition,
     jump: bool,
     new_tab: bool,
     role: NameRole,
     /// Diff side this pointer belongs to. Absent on a plain file.
     inspection_source: Option<inspection::InspectionSource>,
-    /// Text of a removed diff line. The review index does not contain this revision.
-    removed_line: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1409,14 +1406,12 @@ struct GutterDrag {
 #[derive(Clone)]
 struct MenuIdent {
     view_key: String,
-    name: String,
     file: String,
     line: Option<u32>,
-    column: Option<u32>,
-    role: NameRole,
+    diff_kind: Option<crate::diff::LineKind>,
+    text: std::sync::Arc<str>,
+    start_scalar: usize,
     inspection_source: Option<inspection::InspectionSource>,
-    /// The removed diff line, when the name sits on one.
-    removed_line: Option<String>,
 }
 
 enum MenuPick {

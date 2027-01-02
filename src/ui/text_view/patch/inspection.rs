@@ -147,12 +147,7 @@ impl PatchState {
         } else {
             DragState::Idle
         };
-        let hover_hit = hit.as_ref().map(|h| {
-            let (index, file) = self
-                .indexes
-                .source(h.inspection_source.unwrap_or(InspectionSource::After), path);
-            app::hover_hit(h, app::toolbar_offers(index, file, h))
-        });
+        let hover_hit = hit.as_ref().map(app::hover_hit);
         actions.editor_symbol = hit.as_ref().and_then(|h| {
             let (index, file) = self
                 .indexes
@@ -161,7 +156,7 @@ impl PatchState {
         });
         let interactive = self.interactive.upgrade();
         let client = hit.as_ref().and_then(|h| {
-            crate::ui::type_hover::client_for(
+            crate::analysis::hover::client_for(
                 Some(&self.indexes.after),
                 interactive.as_ref(),
                 &h.file,
@@ -231,9 +226,9 @@ impl PatchState {
                 role,
                 ..
             } => {
-                let Ok(symbol) =
-                    call_path::resolve_call_path(index, name, file, *line, *column, *role)
-                else {
+                let Ok(symbol) = crate::analysis::interaction::resolve_call_path(
+                    index, name, file, *line, *column, *role,
+                ) else {
                     return false;
                 };
                 let view =

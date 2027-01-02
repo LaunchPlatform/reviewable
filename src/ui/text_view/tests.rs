@@ -256,7 +256,7 @@ class Box {
     .unwrap()
         + 1;
     assert_eq!(
-        super::row::hovered_underline_names(
+        underline_names(
             signature,
             &[],
             &index,
@@ -278,7 +278,7 @@ class Box {
         + 1;
     let call_col = u32::try_from(call.find("put").unwrap()).unwrap();
     assert_eq!(
-        super::row::hovered_underline_names(
+        underline_names(
             call,
             &[],
             &index,
@@ -290,6 +290,30 @@ class Box {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn rust_identifiers_named_like_foreign_keywords_keep_their_jump_targets() {
+    let path = "lib.rs";
+    let line = "    from + new + default + class";
+    let source =
+        format!("fn f(from: i32, new: i32, default: i32, class: i32) -> i32 {{\n{line}\n}}");
+    let dir = crate::test_support::TempDir::with_files("keywords", &[(path, &source)]);
+    let index = crate::symbols::index_repo(&dir);
+    for name in ["from", "new", "default", "class"] {
+        let start = line.find(name).unwrap();
+        for byte in [None, Some(u32::try_from(start).unwrap())] {
+            assert_eq!(
+                underline_names(line, &[], &index, path, 2, Some(name), byte),
+                [name],
+            );
+        }
+        assert_eq!(
+            crate::analysis::interaction::name_span(line, name),
+            Some((start, start + name.len()))
+        );
+    }
+}
+
 #[test]
 fn modifier_underline_is_only_the_hovered_symbol() {
     let dir = crate::test_support::TempDir::new("ui");
@@ -307,9 +331,8 @@ fn greet() {
     .unwrap();
     let index = crate::symbols::index_repo(&dir);
     let line = "    let _ = message + greet();";
-    let names = |hovered: Option<&str>| {
-        super::row::hovered_underline_names(line, &[], &index, "src/near.rs", 3, hovered, None)
-    };
+    let names =
+        |hovered: Option<&str>| underline_names(line, &[], &index, "src/near.rs", 3, hovered, None);
     assert_eq!(names(Some("message")), vec!["message".to_owned()]);
     assert_eq!(names(Some("greet")), vec!["greet".to_owned()]);
     assert_eq!(names(None), Vec::<String>::new());
@@ -1382,7 +1405,7 @@ fn foreign() {
     assert!(resolved.unique);
     assert_eq!(resolved.best.address, method.address);
     assert_eq!(
-        super::row::hovered_underline_names(
+        underline_names(
             call,
             &[],
             &index,
@@ -1404,7 +1427,7 @@ fn foreign() {
         + 1;
     let show_col = u32::try_from(show.find("show").unwrap()).unwrap();
     assert_eq!(
-        super::row::hovered_underline_names(
+        underline_names(
             show,
             &[],
             &index,
@@ -4885,7 +4908,7 @@ fn modifier_underline_distinguishes_template_text_from_a_local_use() {
     let line = source.lines().nth(1).unwrap();
     let highlight = crate::highlight::highlight_source(path, source).unwrap();
     let names = |at| {
-        super::row::hovered_underline_names(
+        underline_names(
             line,
             &highlight.lines[1],
             &index,
@@ -5337,4 +5360,35 @@ fn hunk_toolbar_never_blocks_a_drag_from_a_collapsed_pane() {
     run_code_frame(&mut app, &ctx, 0.9, Some(end), Some(false));
     let draft = app.draft.unwrap();
     assert_eq!((draft.start_line, draft.end_line), (3, 4));
+}
+
+fn underline_names(
+    text: &str,
+    tokens: &[crate::highlight::TokenSpan],
+    index: &crate::symbols::SymbolIndex,
+    file: &str,
+    line: u32,
+    hovered: Option<&str>,
+    at_byte: Option<u32>,
+) -> Vec<String> {
+    let Some(name) = hovered else {
+        return Vec::new();
+    };
+    let Some(byte) = at_byte.map(crate::idx).or_else(|| text.find(name)) else {
+        return Vec::new();
+    };
+    let source = crate::analysis::interaction::SourceLine {
+        text,
+        tokens,
+        file,
+        diff_kind: None,
+        number: Some(line),
+        index: Some(index),
+    };
+    source
+        .target(text[..byte].chars().count())
+        .filter(|t| t.name == name && t.actions.definition)
+        .map(|t| t.name.to_owned())
+        .into_iter()
+        .collect()
 }

@@ -104,6 +104,7 @@ impl SymbolIndex {
     /// the hit when another file reuses the display name. Several remaining
     /// in-scope candidates do not offer a jump. Without a column, the line's
     /// last byte is the occurrence.
+    #[cfg(test)]
     pub(crate) fn shows_toolbar(
         &self,
         name: &str,
@@ -530,7 +531,7 @@ impl SymbolIndex {
     }
 }
 
-fn toolbar_symbol(name: &str, symbol: &Symbol) -> bool {
+pub(crate) fn toolbar_symbol(name: &str, symbol: &Symbol) -> bool {
     symbol.is_function() && !is_path_keyword(name)
 }
 

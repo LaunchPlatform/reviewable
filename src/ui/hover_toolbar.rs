@@ -1,55 +1,6 @@
 //! The floating toolbar over a hovered name.
 
-/// Only include a definition that belongs to the displayed file and side.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::ui) struct ExplainTarget {
-    pub kind: &'static str,
-    pub definition: Option<(u32, u32)>,
-}
-
-impl ExplainTarget {
-    pub(super) const SYMBOL: Self = Self {
-        kind: "symbol",
-        definition: None,
-    };
-
-    pub(super) fn resolved(symbol: &crate::symbols::Symbol, file: &str) -> Self {
-        let kind = match symbol.kind.as_str() {
-            "function" => "function",
-            "binding" => "variable",
-            "module" => "module",
-            "field" => "field",
-            "const" => "constant",
-            "struct" | "enum" | "type" | "class" | "interface" | "trait" => "type",
-            _ => "symbol",
-        };
-        Self {
-            kind,
-            definition: (symbol.path == file).then_some((symbol.start_line, symbol.end_line)),
-        }
-    }
-}
-
-/// Each action depends on the hovered occurrence. For example, a module
-/// keyword can have a definition without a reference list.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::ui) struct ToolbarOffer {
-    pub calls: bool,
-    pub references: bool,
-    pub definition: bool,
-    pub explain: Option<ExplainTarget>,
-}
-
-impl ToolbarOffer {
-    // Explain can join an existing navigation or type hover, but cannot open one.
-    pub(super) fn has_navigation(self) -> bool {
-        self.calls || self.references || self.definition
-    }
-
-    fn has_actions(self) -> bool {
-        self.has_navigation() || self.explain.is_some()
-    }
-}
+pub(in crate::ui) use crate::analysis::interaction::{Actions as ToolbarOffer, ExplainTarget};
 
 /// Where the name sits and where the bar painted last frame.
 #[derive(Clone, Copy, Debug)]
@@ -783,6 +734,7 @@ mod tests {
             offer: super::ToolbarOffer {
                 calls: true,
                 references: true,
+                kind: crate::analysis::interaction::Kind::Identifier,
                 definition: true,
                 explain: Some(super::ExplainTarget::SYMBOL),
             },
@@ -853,6 +805,7 @@ mod tests {
             previous: None,
             offer: super::ToolbarOffer {
                 references: true,
+                kind: crate::analysis::interaction::Kind::Identifier,
                 definition: true,
                 calls: true,
                 explain: Some(super::ExplainTarget::SYMBOL),
@@ -938,6 +891,7 @@ mod tests {
             previous: None,
             offer: super::ToolbarOffer {
                 references: true,
+                kind: crate::analysis::interaction::Kind::Identifier,
                 definition: true,
                 calls: true,
                 explain: Some(super::ExplainTarget::SYMBOL),
@@ -1063,6 +1017,7 @@ mod tests {
             offer: super::ToolbarOffer {
                 calls: true,
                 references: true,
+                kind: crate::analysis::interaction::Kind::Identifier,
                 definition: true,
                 explain: Some(super::ExplainTarget::SYMBOL),
             },

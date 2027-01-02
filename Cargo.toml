@@ -101,6 +101,7 @@ name = "storybook"
 required-features = ["storybook"]
 
 [dependencies]
+unicode-ident = "1"
 unicode-segmentation = "1.13"
 uuid = { version = "1", features = ["v4"] }
 color = "0.3"

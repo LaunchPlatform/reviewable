@@ -3,14 +3,6 @@
 use super::PaintEnv;
 use super::Span;
 use super::document::annotation_line_band;
-use super::idents::column_byte;
-use super::idents::ident_at_byte;
-use super::idents::ident_at_cursor;
-use super::idents::in_string_or_comment;
-use super::idents::path_keyword_at_byte;
-use super::idents::path_keyword_at_cursor;
-use super::idents::path_keywords;
-use super::idents::scan_idents;
 use super::pointer::ClickKind;
 use super::pointer::CodeActivity;
 use super::pointer::JumpModifier;
@@ -33,12 +25,12 @@ use super::selection::paint_text_selection;
 use super::selection::selection_nonempty;
 use super::selection::word_selection;
 use super::split_columns;
+use crate::analysis::interaction::SourceLine;
 use crate::diff::LineKind;
 use crate::highlight::TokenKind;
 use crate::highlight::TokenSpan;
 use crate::shell::SymbolActivation;
 use crate::shell::symbol_activation;
-use crate::symbols::NameRole;
 use crate::symbols::SymbolIndex;
 use crate::symbols::SymbolMark;
 use crate::ui::IdentHit;
@@ -49,7 +41,6 @@ use crate::ui::PinColor;
 use crate::ui::RowGeom;
 use crate::ui::SymbolPin;
 use crate::ui::TextLoc;
-use crate::ui::hover_toolbar::ExplainTarget;
 use crate::ui::inspection::InspectionSource;
 use crate::ui::kit;
 use std::sync::Arc;
@@ -273,20 +264,20 @@ fn span_column(span_count: usize, index: usize) -> super::wrap::WrapSpan {
     }
 }
 
-fn span_pane(ctx: &SpanContext<'_>, span: &Span<'_>) -> Option<InspectionSource> {
+fn span_inspection_source(ctx: &SpanContext<'_>, span: &Span<'_>) -> Option<InspectionSource> {
     crate::ui::inspection::inspection_source_for_span(ctx.display_pane, span.kind)
 }
 
 impl<'a> PaintEnv<'a> {
     fn source<'b>(
         &self,
-        pane: Option<InspectionSource>,
+        inspection_source: Option<InspectionSource>,
         path: &'b str,
     ) -> (Option<&'a SymbolIndex>, &'b str)
     where
         'a: 'b,
     {
-        if pane == Some(InspectionSource::Before) {
+        if inspection_source == Some(InspectionSource::Before) {
             (self.before_index, self.before_path.unwrap_or(path))
         } else {
             (self.index, path)
@@ -494,14 +485,14 @@ fn paint_symbol_washes(
     let quiet = quiet_occurrence_color(link);
     let frame = occurrence_frame(link);
     let mut covered = Vec::new();
-    let pane = span_pane(ctx, span);
-    let (index, file) = env.source(pane, ctx.file);
+    let inspection_source = span_inspection_source(ctx, span);
+    let (index, file) = env.source(inspection_source, ctx.file);
     for wash in env.pin_washes {
-        if wash.pane != pane.unwrap_or(InspectionSource::After) {
+        if wash.pane != inspection_source.unwrap_or(InspectionSource::After) {
             continue;
         }
         for (start, end) in pin_ranges(index, file, &wash.marks, span, &[]) {
-            if in_string_or_comment(span.text, span.tokens, start, end) {
+            if !source_line(span, index, file).allows_mark(start, end) {
                 continue;
             }
             covered.push((start, end));
@@ -517,12 +508,12 @@ fn paint_symbol_washes(
         }
     }
     let ranges = match env.mark_pane {
-        Some(origin) if Some(origin) != pane => Vec::new(),
+        Some(origin) if Some(origin) != inspection_source => Vec::new(),
         Some(_) => pin_ranges(index, file, env.symbol_marks, span, &[]),
         None => mark_ranges(env.index, ctx.file, env.symbol_marks, span, spans),
     };
     for (start, end) in ranges {
-        if in_string_or_comment(span.text, span.tokens, start, end) {
+        if !source_line(span, index, file).allows_mark(start, end) {
             continue;
         }
         if covered
@@ -561,25 +552,18 @@ fn span_activation(
     symbol_activation(modifiers, click, definition)
 }
 
-fn hover_target(
-    index: Option<&SymbolIndex>,
-    file: &str,
-    name: &str,
-    line: Option<u32>,
-    byte: u32,
-    role: NameRole,
-) -> (crate::shell::LocalDefinition, Option<ExplainTarget>) {
-    use crate::shell::LocalDefinition;
-    let Some(line) = line else {
-        return (LocalDefinition::Missing, None);
-    };
-    let symbol = index.and_then(|i| i.resolve_at_column(name, file, Some(line), Some(byte), role));
-    match symbol.filter(|r| r.unique) {
-        Some(r) => (
-            LocalDefinition::Present,
-            Some(ExplainTarget::resolved(r.best, file)),
-        ),
-        None => (LocalDefinition::Missing, Some(ExplainTarget::SYMBOL)),
+fn source_line<'a>(
+    span: &'a Span<'_>,
+    index: Option<&'a SymbolIndex>,
+    file: &'a str,
+) -> SourceLine<'a> {
+    SourceLine {
+        text: span.text,
+        number: span.nav_line,
+        diff_kind: span.kind,
+        file,
+        tokens: span.tokens,
+        index,
     }
 }
 
@@ -596,38 +580,13 @@ fn inspect_span_ident(
     if !ctx.span_rect.contains(pos) || pos.x < ctx.text_left {
         return None;
     }
-    let inspection_source = span_pane(ctx, span);
+    let inspection_source = span_inspection_source(ctx, span);
     let (index, file) = env.source(inspection_source, ctx.file);
-    if let (Some(index), Some(line)) = (index, span.nav_line)
-        && index
-            .line_text(file, line)
-            .is_some_and(|text| text != span.text)
-    {
-        return None;
-    }
-    let (name, start, end) = hover_token(
-        span.text,
-        ctx.galley,
-        pos - ctx.text_pos,
-        index,
-        file,
-        span.nav_line,
-    )?;
-    if env.pointer.modifiers.jump
-        && let Some(line_no) = span.nav_line
-        && let Some(index) = index
-        && hovered_underline_names(
-            span.text,
-            span.tokens,
-            index,
-            file,
-            line_no,
-            Some(&name),
-            Some(column_byte(span.text, start)),
-        )
-        .iter()
-        .any(|found| found == &name)
-    {
+    let cursor = ctx.galley.cursor_from_pos(pos - ctx.text_pos).index.0;
+    let target = source_line(span, index, file).target(cursor)?;
+    let (start, end) = (target.start_scalar, target.end_scalar);
+    let actions = target.actions;
+    if env.pointer.modifiers.jump && actions.definition {
         paint_underline(ui, ctx, start, end);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -636,28 +595,24 @@ fn inspect_span_ident(
         .find(|rect| rect.contains(pos))
         .unwrap_or_else(|| token_rect(ctx.galley, ctx.text_pos, start, end))
         .intersect(code_clip(ctx.span_rect, ctx.text_left).intersect(ui.clip_rect()));
-    let byte = column_byte(span.text, start);
-    let role = span.nav_line.map_or(NameRole::Value, |line_no| {
-        index.map_or(NameRole::Value, |index| index.role_at(file, line_no, byte))
-    });
-    // Highlight queries may color an entire template, including its expressions.
-    let code_line = span.nav_line.filter(|&line| match index {
-        Some(index) => index.identifier_at(file, line, byte),
-        None => !in_string_or_comment(span.text, span.tokens, start, end),
-    });
-    let (definition, explain) = hover_target(index, file, &name, code_line, byte, role);
+    let definition = if actions.definition {
+        crate::shell::LocalDefinition::Present
+    } else {
+        crate::shell::LocalDefinition::Missing
+    };
     let activation = span_activation(env.pointer, definition);
-    let column = span.nav_line.map(|_| byte);
+    let column = span.nav_line.map(|_| target.byte_column);
+    let name = target.name.to_owned();
+    let role = target.role;
     if response.secondary_clicked() {
         env.code.menu_ident = Some(MenuIdent {
             view_key: env.code.view_key.clone(),
-            name: name.clone(),
             file: ctx.file.to_owned(),
             line: span.nav_line,
-            column,
-            role,
+            diff_kind: span.kind,
+            text: Arc::from(span.text),
+            start_scalar: start,
             inspection_source,
-            removed_line: (span.kind == Some(LineKind::Removed)).then(|| span.text.to_owned()),
         });
         *saw_secondary_ident = true;
     }
@@ -667,7 +622,7 @@ fn inspect_span_ident(
         JumpModifier::None
     };
     Some(IdentHit {
-        explain,
+        actions,
         name,
         file: ctx.file.to_owned(),
         line: span.nav_line,
@@ -678,12 +633,10 @@ fn inspect_span_ident(
         token,
         role,
         inspection_source,
-        definition,
         jump: response.clicked()
             && activation == SymbolActivation::LocalJump
             && pointer_wants_jump(jump_mod, env.pointer.click),
         new_tab: response.clicked() && activation == SymbolActivation::NewTab,
-        removed_line: (span.kind == Some(LineKind::Removed)).then(|| span.text.to_owned()),
     })
 }
 
@@ -715,61 +668,62 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
         let mut showed_colors = false;
         if let Some(ident) = env.code.menu_ident.clone()
             && ident.view_key == env.code.view_key
+            && let Some((target, pin)) = menu_target(env, &ident)
         {
-            // Queries use the pane path. Queued commands retain the displayed
-            // diff path and translate it once when applied.
-            let (index, file) = env.source(ident.inspection_source, &ident.file);
-            if menu_offers_call_path(index, file, &ident)
-                && kit::menu_button(ui, "path", "Call path to here").clicked()
-            {
+            let column = ident.line.map(|_| target.byte_column);
+            if target.actions.calls && kit::menu_button(ui, "path", "Call path to here").clicked() {
                 env.code.menu_pick = Some(MenuPick::CallPath {
-                    name: ident.name.clone(),
+                    name: target.name.to_owned(),
                     file: ident.file.clone(),
                     line: ident.line,
-                    column: ident.column,
-                    role: ident.role,
+                    column,
+                    role: target.role,
                     inspection_source: ident.inspection_source,
                 });
                 ui.close();
             }
-            if menu_offers_references(index, file, &ident)
+            if target.actions.references
                 && kit::menu_button(ui, "list-magnifying-glass", "References").clicked()
             {
                 env.code.menu_pick = Some(MenuPick::References {
-                    name: ident.name.clone(),
+                    name: target.name.to_owned(),
                     file: ident.file.clone(),
                     line: ident.line,
-                    column: ident.column,
-                    role: ident.role,
+                    column,
+                    role: target.role,
                     inspection_source: ident.inspection_source,
                 });
                 ui.close();
             }
-            if kit::menu_button(ui, "arrow-square-out", "Open definition").clicked() {
+            if target.actions.definition
+                && kit::menu_button(ui, "arrow-square-out", "Open definition").clicked()
+            {
                 env.code.menu_pick = Some(MenuPick::Open {
-                    name: ident.name.clone(),
+                    name: target.name.to_owned(),
                     file: ident.file.clone(),
                     line: ident.line,
-                    column: ident.column,
+                    column,
                     new_tab: false,
-                    role: ident.role,
+                    role: target.role,
                     inspection_source: ident.inspection_source,
                 });
                 ui.close();
             }
-            if kit::menu_button(ui, "tabs", "Open in new tab").clicked() {
+            if target.actions.definition
+                && kit::menu_button(ui, "tabs", "Open in new tab").clicked()
+            {
                 env.code.menu_pick = Some(MenuPick::Open {
-                    name: ident.name.clone(),
+                    name: target.name.to_owned(),
                     file: ident.file.clone(),
                     line: ident.line,
-                    column: ident.column,
+                    column,
                     new_tab: true,
-                    role: ident.role,
+                    role: target.role,
                     inspection_source: ident.inspection_source,
                 });
                 ui.close();
             }
-            if let Some(address) = menu_pin_address(index, file, &ident) {
+            if let Some(address) = pin {
                 showed_colors = true;
                 ui.separator();
                 let current = pinned_color(env.pins, &ident.file, &address);
@@ -999,12 +953,22 @@ pub(super) fn paint_row(
     hit
 }
 
-/// The symbol under the pointer, when that name resolves to one address.
-fn menu_pin_address(index: Option<&SymbolIndex>, file: &str, ident: &MenuIdent) -> Option<String> {
-    let index = index?;
-    let line = ident.line?;
-    let column = ident.column?;
-    index.symbol_address(file, line, column, &ident.name)
+/// A background analysis update can replace the index while this menu is
+/// open. Keep the clicked text and location, then refresh the available actions.
+fn menu_target<'a, 'b: 'a>(
+    env: &PaintEnv<'b>,
+    ident: &'a MenuIdent,
+) -> Option<(crate::analysis::interaction::Target<'a>, Option<String>)> {
+    let (index, file) = env.source(ident.inspection_source, &ident.file);
+    let source = SourceLine {
+        index,
+        file,
+        number: ident.line,
+        diff_kind: ident.diff_kind,
+        text: &ident.text,
+        tokens: &[],
+    };
+    source.menu_target(ident.start_scalar)
 }
 
 fn pinned_color(pins: &[SymbolPin], file: &str, address: &str) -> Option<PinColor> {
@@ -1114,38 +1078,6 @@ fn clear_icon(ui: &mut egui::Ui, state: IconState) -> egui::Response {
         );
     }
     response
-}
-
-/// Call path is who calls a function. The menu offers it on the same names the hover does.
-fn menu_offers_call_path(index: Option<&SymbolIndex>, file: &str, ident: &MenuIdent) -> bool {
-    let Some(index) = index else {
-        return false;
-    };
-    if let Some(text) = &ident.removed_line
-        && ident.line.is_none()
-    {
-        // The menu has this line, not the rest of the diff. A definition on
-        // the line, or a function the index still knows, is enough.
-        return super::super::inspection::removed_line_offers_toolbar(
-            index,
-            file,
-            &ident.name,
-            text,
-            &[],
-        );
-    }
-    index.shows_toolbar(&ident.name, file, ident.line, ident.column, ident.role)
-}
-
-/// A removed line can offer references from its own revision.
-fn menu_offers_references(index: Option<&SymbolIndex>, file: &str, ident: &MenuIdent) -> bool {
-    if ident.line.is_none() {
-        return false;
-    }
-    let Some(index) = index else {
-        return false;
-    };
-    index.offers_references(&ident.name, file, ident.line, ident.column, ident.role)
 }
 
 pub(in crate::ui) fn code_job(
@@ -1414,7 +1346,7 @@ fn indexed_line(index: &SymbolIndex, file: &str, line: u32, text: &str) -> bool 
 /// Hover ranges on this span.
 ///
 /// Unscoped marks belong to one source (a file or a standalone row).
-/// In a comparison, marks are scoped to a pane and never borrowed by its peer.
+/// In a comparison, marks stay on their source side, including in Unified.
 fn mark_ranges(
     index: Option<&SymbolIndex>,
     file: &str,
@@ -1530,99 +1462,6 @@ fn paint_underline(ui: &egui::Ui, ctx: &SpanContext<'_>, start: usize, end: usiz
         [egui::pos2(x0, y), egui::pos2(x1, y)],
         egui::Stroke::new(1.0, color),
     );
-}
-
-/// Identifiers, Rust receivers and resolved module keywords.
-fn hover_token(
-    text: &str,
-    galley: &egui::Galley,
-    local: egui::Vec2,
-    index: Option<&SymbolIndex>,
-    file: &str,
-    line: Option<u32>,
-) -> Option<(String, usize, usize)> {
-    if let Some(ident) = ident_at_cursor(text, galley, local) {
-        return Some(ident);
-    }
-    let (name, start, end) = path_keyword_at_cursor(text, galley, local)?;
-    let line = line?;
-    let byte = column_byte(text, start);
-    let index = index?;
-    if name == "self" && index.rust_receiver_at(file, line, byte) {
-        return Some((name, start, end));
-    }
-    index
-        .resolve_at_byte(&name, file, line, byte)
-        .filter(|resolved| resolved.unique)
-        .map(|_| (name, start, end))
-}
-
-/// The hovered name, when that name on this line can be jumped to.
-/// Keywords, unknown words, and every other name on the line are absent.
-pub(super) fn hovered_underline_names(
-    text: &str,
-    tokens: &[TokenSpan],
-    index: &SymbolIndex,
-    file: &str,
-    line: u32,
-    hovered: Option<&str>,
-    at_byte: Option<u32>,
-) -> Vec<String> {
-    let Some(hovered) = hovered else {
-        return Vec::new();
-    };
-    if let Some(byte) = at_byte {
-        let Some((name, _, _)) =
-            ident_at_byte(text, byte).or_else(|| path_keyword_at_byte(text, byte))
-        else {
-            return Vec::new();
-        };
-        if name != hovered {
-            return Vec::new();
-        }
-        if index
-            .resolve_at_byte(&name, file, line, byte)
-            .is_some_and(|resolved| resolved.unique)
-        {
-            return vec![name];
-        }
-        return Vec::new();
-    }
-    linkable_idents(text, tokens, index, file, line)
-        .into_iter()
-        .filter_map(|(name, _, _)| (name == hovered).then_some(name))
-        .take(1)
-        .collect()
-}
-
-/// Names on this line that Ctrl/Cmd can jump to. Keywords and unknown words are absent.
-pub(super) fn linkable_idents(
-    text: &str,
-    tokens: &[TokenSpan],
-    index: &SymbolIndex,
-    file: &str,
-    line: u32,
-) -> Vec<(String, usize, usize)> {
-    let mut found = Vec::new();
-    let mut names = scan_idents(text, tokens);
-    for (name, start, end) in path_keywords(text) {
-        if !in_string_or_comment(text, tokens, start, end) {
-            names.push((name, start, end));
-        }
-    }
-    for (name, start, end) in names {
-        if index
-            .resolve_at_byte(&name, file, line, column_byte(text, start))
-            .is_none_or(|resolved| !resolved.unique)
-        {
-            continue;
-        }
-        if found.iter().any(|(seen, _, _)| seen == &name) {
-            continue;
-        }
-        found.push((name, start, end));
-    }
-    found
 }
 
 pub(super) fn token_fragments(

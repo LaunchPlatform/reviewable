@@ -1,7 +1,6 @@
 //! Text selection: locations, ranges, copy text, and the selection paint.
 
-use super::idents::name_span;
-use super::idents::word_span;
+use crate::analysis::interaction::name_span;
 use crate::diff::ParsedDiff;
 use crate::ui::CodePane;
 use crate::ui::CodeSelection;
@@ -479,6 +478,32 @@ impl crate::ui::CodeState {
         });
         self.focused = true;
     }
+}
+
+/// Maximal run of Unicode letters, numbers, and `_` that contains `char_idx`.
+/// Punctuation, including `.` and `(`, ends the run. This is not a syntax node.
+fn word_span(text: &str, char_idx: usize) -> Option<(usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return None;
+    }
+    let char_idx = char_idx.min(chars.len() - 1);
+    if !is_word_char(chars[char_idx]) {
+        return None;
+    }
+    let mut start = char_idx;
+    while start > 0 && is_word_char(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = char_idx + 1;
+    while end < chars.len() && is_word_char(chars[end]) {
+        end += 1;
+    }
+    Some((start, end))
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch == '_' || ch.is_alphanumeric()
 }
 
 #[cfg(test)]
