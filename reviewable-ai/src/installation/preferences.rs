@@ -221,6 +221,44 @@ mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn saved_login_is_found_in_the_platform_data_directory() {
+        const CHILD: &str = "REVIEWABLE_TEST_APPROVAL_HOME";
+        if std::env::var_os(CHILD).is_some() {
+            assert!(login::SavedLogin::find(&Checkout::default()).is_some());
+            return;
+        }
+        let temp = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let dir = temp.path().join(if cfg!(target_os = "macos") {
+            "Library/Application Support/io.amendable.Amendable.reviewable/cli-approvals"
+        } else {
+            "reviewable/cli-approvals"
+        });
+        fs::create_dir_all(&dir).unwrap();
+        let record = dir.join("codex.json");
+        fs::write(&record, br#"{"provider":"codex","entry":"/missing/codex","target":"/missing/codex","identity":[0,0,0,0],"login":"fixture"}"#).unwrap();
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "installation::preferences::tests::saved_login_is_found_in_the_platform_data_directory",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", temp.path())
+            .env("XDG_DATA_HOME", temp.path())
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && report.contains("1 passed"),
+            "{report}"
+        );
+    }
+
     #[test]
     fn saved_choice_survives_reload_but_never_follows_a_package_upgrade() {
         let temp = tempfile::Builder::new()

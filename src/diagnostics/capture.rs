@@ -146,6 +146,16 @@ fn write_events(
     )
 }
 
+/// Where CLI approvals live when `HOME` and `XDG_DATA_HOME` both name `data`.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn approvals_in(data: &Path) -> std::path::PathBuf {
+    data.join(if cfg!(target_os = "macos") {
+        "Library/Application Support/io.amendable.Amendable.reviewable/cli-approvals"
+    } else {
+        "reviewable/cli-approvals"
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +286,7 @@ mod tests {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "diagnostics::capture::tests::file_contains_dispatch_decisions_without_wire_values"])
                 .env("XDG_DATA_HOME", data.path())
+                .env("HOME", data.path())
                 .env(CHILD, "1")
                 .env_remove("REVIEWABLE_CODEX_TRACE")
                 .status().unwrap();
@@ -298,13 +309,12 @@ echo '{"method":"PRIVATE-method","params":{"threadId":"PRIVATE-id","delta":"PRIV
         assert!(!enabled());
         let guard = start(&path).unwrap();
         let cancel = AtomicBool::new(false);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             use reviewable_ai::installation::SavedLogin;
             let root = repo.as_path().into();
             assert!(SavedLogin::find(&root).is_none());
-            let approvals = Path::new(&std::env::var_os("XDG_DATA_HOME").unwrap())
-                .join("reviewable/cli-approvals");
+            let approvals = approvals_in(Path::new(&std::env::var_os("XDG_DATA_HOME").unwrap()));
             std::fs::create_dir_all(&approvals).unwrap();
             let mut file = tempfile::NamedTempFile::new_in(&approvals).unwrap();
             file.write_all(br#"{"provider":"codex","entry":"/missing/PRIVATE-cli","target":"/missing/PRIVATE-cli","identity":[0,0,0,0],"login":"PRIVATE-reference"}"#).unwrap();
@@ -324,7 +334,7 @@ echo '{"method":"PRIVATE-method","params":{"threadId":"PRIVATE-id","delta":"PRIV
         .record();
         drop(guard);
         let log = std::fs::read_to_string(&path).unwrap();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             assert!(log.contains("login approval_unavailable"));
             assert!(log.contains("login reference_found"));

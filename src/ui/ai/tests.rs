@@ -3022,11 +3022,7 @@ pub(super) fn saved_codex_checkout() -> Option<reviewable_ai::installation::Chec
     let Some(root) = std::env::var_os(CHILD) else {
         let data = tempfile::tempdir().unwrap();
         let checkout = tempfile::tempdir().unwrap();
-        let approvals = data.path().join(if cfg!(target_os = "macos") {
-            "Library/Application Support/io.amendable.Amendable.reviewable/cli-approvals"
-        } else {
-            "reviewable/cli-approvals"
-        });
+        let approvals = crate::diagnostics::capture::approvals_in(data.path());
         std::fs::create_dir_all(&approvals).unwrap();
         let mut file = tempfile::NamedTempFile::new_in(&approvals).unwrap();
         std::io::Write::write_all(&mut file, br#"{"provider":"codex","entry":"/missing/codex","target":"/missing/codex","identity":[0,0,0,0],"login":"fixture"}"#).unwrap();

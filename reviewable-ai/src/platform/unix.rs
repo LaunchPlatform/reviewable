@@ -182,6 +182,15 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::symlink;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_discovery_searches_homebrew_before_system_directories() {
+        let mut dirs = Vec::new();
+        extend_fallback_dirs(&mut dirs, None);
+        assert_eq!(dirs.first(), Some(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(dirs.contains(&PathBuf::from("/usr/bin")));
+    }
+
     #[test]
     fn nix_codex_finds_its_packaged_sandbox_without_inheriting_path() {
         let dir = tempfile::tempdir().unwrap();
