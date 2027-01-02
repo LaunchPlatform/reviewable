@@ -273,6 +273,10 @@ falls back to the same branch name, or refreshes the last detached preview.
 To recover edits, switch back to the original branch and use
 the printed `git stash apply --index` command.
 
+In `LaunchPlatform/reviewable`, the preview opens the matching PR when the
+open PR list loads. A branch preview matches the exact head branch in that
+repository. If there is no unique match, the current view stays open.
+
 The version button at the bottom right shows “Preview” on preview builds.
 Hover over it to see the target and short commit ID. PR previews include the
 branch name when an authenticated GitHub CLI confirms it for the fetched

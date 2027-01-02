@@ -33,6 +33,18 @@ def run(*args):
         preview.main()
 
 
+def capture_launch(launched):
+    launch = preview.launch
+
+    def capture(label, target):
+        with patch.object(subprocess, "Popen") as cargo, patch.object(preview, "label_window"):
+            launch(label, target)
+            env = cargo.call_args.kwargs["env"]
+            launched.append((env["REVIEWABLE_PREVIEW"], env.get("REVIEWABLE_PREVIEW_TARGET")))
+
+    return capture
+
+
 def exercise(folder):
     local = folder / "local"
     upstream = folder / "upstream"
@@ -44,7 +56,7 @@ def exercise(folder):
     git(local, "config", "user.email", "test@example.org")
     preview.ROOT = local
     launched = []
-    preview.launch = launched.append
+    preview.launch = capture_launch(launched)
     run("--install")
     assert not git(local, "status", "--porcelain")
     latest = commit(upstream, "new main")
@@ -74,17 +86,17 @@ def exercise(folder):
         run()
     run("123")
     assert git(local, "rev-parse", "HEAD") == head and not git(local, "status", "--porcelain")
-    assert launched[-1].startswith("PR #123 · ") and launched[-1].endswith(head[:8])
+    assert launched[-1] == ("PR #123 · " + head[:8], "123")
     newer = commit(upstream, "updated PR")
     git(upstream, "update-ref", "refs/pull/123/head", newer)
     run()
     assert git(local, "rev-parse", "HEAD") == newer
-    assert launched[-1].startswith("PR #123")
+    assert launched[-1] == ("PR #123 · " + newer[:8], "123")
     run("topic/test")
     newest = commit(upstream, "branch only")
     run()
     assert git(local, "rev-parse", "HEAD") == newest
-    assert launched[-1] == "topic/test · " + newest[:8]
+    assert launched[-1] == ("topic/test · " + newest[:8], "refs/heads/topic/test")
     assert (local / "cache").read_text() == "preserve"
     assert (local / "preview.cmd").is_file() and (local / ".reviewable-preview.py").is_file()
     assert len(git(local, "stash", "list").splitlines()) == 1
@@ -96,12 +108,38 @@ def exercise(folder):
 
 class PreviewTests(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(setattr, preview, "launch", preview.launch)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.folder = Path(directory.name)
 
     def test_switch_and_recover(self):
-        exercise(self.folder)
+        # Keep gh offline while exercising the real launcher and disposable Git remote.
+        run_process = subprocess.run
+
+        def offline(command, **kwargs):
+            if command[0] == "gh":
+                raise FileNotFoundError
+            return run_process(command, **kwargs)
+
+        with patch.object(preview, "github_repository", return_value="LaunchPlatform/reviewable"), \
+                patch.object(subprocess, "run", offline):
+            exercise(self.folder)
+
+    def test_fork_preview_does_not_target_an_origin_pr(self):
+        fork = self.folder / "fork"
+        local = self.folder / "local"
+        git(self.folder, "init", "-qb", "topic", "fork")
+        head = commit(fork, "fork change")
+        git(fork, "update-ref", "refs/pull/123/head", head)
+        git(self.folder, "clone", "-q", "-o", "github.com", str(fork), "local")
+        git(local, "remote", "add", "origin", "https://github.com/LaunchPlatform/reviewable.git")
+        preview.ROOT = local
+        launched = []
+        preview.launch = capture_launch(launched)
+        for target in ("topic", "123"):
+            run(target)
+            self.assertIsNone(launched[-1][1])
 
     def test_install_uses_script_checkout(self):
         for repo in ("intended", "other"):
@@ -127,23 +165,33 @@ class PreviewTests(unittest.TestCase):
         git(upstream, "update-ref", "refs/pull/123/head", first)
         preview.ROOT = local
         launched = []
-        preview.launch = launched.append
+        preview.launch = capture_launch(launched)
         for change in ("next", "latest"):
             expected = commit(upstream, change)
-            run()
+            with patch.object(preview, "github_repository", return_value="LaunchPlatform/reviewable"):
+                run()
             self.assertEqual(git(local, "rev-parse", "HEAD"), expected)
-            self.assertEqual(launched[-1], remote_name + " · " + expected[:8])
+            label, target = launched[-1]
+            self.assertTrue(label.endswith(" · " + expected[:8]))
+            self.assertEqual(target, "refs/heads/" + remote_name)
 
     def test_numeric_branch_is_not_a_pr(self):
         self.check_refresh("123", "123")
 
     def test_local_alias_follows_upstream(self):
-        self.check_refresh("review", "team/feature")
+        self.check_refresh("review", "team/feature-longer-than-the-preview-badge")
 
     def test_deleted_pr_branch_is_not_inferred_from_master(self):
-        with patch.object(preview, "git", return_value="abc12345\trefs/heads/master"):
-            self.assertEqual(preview.identity("123", "abc12345", "github.com"),
-                             "PR #123 · abc12345")
+        self.assertEqual(preview.identity("123", "abc12345", ""), "PR #123 · abc12345")
+
+    def test_preview_repository_uses_the_fetched_remote(self):
+        for url in ("https://github.com/LaunchPlatform/reviewable.git",
+                    "git@github.com:LaunchPlatform/reviewable",
+                    "ssh://git@github.com:22/LaunchPlatform/reviewable.git",
+                    "ssh://git@github.com/LaunchPlatform/reviewable.git"):
+            with patch.object(preview, "git", return_value=url) as git_command:
+                self.assertEqual(preview.github_repository("upstream"), "LaunchPlatform/reviewable")
+                git_command.assert_called_once_with("remote", "get-url", "upstream")
 
 
 if __name__ == "__main__":

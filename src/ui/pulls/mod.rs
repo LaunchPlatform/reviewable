@@ -91,6 +91,7 @@ struct Pull {
     base_branch: String,
     base_oid: String,
     head_branch: String,
+    cross_repository: bool,
     head_oid: String,
     status: PullStatus,
     commit_total: usize,
@@ -493,6 +494,20 @@ impl State {
 
     fn filtered_pulls(&self) -> impl DoubleEndedIterator<Item = (usize, &Pull)> {
         self.open_pulls().filter(|(_, p)| p.matches(&self.filter))
+    }
+
+    pub(super) fn preview_open(&self, target: &str) -> Option<Event> {
+        if !self.repo.eq_ignore_ascii_case("LaunchPlatform/reviewable") {
+            return None;
+        }
+        let branch = target.strip_prefix("refs/heads/");
+        let number = target.parse::<u64>().ok();
+        let mut matches = self.open_pulls().filter(|(_, pull)| match branch {
+            Some(name) => !pull.cross_repository && pull.head_branch == name,
+            None => Some(pull.number) == number,
+        });
+        let (index, _) = matches.next()?;
+        matches.next().is_none().then_some(Event::Open(index))
     }
 
     pub(super) fn has_pulls(&self) -> bool {
@@ -2418,6 +2433,81 @@ impl State {
 mod tests {
     use super::{Event, NavKey, PrTab, State};
     use std::path::Path;
+
+    fn preview_app(target: &str) -> crate::ui::ReviewApp {
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.pending_preview_target = Some(target.into());
+        app
+    }
+
+    #[test]
+    fn preview_waits_for_the_list_then_opens_the_matching_review_once() {
+        use crate::shell::InternalPage;
+        use crate::ui::Cmd;
+
+        let ctx = egui::Context::default();
+        let mut app = preview_app("152");
+        app.poll_background(&ctx);
+        assert_eq!(app.internal_page(), None);
+
+        let sample = State::list_sample();
+        app.pulls.apply_response(
+            &ctx,
+            &[],
+            Ok(super::Response::List(sample.repo, sample.list)),
+        );
+        app.poll_background(&ctx);
+        assert_eq!(app.internal_page(), Some(InternalPage::PullRequest(152)));
+        assert!(
+            app.pulls.request_awaiting_trust.is_some(),
+            "preview must respect author trust"
+        );
+        app.apply(Cmd::PullRequest(Event::Open(0)));
+        app.poll_background(&ctx);
+        assert_eq!(app.internal_page(), Some(InternalPage::PullRequest(160)));
+    }
+
+    #[test]
+    fn preview_miss_on_an_empty_list_does_not_open_a_later_match() {
+        let ctx = egui::Context::default();
+        let mut app = preview_app("refs/heads/feature/pr-158");
+        let sample = State::list_sample();
+        for list in [vec![], sample.list] {
+            app.pulls.apply_response(
+                &ctx,
+                &[],
+                Ok(super::Response::List(sample.repo.clone(), list)),
+            );
+            app.poll_background(&ctx);
+            assert_eq!(app.internal_page(), None);
+        }
+    }
+
+    #[test]
+    fn preview_matches_only_a_unique_exact_head_in_reviewable() {
+        let mut state = State::list_sample();
+        let branch = "team/a-long-branch-name-that-the-badge-shortens";
+        state.list[2].head_branch = branch.into();
+        let target = format!("refs/heads/{branch}");
+        assert_eq!(state.preview_open(&target), Some(Event::Open(2)));
+        assert_eq!(state.preview_open("refs/heads/team/a-long"), None);
+        assert_eq!(state.preview_open("refs/heads/main"), None);
+        state.list[0].head_branch = branch.into();
+        assert_eq!(state.preview_open(&target), None);
+        state.list[0].cross_repository = true;
+        assert_eq!(state.preview_open(&target), Some(Event::Open(2)));
+        assert_eq!(state.preview_open("160"), Some(Event::Open(0)));
+        state.repo = "someone/reviewable".into();
+        assert_eq!(state.preview_open("160"), None);
+        assert_eq!(state.preview_open(&target), None);
+    }
+
     #[test]
     fn cached_reviewers_do_not_evict_other_pr_authors() {
         let ctx = egui::Context::default();

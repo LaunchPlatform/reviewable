@@ -67,6 +67,7 @@ const JUMP_SECS: f32 = 0.25;
 /// Top-level desktop review application implementing [`eframe::App`].
 pub struct ReviewApp {
     preview: Option<String>,
+    pending_preview_target: Option<String>,
     path_input: String,
     session: Option<RepositorySession>,
     error: Option<String>,
