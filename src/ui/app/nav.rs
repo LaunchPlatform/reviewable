@@ -4285,7 +4285,10 @@ mod tests {
             "the hint itself should exit fullscreen"
         );
         let _ = paint_texts(&ctx, &mut app, 0.4);
-        assert!(app.draft.is_none(), "click reached Ask AI behind the hint");
+        assert!(
+            app.code.ai_annotations.is_empty(),
+            "click reached Ask AI behind the hint"
+        );
     }
 
     #[test]
