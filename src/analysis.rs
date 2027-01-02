@@ -1075,6 +1075,9 @@ fn query_definitions(
             pending.remove(&oldest);
             conn.notify("$/cancelRequest", &json!({"id":oldest}))
                 .map_err(DriveError::Failed)?;
+            if conn.rust.recovering {
+                return Err(DriveError::Failed("Definition request timed out.".into()));
+            }
             completed += 1;
             report_progress(completed);
             continue;
@@ -1117,6 +1120,10 @@ fn query_definitions(
             used_retry[slot] = true;
             retries.push_back(slot);
             continue;
+        } else if conn.rust.recovering && message.get("result").is_none() {
+            // A successful null result removes an obsolete link. A failed
+            // request cannot establish that the old link is obsolete.
+            return Err(DriveError::Failed("Definition request failed.".into()));
         }
         completed += 1;
         report_progress(completed);
@@ -1705,6 +1712,42 @@ mod tests {
         }
     }
     #[test]
+    fn dependency_reload_does_not_publish_failed_definition_queries_as_misses() {
+        use std::sync::{atomic::AtomicBool, mpsc};
+        let root = crate::test_support::TempDir::new("failed-definitions");
+        let uri = super::file_uri(&root.join("lib.rs")).unwrap();
+        let docs = std::collections::HashMap::from([("lib.rs", super::Document::new("run", uri))]);
+        let queries = [super::AnalysisQuery {
+            file: "lib.rs".into(),
+            name: "run".into(),
+            start: 0,
+            end: 3,
+            macro_call: false,
+        }];
+        for (reply, success) in [
+            (json!({"error":{"code":-32603}}), false),
+            (json!({"result":null}), true),
+        ] {
+            let (tx, rx) = mpsc::channel();
+            let mut conn = test_connection(rx);
+            conn.rust.recovering = true;
+            let mut message = reply;
+            message["id"] = json!(1);
+            tx.send(message).unwrap();
+            let result = super::query_definitions(
+                &mut conn,
+                &root,
+                &docs,
+                &queries,
+                &AtomicBool::default(),
+                &mut |_| {},
+                (2, None),
+            );
+            assert_eq!(result.is_ok(), success);
+        }
+    }
+
+    #[test]
     fn dependency_reload_rejects_unhealthy_workspace() {
         interrupted_reload("error");
     }
@@ -1753,6 +1796,22 @@ mod tests {
         }
         assert!(matches!(next(), Update::Done(Err(_))));
         assert!(request().is_some(), "offline retry must remain available");
+        if !stop {
+            // A late healthy status can resolve types, but cannot repair navigation.
+            tx.send(json!({"method":"experimental/serverStatus","params":{"quiescent":true,"health":"ok"}})).unwrap();
+            let (wake, done) = mpsc::channel();
+            let _ticket = client
+                .request("lib.rs", 0, 0, move || wake.send(()).unwrap())
+                .unwrap();
+            tx.send(json!({"id":2,"result":{"contents":"let n: usize"}}))
+                .unwrap();
+            tx.send(json!({"id":3,"result":null})).unwrap();
+            done.recv_timeout(Duration::from_secs(3)).unwrap();
+        }
+        assert_eq!(
+            client.dependency_offer(),
+            Some(super::recovery::Offer::RetryNavigation)
+        );
     }
 
     #[test]
@@ -1816,8 +1875,7 @@ mod tests {
         use std::sync::{Arc, atomic::AtomicBool, mpsc};
         use std::time::Duration;
         let path = "lib.rs";
-        let src =
-            "fn sample(ctx: &egui::Context) { ctx.input(|i| i.time); helper(); }\nfn helper() {}";
+        let src = "fn sample(ctx: &egui::Context) { ctx.input(|i| i.time); unknown().update(); }\nstruct A; impl A {\nfn update(&self) {} }";
         let root = crate::test_support::TempDir::with_files("closure", &[(path, src)]);
         let mut index = crate::symbols::index_repo(&root);
         let line = super::interaction::SourceLine {
@@ -1890,11 +1948,12 @@ mod tests {
         tx.send(json!({"method":"experimental/serverStatus","params":{"quiescent":false,"message":null}})).unwrap();
         tx.send(json!({"method":"experimental/serverStatus","params":{"quiescent":true,"message":null}})).unwrap();
         assert!(matches!(next(), Update::Refreshing));
+        assert!(index.semantic_queries().iter().any(|q| q.name == "update"));
         let hover_id = 2 + index.semantic_queries().len();
         let uri = super::file_uri(&root.join(path)).unwrap();
         for id in 2..hover_id {
             tx.send(
-                json!({"id":id,"result":{"uri":uri,"range":{"start":{"line":1,"character":3}}}}),
+                json!({"id":id,"result":{"uri":uri,"range":{"start":{"line":2,"character":3}}}}),
             )
             .unwrap();
         }

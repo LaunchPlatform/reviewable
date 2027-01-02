@@ -180,10 +180,14 @@ impl Job {
         conn.rust.recovering = true;
         let result = self.refresh(conn, root, Command::new("cargo"));
         conn.rust.recovering = false;
+        // Interrupted definition requests no longer own slots on this connection.
+        conn.deferred.clear();
+        // A late healthy status can restore type hover after cancellation, but
+        // navigation still needs a complete sweep before we retire its retry.
         if let Some(control) = conn.rust.control.upgrade() {
             control
                 .retry_navigation
-                .store(result.is_err() && !control.missing(), Ordering::Release);
+                .store(result.is_err(), Ordering::Release);
         }
         self.send(Update::Done(result));
     }

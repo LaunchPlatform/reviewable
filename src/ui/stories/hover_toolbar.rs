@@ -242,6 +242,12 @@ impl Fixture {
                 ui.ctx().request_repaint();
             }
             ui.add_space(200.);
+        } else if matches!(
+            self.placement,
+            Placement::Missing(_) | Placement::NoLock | Placement::Interrupted | Placement::Typed
+        ) {
+            // Leave room for the confirmation and retry rows above the name.
+            ui.add_space(152.);
         } else {
             ui.add_space(64.);
         }
