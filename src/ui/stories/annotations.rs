@@ -20,6 +20,7 @@ use crate::ui::ai::models::ModelRegistry;
 const EXPLANATION_MODEL: &str = "Example Local";
 const FOLLOW_UP_MODEL: &str = "Example Fast";
 const ALTERNATE_MODEL: &str = "Example Large";
+const QUESTION: &str = "Why clone the tree here?";
 const GROUP: &str = "Code annotations";
 
 struct Question {
@@ -748,12 +749,18 @@ impl Example {
         }
         let previous = conversation.mode;
         let mut reply = None;
+        crate::ui::ai::widgets::style(ui);
         let block = AnnotationKind::Ai.show(ui, |ui| {
             let actions = HoverActions::for_card(ui);
             conversation.header(ui, actions, |ui| {
                 ui.label(thread::model_label(ui, EXPLANATION_MODEL)).on_hover_text("Explanation model");
             });
             Collapsed(conversation.collapsed).show_body(ui, |ui| {
+                let question = match target.side {
+                    SourceSide::Before => "Why can the old lookup return the tree directly?",
+                    SourceSide::After => QUESTION,
+                };
+                crate::ui::ai::widgets::user_question(ui, question);
                 match target.side {
                     SourceSide::Before => thread::body_text(ui, "The old lookup removed the tree, so this return moves it straight to the caller. There’s no tree left in the cache."),
                     SourceSide::After => explanation(ui, &self.format, &mut self.diagrams),
@@ -857,7 +864,7 @@ impl Conversation {
         let mut prior_model = EXPLANATION_MODEL;
         for turn in &self.turns {
             ui.separator();
-            ui.colored_label(accent(ui), format!("You    {}", turn.question));
+            crate::ui::ai::widgets::user_question(ui, &turn.question);
             if turn.model != prior_model {
                 ui.colored_label(green(ui), turn.model);
             }
@@ -912,7 +919,6 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
             );
         }
         Format::Pending => {
-            ui.colored_label(accent(ui), "You   Why clone the tree here?");
             crate::ui::ai::widgets::pending_reply(ui);
         }
         Format::Upstream => {}

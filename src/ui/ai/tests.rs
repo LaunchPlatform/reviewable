@@ -2200,13 +2200,13 @@ fn narrowing_chat_keeps_the_reader_on_the_same_turn() {
 }
 
 #[test]
-fn pasted_json_lines_share_a_left_margin_in_a_right_aligned_question() {
+fn pasted_json_lines_share_a_left_margin_in_a_left_aligned_question() {
     let question = "Return this JSON:\n```json\n{\n  \"name\": \"&str\"\n}\n```";
     let ctx = egui::Context::default();
     let mut center = 0.;
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         center = ui.max_rect().center().x;
-        super::widgets::bubble(ui, question);
+        super::widgets::user_question(ui, question);
     });
     output.textures_delta.clear();
     let text = output
@@ -2217,7 +2217,7 @@ fn pasted_json_lines_share_a_left_margin_in_a_right_aligned_question() {
             _ => None,
         })
         .unwrap();
-    assert!(text.visual_bounding_rect().left() > center);
+    assert!(text.visual_bounding_rect().left() < center);
     let rows = &text.galley.rows;
     assert_eq!(rows.len(), 6);
     for row in rows {
@@ -2520,7 +2520,7 @@ fn typing_after_quoting_appends_below_the_new_quote() {
 }
 
 #[test]
-fn inline_links_show_each_turns_display_name_only() {
+fn inline_turns_align_questions_and_link_only_display_names() {
     use crate::ui::inline_annotations;
     let ctx = egui::Context::default();
     crate::ui::kit::install_fonts(&ctx);
@@ -2539,13 +2539,19 @@ fn inline_links_show_each_turns_display_name_only() {
             None,
         );
         let model = s.chat_and_notes.models.api_models[0].id;
-        s.chat_and_notes.submit(Some(key), question(model));
-        let id = s.chat_and_notes.submit(Some(key), question(model));
+        let first = s.chat_and_notes.submit(Some(key), question(model));
+        s.chat_and_notes.turn(first).unwrap().status = RequestStatus::Complete;
+        let mut follow_up = question(model);
+        follow_up.text = "What if the file changes?".into();
+        let id = s.chat_and_notes.submit(Some(key), follow_up);
         let turn = s.chat_and_notes.turn(id).unwrap();
         turn.status = RequestStatus::Complete;
         turn.thinking = "Finished reading".into();
         turn.model_display_name = "Local · Work".into();
         turn.source_scope = Some(super::SourceScope::Side(crate::diff::SourceSide::Before));
+        let mut pending = question(model);
+        pending.text = "Can two lookups race?".into();
+        s.chat_and_notes.submit(Some(key), pending);
         key
     });
     let state = inline_annotations::InlineAnnotationUi {
@@ -2570,6 +2576,25 @@ fn inline_links_show_each_turns_display_name_only() {
             _ => None,
         })
         .collect::<Vec<_>>();
+    let questions = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().ends_with('?') => {
+                Some((t.galley.text(), t.pos.x))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        questions.iter().map(|q| q.0).collect::<Vec<_>>(),
+        ["why?", "What if the file changes?", "Can two lookups race?"],
+        "{labels:?}"
+    );
+    assert!(
+        questions.iter().all(|q| (q.1 - questions[0].1).abs() < 1.),
+        "inline questions lost their common left edge: {questions:?}"
+    );
     assert!(
         labels.contains(&"Ollama") && labels.contains(&"Local · Work"),
         "{labels:?}"
@@ -3208,6 +3233,75 @@ fn streaming_answer_keeps_the_source_and_question_in_place() {
         );
         let toggle = toggle.unwrap();
         assert!(toggle.right() > source.right() && toggle.bottom() < question.top());
+    }
+}
+
+#[test]
+fn question_copy_targets_only_the_hovered_question_and_keeps_hidden_lines() {
+    use egui::{Event, OutputCommand, Shape};
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    ctx.global_style_mut(|style| style.animation_time = 0.);
+    let first = "Why this change?";
+    let queued = "What about the next hunk?\n  Include context.";
+    let frame = |events| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.set_width(310.);
+                super::widgets::style(ui);
+                super::widgets::user_question(ui, first);
+                super::widgets::queued(
+                    ui,
+                    std::iter::once(super::widgets::Row {
+                        id: 9,
+                        question: queued,
+                        edit: &mut None,
+                    }),
+                );
+            },
+        );
+        out.textures_delta.clear();
+        out
+    };
+    let glyph = crate::ui::kit::phosphor_icon("copy").unwrap().0.to_string();
+    let bounds = |out: &egui::FullOutput, label: &str| {
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for expected in [first, queued] {
+        let label = expected.lines().next().unwrap();
+        let idle = frame(vec![Event::PointerGone]);
+        let text = bounds(&idle, label)[0];
+        let hovered = frame(vec![Event::PointerMoved(text.center())]);
+        assert_eq!(bounds(&hovered, label), [text]);
+        let buttons = bounds(&hovered, &glyph);
+        assert_eq!(buttons.len(), 1);
+        let pos = buttons[0].center();
+        assert!(pos.x > text.right() && text.y_range().contains(pos.y));
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let clicked = frame(vec![Event::PointerMoved(pos), button(true), button(false)]);
+        assert!(
+            clicked
+                .platform_output
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd,
+            OutputCommand::CopyText(text) if text == expected))
+        );
     }
 }
 

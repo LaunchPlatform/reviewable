@@ -387,7 +387,7 @@ impl ChatAnnotation<'_> {
                     );
                 },
             );
-            ui.add(egui::Label::new(self.question).wrap());
+            user_question(ui, self.question);
             if !matches!(disclosure, Some(Collapsed(true))) {
                 ui.add(egui::Separator::default().spacing(1.));
             }
@@ -541,18 +541,47 @@ pub(in crate::ui) fn pending_reply(ui: &mut Ui) {
     });
 }
 
-pub(super) fn question_frame(ui: &Ui) -> Frame {
-    Frame::new()
-        .inner_margin(12)
-        .corner_radius(10)
-        .fill(ui.visuals().widgets.inactive.bg_fill)
+pub(super) fn question_block<R>(
+    ui: &mut Ui,
+    question: &str,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let color = accent(ui);
+    let block = Frame::new()
+        .fill(color.gamma_multiply(0.075))
+        // Reserve the copy target even while hidden so hovering never rewraps text.
+        .inner_margin(egui::Margin {
+            right: 32,
+            ..egui::Margin::symmetric(10, 6)
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            content(ui)
+        });
+    let rect = block.response.rect;
+    ui.painter()
+        .vline(rect.left() + 1., rect.y_range(), Stroke::new(2., color));
+    let slot = egui::Align2::RIGHT_TOP.anchor_size(
+        rect.right_top() - vec2(4., 0.),
+        vec2(kit::COMPACT_SIZE, rect.height().min(34.)),
+    );
+    let mut controls = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(slot)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    controls.spacing_mut().button_padding = vec2(3., 3.);
+    HoverActions::for_rect(&controls, rect).copy(&mut controls, question, "Copy question");
+    block.inner
 }
 
-pub(in crate::ui) fn bubble(ui: &mut Ui, question: &str) {
-    ui.with_layout(Layout::top_down(Align::Max), |ui| {
-        question_frame(ui).show(ui, |ui| {
-            ui.add(egui::Label::new(question).halign(Align::LEFT).wrap());
-        });
+pub(super) fn question_label(ui: &Ui, question: &str) -> egui::Label {
+    egui::Label::new(RichText::new(question).size(14.).color(accent(ui)))
+}
+
+pub(in crate::ui) fn user_question(ui: &mut Ui, question: &str) {
+    question_block(ui, question, |ui| {
+        ui.add(question_label(ui, question).wrap())
     });
 }
 

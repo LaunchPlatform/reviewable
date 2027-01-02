@@ -349,21 +349,11 @@ impl Quote {
 }
 
 pub(in crate::ui) fn explain_block(ui: &mut Ui, question: &str, quote: &Quote) -> bool {
-    use egui::{Align, Layout};
-    let mut clicked = false;
-    ui.with_layout(Layout::top_down(Align::Max), |ui| {
-        super::widgets::question_frame(ui).show(ui, |ui| {
-            let width = ui.available_width().min(480.);
-            ui.allocate_ui_with_layout(egui::vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = 5.;
-                ui.label(kit::AnnotationKind::Ai.marker(ui, question))
-                    .accessible_name(question);
-                clicked = quote.show(ui);
-            });
-        });
-    });
-    clicked
+    super::widgets::question_block(ui, question, |ui| {
+        ui.spacing_mut().item_spacing.y = 5.;
+        ui.add(super::widgets::question_label(ui, question).wrap());
+        quote.show(ui)
+    })
 }
 
 pub(super) fn sent(ui: &mut Ui, turn: &super::ChatTurn) -> Option<Quote> {
@@ -382,7 +372,7 @@ pub(super) fn sent(ui: &mut Ui, turn: &super::ChatTurn) -> Option<Quote> {
             }
         });
     }
-    super::widgets::bubble(ui, &turn.question);
+    super::widgets::user_question(ui, &turn.question);
     jump
 }
 

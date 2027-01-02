@@ -69,6 +69,18 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Folders, languages and fallback",
             make: || Box::new(Icons),
         },
+        Story {
+            folder: "Components/Review",
+            group: "Code annotations",
+            tags: &["ai", "layout"],
+            name: "Inline question",
+            make: || {
+                Box::new(InlineQuestion(
+                    "What happens if the file changes while the previous review is still running?"
+                        .into(),
+                ))
+            },
+        },
         EXPLAIN_SELECTION,
         Story {
             folder: "Components/Review",
@@ -215,6 +227,17 @@ impl StoryState for ExplainSelection {
     }
 }
 
+struct InlineQuestion(String);
+
+impl StoryState for InlineQuestion {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.text_edit_multiline(&mut self.0);
+        ui.set_max_width(ui.available_width().min(340.));
+        crate::ui::ai::widgets::user_question(ui, &self.0);
+        ui.weak("Hover over the question or press Tab to reveal Copy.");
+    }
+}
+
 struct Question {
     text: String,
     source: Option<&'static str>,
@@ -244,7 +267,7 @@ impl StoryState for Question {
                 .inner
                 .is_some();
         } else {
-            crate::ui::ai::widgets::bubble(ui, &self.text);
+            crate::ui::ai::widgets::user_question(ui, &self.text);
         }
         if self.visited {
             ui.monospace("cache.rs:43    let cache_id = key.name;");
