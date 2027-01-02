@@ -771,7 +771,13 @@ fn changed_link(
                 &change.added,
             ),
         ] {
-            ui.label(RichText::new(label).small());
+            // Interactive controls keep egui's tooltip open while the pointer enters it.
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(label).small());
+                if !url.is_empty() {
+                    kit::HoverActions::VISIBLE.copy(ui, url, &format!("Copy {label} URL"));
+                }
+            });
             if url.is_empty() {
                 ui.weak("No destination");
             } else {
@@ -782,7 +788,7 @@ fn changed_link(
                     ui.available_width(),
                 );
                 edits::highlight(ui.style(), &mut line, 0, 0, kind, ranges);
-                ui.add(egui::Label::new(line).wrap());
+                ui.add(egui::Label::new(line).wrap().selectable(true));
             }
         }
     });
@@ -833,6 +839,66 @@ fn paint_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn check_link_copy(
+        frame: &impl Fn(Vec<egui::Event>) -> egui::FullOutput,
+        hovered: &egui::FullOutput,
+        url: &str,
+    ) {
+        use egui::{Event, OutputCommand, Shape};
+        let center = |output: &egui::FullOutput, text: &str| {
+            output.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+        };
+        let inside = center(hovered, url).unwrap();
+        frame(vec![Event::PointerMoved(inside)]);
+        let copy = kit::phosphor_icon("copy").unwrap().0.to_string();
+        for (label, value) in [("Before", "https://example.org/old"), ("After", url)] {
+            let output = frame(vec![]);
+            let row = center(&output, label).expect("tooltip stays open over its contents");
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == copy => {
+                        let p = t.pos + t.galley.rect.center().to_vec2();
+                        ((p.y - row.y).abs() < 6.).then_some(p)
+                    }
+                    _ => None,
+                })
+                .expect("copy action beside destination label");
+            let button = |pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![Event::PointerMoved(pos)]);
+            frame(vec![button(true)]);
+            let out = frame(vec![button(false)]);
+            assert!(
+                out.platform_output
+                    .commands
+                    .iter()
+                    .any(|cmd| matches!(cmd, OutputCommand::CopyText(s) if s == value))
+            );
+            assert!(
+                !out.platform_output
+                    .commands
+                    .iter()
+                    .any(|cmd| matches!(cmd, OutputCommand::OpenUrl(_)))
+            );
+        }
+        frame(vec![Event::PointerMoved(egui::pos2(900., 900.))]);
+        for _ in 0..30 {
+            frame(vec![]);
+        }
+        assert!(center(&frame(vec![]), url).is_none());
+    }
 
     #[test]
     fn changed_link_opens_only_the_allowed_after_url() {
@@ -897,6 +963,7 @@ mod tests {
             assert!(shows(&hovered, "Link destination changed"));
             assert!(shows(&hovered, "https://example.org/old"));
             assert!(shows(&hovered, url));
+            check_link_copy(&frame, &hovered, url);
             let button = |pressed| Event::PointerButton {
                 pos,
                 button: PointerButton::Primary,
