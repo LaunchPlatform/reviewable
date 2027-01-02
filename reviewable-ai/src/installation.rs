@@ -172,7 +172,7 @@ pub fn sign_in(
 }
 
 /// Sign in with a remembered Codex executable. Keep a window-only connection
-/// if the keyring cannot store this login.
+/// if this login cannot be saved.
 ///
 /// # Errors
 /// Rejects failed launches, browser login and unverified accounts.

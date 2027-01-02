@@ -26,11 +26,14 @@
    This creates a new CLI home. Reviewable neither imports a terminal login
    nor stores browser credentials in the model registry.
 
-   For Codex, **Approve and remember** also saves your next successful login
-   in the OS keyring. The approval file holds an opaque reference. If you
-   already saved a CLI path, sign in once to create the entry. If the
-   keyring cannot save the login, the connection lasts for this window.
-   This includes logins that exceed the Windows Credential Manager size limit.
+   For Codex, **Approve and remember** also saves your next successful login.
+   On Windows, Reviewable encrypts it with user-scoped DPAPI and stores it in
+   local app data. This avoids the Windows Credential Manager size limit.
+   Programs running as the same Windows user can also decrypt the file.
+   Existing Credential Manager logins migrate after account verification.
+   Other platforms use the OS keyring. The approval file holds an opaque
+   reference. If a previous attempt never saved your login, sign in once
+   again. If saving fails, the connection lasts for this window only.
    **Approve once** and Grok sign-ins always last for this window only.
 
    At startup, Reviewable reads the local approval reference and
@@ -59,7 +62,7 @@
    request editor require an API model.
 4. Closing the window ends its process and preserves any saved login.
    **Remove** clears the saved models, names and permissions, ends this window’s connection and removes the saved Codex login.
-   For Codex, wait for the local approval lookup to finish before removing it. Other running windows keep their own processes. If deletion fails, unlock
+   For Codex, wait for the local approval lookup to finish before removing it. Other running windows keep their own processes. If deletion fails, check access to your local app data or unlock
    your keyring and retry **Remove**. To hide a model and clear its display name while staying signed in, move it back to **Available** and choose **Update**. A Codex overload or invalid-parameters
    rejection before a turn starts keeps the model available for manual
    **Retry**. Each attempt rechecks the account, quota and model. The
@@ -128,7 +131,7 @@ model identities, the picker, prompt preparation, progress and history. CLI
 sessions additionally need capability negotiation, account checks, tool
 decisions, cancellation and session teardown. Keep protocol details out of
 egui. The `reviewable-ai` crate owns API provider protocols, destination
-validation, keyring access, model discovery and OpenRouter authorization.
+validation, credential access, model discovery and OpenRouter authorization.
 The app owns the registry, session secrets, worker lifecycle and UI.
 
 | Adapter | Proposed transport and verification |

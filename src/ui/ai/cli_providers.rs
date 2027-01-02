@@ -287,10 +287,12 @@ fn refresh_controls(ui: &mut Ui, setup: &Setup) -> Option<Action> {
             ui.weak(&setup.status);
         }
     });
-    if setup.keyring_failed() {
-        ui.weak(
-            "Could not save sign-in. Check your keyring. This connection lasts for this window.",
-        );
+    if setup.login_save_failed() {
+        ui.weak(if cfg!(windows) {
+            "Could not save sign-in. Check access to local app data. This connection lasts for this window."
+        } else {
+            "Could not save sign-in. Check your keyring. This connection lasts for this window."
+        });
     }
     action
 }
@@ -466,7 +468,7 @@ impl Setup {
             .collect()
     }
 
-    fn keyring_failed(&self) -> bool {
+    fn login_save_failed(&self) -> bool {
         self.preferred
             && self.connection.as_ref().is_some_and(|c| {
                 c.capabilities().provider == CliProvider::Codex && !c.saved_login()
@@ -577,7 +579,7 @@ impl Setup {
     }
 
     fn session_ended(&mut self, reference: Option<SavedLogin>) {
-        // saved_login may still identify an older keyring entry for Remove.
+        // saved_login may still identify an older login for Remove.
         // Only the retiring session can authorize reconnecting its models.
         if let Some(login) = reference {
             self.saved_login = Some(login);
@@ -833,8 +835,12 @@ impl CliProviders {
             && (setup.saved_login.is_some() || (index == 0 && !setup.login_checked))
         {
             Some(&setup.status)
-        } else if setup.keyring_failed() {
-            Some("Connected for this window only. Check your keyring.")
+        } else if setup.login_save_failed() {
+            Some(if cfg!(windows) {
+                "Connected for this window only. Check access to local app data."
+            } else {
+                "Connected for this window only. Check your keyring."
+            })
         } else {
             None
         }

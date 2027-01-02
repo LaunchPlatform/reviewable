@@ -1,4 +1,4 @@
-//! Only an opaque keyring reference accompanies executable approval. Each
+//! Only an opaque login reference accompanies executable approval. Each
 //! login gets a new ID so late token refreshes cannot resurrect a signed-out
 //! account or overwrite another window's replacement login.
 use super::{
@@ -10,6 +10,13 @@ use crate::connection::Connection;
 use serde::{Deserialize, Serialize};
 use std::fs;
 
+#[cfg(windows)]
+mod dpapi;
+
+#[cfg(windows)]
+const UNAVAILABLE: &str =
+    "Could not access saved Codex sign-in. Check your Windows profile and try again.";
+#[cfg(not(windows))]
 const UNAVAILABLE: &str =
     "Could not access saved Codex sign-in. Unlock your keyring and try again.";
 const CHANGED: &str = "Saved Codex installation changed. Check the CLI again.";
@@ -22,9 +29,28 @@ struct Secret {
 }
 
 trait Vault: Send {
+    // A backend change retains the UUID so a pending retry or sign-out
+    // still identifies the same login, even after a failed catalog check.
+    fn write_id(&self, id: &str) -> String {
+        id.to_owned()
+    }
+    fn matches(&self, saved: &str, expected: &str) -> bool {
+        saved == expected || saved == self.write_id(expected)
+    }
+
     fn read(&self, id: &str) -> Result<String>;
     fn put(&self, id: &str, value: &str) -> Result<()>;
     fn remove(&self, id: &str) -> Result<()>;
+}
+
+#[cfg(windows)]
+fn vault(dir: &Path, root: &Checkout) -> Box<dyn Vault> {
+    Box::new(dpapi::Store::new(dir, root))
+}
+
+#[cfg(not(windows))]
+fn vault(_: &Path, _: &Checkout) -> Box<dyn Vault> {
+    Box::new(Keyring)
 }
 
 struct Keyring;
@@ -52,7 +78,7 @@ pub(super) fn delete(dir: &Path, root: &Checkout, provider: CliProvider) -> Resu
     if provider == CliProvider::Codex
         && let Some(id) = load(dir, root, provider).and_then(|r| r.login)
     {
-        Keyring.remove(&id)?;
+        vault(dir, root).remove(&id)?;
     }
     Ok(())
 }
@@ -86,9 +112,10 @@ impl SavedLogin {
     /// Remove this login, retaining executable approval and model choices.
     ///
     /// # Errors
-    /// Reports unsafe storage or an unavailable keyring.
+    /// Reports unsafe storage or inaccessible credentials.
     pub fn sign_out(&self, root: &Checkout) -> Result<()> {
-        clear(&directory()?, root, &Keyring, &self.0)
+        let dir = directory()?;
+        clear(&dir, root, vault(&dir, root).as_ref(), &self.0)
     }
 
     /// Reconnect without searching PATH or opening a browser.
@@ -97,7 +124,9 @@ impl SavedLogin {
     /// Rejects changed installations, inaccessible credentials and failed account checks.
     pub fn resume(&self, root: &Checkout, cancel: &AtomicBool) -> Result<Connection> {
         event("login resume_started");
-        restore(directory()?, root, cancel, Box::new(Keyring), &self.0)
+        let dir = directory()?;
+        let vault = vault(&dir, root);
+        restore(dir, root, cancel, vault, &self.0)
     }
 }
 fn clear(dir: &Path, root: &Checkout, vault: &dyn Vault, expected: &str) -> Result<()> {
@@ -108,9 +137,10 @@ fn clear(dir: &Path, root: &Checkout, vault: &dyn Vault, expected: &str) -> Resu
     let _guard = lock(dir)?;
     location(dir, root, CliProvider::Codex)?;
     if let Some(mut record) = load(dir, root, CliProvider::Codex)
-        && record.login.as_deref() == Some(expected)
+        && let Some(id) = record.login.as_deref()
+        && vault.matches(id, expected)
     {
-        vault.remove(expected)?;
+        vault.remove(id)?;
         record.login = None;
         write(&location(dir, root, CliProvider::Codex)?, &record)?;
     }
@@ -128,10 +158,14 @@ fn restore(
         event("login approval_unavailable");
         CHANGED
     })?;
-    if record.login.as_deref() != Some(id) {
+    let Some(id) = record
+        .login
+        .as_deref()
+        .filter(|saved| vault.matches(saved, id))
+    else {
         event("login reference_changed");
         return Err(CHANGED);
-    }
+    };
     let cli = select(CliProvider::Codex, None, root, cancel, Some(&record))
         .candidate
         .inspect_err(|_| event("login executable_unavailable"))?;
@@ -141,7 +175,7 @@ fn restore(
     }
     let value = vault
         .read(id)
-        .inspect_err(|_| event("login keyring_read_failed"))?;
+        .inspect_err(|_| event("login storage_read_failed"))?;
     let secret: Secret = serde_json::from_str(&value).map_err(|_| {
         event("login invalid_record");
         UNAVAILABLE
@@ -176,10 +210,10 @@ impl Login {
         let dir = directory().ok()?;
         let record = load(&dir, root, CliProvider::Codex)?;
         (cli.provider == CliProvider::Codex && record.matches(cli)).then(|| Self {
+            vault: vault(&dir, root),
             dir,
             root: root.clone(),
             record,
-            vault: Box::new(Keyring),
             previous: None,
         })
     }
@@ -206,30 +240,29 @@ impl Login {
             return Err(UNAVAILABLE);
         }
         let auth = fs::read_to_string(file).map_err(|_| UNAVAILABLE)?;
-        if let Some(previous) = &mut self.previous {
-            if previous.auth == auth {
+        let id = if let Some(previous) = &self.previous {
+            let old = self.record.login.as_deref().ok_or(UNAVAILABLE)?;
+            let id = self.vault.write_id(old);
+            if previous.auth == auth && id == old {
                 return Ok(());
             }
-            let id = self.record.login.as_deref().ok_or(UNAVAILABLE)?;
             let saved: Secret =
-                serde_json::from_str(&self.vault.read(id)?).map_err(|_| UNAVAILABLE)?;
-            if saved.auth != previous.auth {
+                serde_json::from_str(&self.vault.read(old)?).map_err(|_| UNAVAILABLE)?;
+            if saved.auth != previous.auth
+                || saved.installation != self.record
+                || saved.account != previous.account
+            {
                 return Err(CHANGED);
             }
             location(&self.dir, &self.root, CliProvider::Codex)?;
-            previous.auth = auth;
-            return self
-                .vault
-                .put(
-                    id,
-                    &serde_json::to_string(previous).map_err(|_| UNAVAILABLE)?,
-                )
-                .inspect_err(|_| event("login keyring_update_failed"));
-        }
-        let id = uuid::Uuid::new_v4().to_string();
-        let old = self.record.login.replace(id.clone());
+            id
+        } else {
+            self.vault.write_id(&uuid::Uuid::new_v4().to_string())
+        };
+        let mut installation = self.record.clone();
+        let old = installation.login.replace(id.clone());
         let secret = Secret {
-            installation: self.record.clone(),
+            installation,
             account: account.into(),
             auth,
         };
@@ -238,12 +271,22 @@ impl Login {
                 &id,
                 &serde_json::to_string(&secret).map_err(|_| UNAVAILABLE)?,
             )
-            .inspect_err(|_| event("login keyring_write_failed"))?;
+            .inspect_err(|_| {
+                event(if self.previous.is_some() {
+                    "login storage_update_failed"
+                } else {
+                    "login storage_write_failed"
+                });
+            })?;
+        if old.as_deref() == Some(&id) {
+            self.previous = Some(secret);
+            return Ok(());
+        }
         // Recheck after the potentially interactive vault operation. Never
         // publish a credential reference into a newly excluded directory.
         if cancel.load(Ordering::Relaxed)
             || location(&self.dir, &self.root, CliProvider::Codex)
-                .and_then(|path| write(&path, &self.record))
+                .and_then(|path| write(&path, &secret.installation))
                 .is_err()
         {
             let _ = self.vault.remove(&id);
@@ -252,6 +295,7 @@ impl Login {
         if let Some(old) = old {
             let _ = self.vault.remove(&old);
         }
+        self.record.clone_from(&secret.installation);
         self.previous = Some(secret);
         Ok(())
     }

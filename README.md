@@ -123,11 +123,13 @@ desktop fallback locations (including NixOS profiles). To pick another file,
 choose **Custom path…** and **Check path**. Verify the resolved executable.
 Use **Approve once** for temporary access. **Approve and remember**
 saves the preferred CLI across restarts. For Codex, sign in once after
-choosing this option. Reviewable saves the login in your OS keyring.
+choosing this option. On Windows, Reviewable encrypts the login with
+your Windows account using DPAPI and saves it in local app data. Other platforms
+use the OS keyring.
 Your selected models appear at startup, even offline or without a checkout. Codex starts
 and verifies your account, quota and model list when you first **Send**, **Retry**
 or **Refresh models**. If the connection fails, retry when you are back online.
-Grok and Codex without a working keyring stay signed in for this window.
+Grok sign-ins and Codex logins that could not be saved last for this window only.
 A changed executable requires fresh
 approval. Checkout-local CLIs are blocked. Check the protocol
 requirements and billing restrictions in [CLI provider support](docs/cli-providers.md).

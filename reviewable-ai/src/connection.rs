@@ -281,7 +281,7 @@ impl Connection {
         self.reference.clone()
     }
 
-    /// Whether the most recent Codex credentials were saved in the OS keyring.
+    /// Whether the most recent Codex credentials were saved for future sessions.
     #[must_use]
     pub fn saved_login(&self) -> bool {
         self.saved.load(Ordering::Relaxed)

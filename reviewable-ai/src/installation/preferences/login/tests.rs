@@ -6,8 +6,12 @@ use std::{
 };
 
 #[derive(Clone, Default)]
-struct Memory(Arc<Mutex<HashMap<String, String>>>);
+struct Memory(Arc<Mutex<HashMap<String, String>>>, &'static str);
 impl Vault for Memory {
+    fn write_id(&self, id: &str) -> String {
+        format!("{}{}", self.1, id.strip_prefix(self.1).unwrap_or(id))
+    }
+
     fn read(&self, id: &str) -> Result<String> {
         self.0
             .lock()
@@ -95,6 +99,11 @@ fn changed_account_cannot_overwrite_saved_auth() {
     exercise("switch");
 }
 
+#[test]
+fn unchanged_login_migrates_and_old_handle_can_retry_and_remove() {
+    exercise("migrate");
+}
+
 fn exercise(scenario: &str) {
     let temp = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
@@ -138,6 +147,10 @@ fn exercise(scenario: &str) {
     );
     let record = load(&dir, &root, CliProvider::Codex).expect("approval");
     let id = record.login.as_ref().expect("keyring reference");
+    let mut vault = vault;
+    if scenario == "migrate" {
+        vault.1 = "new:";
+    }
     let restart = || restore(dir.clone(), &root, &cancel, Box::new(vault.clone()), id);
     let original = vault.read(id).expect("keyring entry");
     if scenario == "switch" {
@@ -160,6 +173,41 @@ fn exercise(scenario: &str) {
         "compare identities after processing startup notifications"
     );
     vault.put(id, &original).expect("reset account");
+    if scenario == "migrate" {
+        let migrated = restart().expect("migrate");
+        let updated = vault.write_id(id);
+        assert!(vault.read(id).is_err(), "legacy entry still present");
+        assert_eq!(
+            load(&dir, &root, CliProvider::Codex)
+                .expect("migrated approval")
+                .login
+                .as_ref(),
+            Some(&updated),
+            "approval still points at legacy storage"
+        );
+        assert!(
+            vault
+                .read(&updated)
+                .expect("new entry")
+                .contains("fixture-token"),
+            "lost the original token"
+        );
+        drop(migrated);
+        drop(restart().expect("retry using the original reference"));
+        clear(&dir, &root, &vault, id).expect("disconnect after migration");
+        assert!(
+            vault.read(&updated).is_err(),
+            "migrated entry survived disconnect"
+        );
+        assert!(
+            load(&dir, &root, CliProvider::Codex)
+                .expect("approval after disconnect")
+                .login
+                .is_none(),
+            "reference survived disconnect"
+        );
+        return;
+    }
     if scenario != "normal" {
         fs::write(temp.path().join("flag"), "").expect("simulate failure");
         assert!(restart().is_err(), "stale restore published a connection");
@@ -237,7 +285,9 @@ else
             approval = dir.join("codex.json").display()
         ),
     );
-    let script = if scenario == "switch" {
+    let script = if scenario == "migrate" {
+        script.replace("echo 'rotated' > auth.json", ":")
+    } else if scenario == "switch" {
         script
             .replace(
                 "  reply account/read",
@@ -262,4 +312,50 @@ else
     )
     .expect("fake codex");
     fs::set_permissions(cli, fs::Permissions::from_mode(0o700)).expect("executable");
+}
+
+// A failed write (e.g. Credential Manager rejecting an oversized login)
+// must leave the previous reference usable for a retry or sign-out.
+#[test]
+fn failed_save_does_not_publish_a_phantom_login() {
+    struct Full;
+    impl Vault for Full {
+        fn read(&self, _: &str) -> Result<String> {
+            Err(UNAVAILABLE)
+        }
+        fn put(&self, _: &str, _: &str) -> Result<()> {
+            Err(UNAVAILABLE)
+        }
+        fn remove(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+    }
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = temp.path().join("prefs");
+    let cli = temp.path().join("codex");
+    fs::write(&cli, "fixture").unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let root = Checkout::default();
+    let cancel = AtomicBool::new(false);
+    let inspected = Installation::inspect(CliProvider::Codex, cli, &root).unwrap();
+    super::super::save(&dir, &inspected, &root, &cancel).unwrap();
+    let mut login = Login {
+        dir: dir.clone(),
+        root: root.clone(),
+        record: Record::from(&inspected),
+        vault: Box::new(Full),
+        previous: None,
+    };
+    fs::write(temp.path().join("auth.json"), "fixture".repeat(1024)).unwrap();
+    assert_eq!(
+        login.sync(temp.path(), "fixture", &cancel),
+        Err(UNAVAILABLE)
+    );
+    assert!(login.reference().is_none());
+    assert!(
+        load(&dir, &root, CliProvider::Codex)
+            .unwrap()
+            .login
+            .is_none()
+    );
 }
