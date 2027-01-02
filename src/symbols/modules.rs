@@ -690,6 +690,7 @@ struct FileInfo {
     // Parameter name byte -> declared type, receiver byte -> dotted field.
     parameters: HashMap<u32, RawPath>,
     fields: HashMap<u32, Seg>,
+    self_fields: Vec<(RawPath, Vec<Seg>)>,
     imports: Vec<Import>,
     local_items: HashMap<String, Vec<std::ops::Range<u32>>>,
     bindings: HashMap<String, Vec<TypeBinding>>,
@@ -775,7 +776,13 @@ fn parse_rust_files<'a>(
                 mods: extract_mods(tree.root_node(), source),
                 ..FileInfo::default()
             };
-            harvest(tree.root_node(), source, &file.path, &mut info);
+            harvest(
+                tree.root_node(),
+                source,
+                &file.path,
+                &mut info,
+                &mut Vec::new(),
+            );
             Some((
                 (file.path.clone(), info),
                 (file.path.as_str(), source, tree),
@@ -1992,14 +1999,15 @@ fn named_export(node: Node<'_>, src: &str, parent: ImportRoot) -> Option<Export>
     })
 }
 
+fn enclosing_impl(item: Node<'_>) -> Option<Node<'_>> {
+    item.parent()?.parent().filter(|n| n.kind() == "impl_item")
+}
+
 fn harvest_result(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
     let Some(name) = node.child_by_field_name("name") else {
         return;
     };
-    let owner = node
-        .parent()
-        .and_then(|body| body.parent())
-        .filter(|n| n.kind() == "impl_item");
+    let owner = enclosing_impl(node);
     let trait_name = owner
         .and_then(|n| n.child_by_field_name("trait"))
         .map(|n| node_text(src, n));
@@ -2024,16 +2032,7 @@ fn harvest_result(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
         }
         info.impl_owners.insert(node_start(name), raw);
     }
-    if node
-        .child_by_field_name("parameters")
-        .is_some_and(|params| {
-            params.named_children(&mut params.walk()).any(|p| {
-                p.kind() == "self_parameter"
-                    || p.child_by_field_name("pattern")
-                        .is_some_and(|pat| pat.kind() == "self")
-            })
-        })
-    {
+    if has_self_parameter(node) {
         info.receiver_methods.insert(node_start(name));
     }
     if node.kind() != "function_item" || !synchronous(node) {
@@ -2103,10 +2102,7 @@ impl ReceiverContext<'_> {
             }
             ty = scope.child_by_field_name("type")?;
         }
-        if ty.kind() == "generic_type" {
-            ty = ty.child_by_field_name("type")?;
-        }
-        let raw = scoped_path(ty, src, file)?;
+        let raw = nominal_type_path(ty, src, file)?;
         self.paths
             .resolve_type(&raw, &raw.segments, self.mods, self.infos.get(file)?)
     }
@@ -2167,7 +2163,31 @@ fn field_path(node: Node<'_>, src: &str, file: &str) -> Option<FieldPath> {
     })
 }
 
-fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
+fn has_self_parameter(node: Node<'_>) -> bool {
+    node.child_by_field_name("parameters")
+        .is_some_and(|params| {
+            params.named_children(&mut params.walk()).any(|p| {
+                p.kind() == "self_parameter"
+                    || p.child_by_field_name("pattern")
+                        .is_some_and(|pat| pat.kind() == "self")
+            })
+        })
+}
+
+fn nominal_type_path(mut ty: Node<'_>, src: &str, file: &str) -> Option<RawPath> {
+    if ty.kind() == "generic_type" {
+        ty = ty.child_by_field_name("type")?;
+    }
+    scoped_path(ty, src, file)
+}
+
+fn harvest_fields(
+    node: Node<'_>,
+    src: &str,
+    file: &str,
+    info: &mut FileInfo,
+    self_fields: &mut Vec<Seg>,
+) {
     if node.kind() == "field_declaration"
         && let Some(name) = node.child_by_field_name("name")
         && let Some(path) = field_path(node, src, file)
@@ -2190,20 +2210,26 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
     }
     if node.kind() == "field_expression"
         && let Some(receiver) = node.child_by_field_name("value")
-        && receiver.kind() == "identifier"
+        && matches!(receiver.kind(), "identifier" | "self")
         && let Some(field) = node.child_by_field_name("field")
         && field.kind() == "field_identifier"
     {
-        info.fields.insert(
-            node_start(receiver),
-            Seg {
-                kind: SegKind::Name,
-                start: node_start(field),
-                end: node_end(field),
-                name: node_text(src, field).to_owned(),
-            },
-        );
+        let segment = Seg {
+            kind: SegKind::Name,
+            start: node_start(field),
+            end: node_end(field),
+            name: node_text(src, field).to_owned(),
+        };
+        if receiver.kind() == "self" {
+            self_fields.push(segment);
+        } else {
+            info.fields.insert(node_start(receiver), segment);
+        }
     }
+}
+
+fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo, self_fields: &mut Vec<Seg>) {
+    harvest_fields(node, src, file, info, self_fields);
     // Block items are visible even before their declaration. Their packed
     // span covers the declaration alone, unlike a let binding's scope.
     if matches!(node.kind(), "const_item" | "static_item" | "function_item")
@@ -2314,7 +2340,21 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        harvest(child, src, file, info);
+        // Closures capture self, but nested functions start a new receiver scope.
+        if child.kind() == "function_item" {
+            let mut fields = Vec::new();
+            harvest(child, src, file, info, &mut fields);
+            if !fields.is_empty()
+                && has_self_parameter(child)
+                && let Some(ty) =
+                    enclosing_impl(child).and_then(|item| item.child_by_field_name("type"))
+                && let Some(owner) = nominal_type_path(ty, src, file)
+            {
+                info.self_fields.push((owner, fields));
+            }
+        } else {
+            harvest(child, src, file, info, self_fields);
+        }
     }
 }
 
@@ -2643,8 +2683,8 @@ impl<'a> TypePaths<'a> {
         paths
     }
 
-    // Follow the packed receiver binding, never the receiver spelling. A later
-    // let or a closure parameter can shadow the typed parameter.
+    // Resolve self through its impl. For named receivers follow the packed binding
+    // because a later let or closure parameter can shadow a typed parameter.
     fn link_fields(
         &self,
         model: &reviewable_model::PackedFile,
@@ -2652,10 +2692,33 @@ impl<'a> TypePaths<'a> {
         mods: &ModuleTree,
         spans: &mut Vec<SpanHit>,
     ) {
+        if info.fields.is_empty() && info.self_fields.is_empty() {
+            return;
+        }
+        // Only packed field accesses qualify. A method can share a field's name.
+        let field_bytes: HashSet<_> = model.field_spans.iter().map(|&(start, _)| start).collect();
+        let mut link = |owner, field: &Seg, file: &str| {
+            if let Some(&Some(index)) = self.fields.get(&(owner, field.name.as_str())) {
+                spans.push(SpanHit {
+                    file: file.to_owned(),
+                    start: field.start,
+                    end: field.end,
+                    target: SpanTarget::Indexed(index),
+                });
+            }
+        };
+        for (ty, fields) in &info.self_fields {
+            if let Some(owner) = self.resolve_type(ty, &ty.segments, mods, info) {
+                for field in fields {
+                    if field_bytes.contains(&field.start) {
+                        link(owner, field, &ty.file);
+                    }
+                }
+            }
+        }
         if info.fields.is_empty() || info.parameters.is_empty() {
             return;
         }
-        let field_bytes: HashSet<_> = model.field_spans.iter().map(|&(start, _)| start).collect();
         for site in &model.sites {
             if let Some(field) = info.fields.get(&site.start)
                 && field_bytes.contains(&field.start)
@@ -2663,14 +2726,8 @@ impl<'a> TypePaths<'a> {
                 && (binding.scope_start..binding.scope_end).contains(&site.start)
                 && let Some(ty) = info.parameters.get(&binding.name_byte)
                 && let Some(owner) = self.resolve_type(ty, &ty.segments, mods, info)
-                && let Some(&Some(index)) = self.fields.get(&(owner, field.name.as_str()))
             {
-                spans.push(SpanHit {
-                    file: ty.file.clone(),
-                    start: field.start,
-                    end: field.end,
-                    target: SpanTarget::Indexed(index),
-                });
+                link(owner, field, &ty.file);
             }
         }
     }

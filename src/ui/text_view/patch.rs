@@ -1882,6 +1882,27 @@ fn hover_actions(
 }
 
 #[test]
+fn self_field_navigation_in_a_diff_shows_references_and_jumps_on_ctrl_click() {
+    let (ctx, document, mut viewer) = hover_patch(
+        "src/lib.rs",
+        "@@ -0,0 +1,7 @@
++struct Other { active: bool }
++struct View { active: bool }
++impl View {
++    fn open(&mut self) {
++        self.active = true;
++    }
++}",
+    );
+    let labels = hover_actions(&ctx, &document, &mut viewer, 5, 14, "active");
+    assert!(labels.contains_key("References"), "{labels:?}");
+    assert!(labels.contains_key("Definition"), "{labels:?}");
+    viewer.ctrl_click_in_diff(&document, crate::ui::CodePane::Single.index(), 5, 14);
+    let jump = viewer.jump.as_ref().unwrap();
+    assert_eq!((jump.pane, jump.line), (InspectionSource::After, 2));
+}
+
+#[test]
 fn pr_hover_offers_references_for_both_rust_match_bindings() {
     let (ctx, document, mut viewer) = hover_patch(
         "tabs.rs",

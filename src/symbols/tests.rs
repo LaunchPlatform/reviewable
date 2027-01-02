@@ -4452,6 +4452,39 @@ fn changed(s: &State) -> u64 {
 }
 
 #[test]
+fn self_field_navigation_preserves_same_named_method_calls() {
+    let temp = temp_dir();
+    let path = "src/lib.rs";
+    temp.write(
+        path,
+        r"struct Other { active: bool }
+struct View<T> { active: T }
+impl<T> View<T> {
+    fn active(&self) -> &T { &self.active }
+    fn check(&self) {
+        struct Inner { active: bool }
+        impl Inner {
+            fn read(&self) -> bool { self.active }
+        }
+        self.active();
+        let _ = &self.active;
+    }
+}
+",
+    );
+    let index = index_repo(&temp);
+    for (line, target) in [(4, 2), (8, 6), (10, 4), (11, 2)] {
+        let text = index.line_text(path, line).unwrap();
+        let byte_col = u32::try_from(text.rfind("active").unwrap()).unwrap();
+        let jump = index
+            .resolve_at_byte("active", path, line, byte_col)
+            .unwrap();
+        assert!(jump.unique);
+        assert_eq!(jump.best.start_line, target);
+    }
+}
+
+#[test]
 fn field_binding_distinguishes_methods_and_shadowed_types() {
     let temp = temp_dir();
     let path = "src/lib.rs";
