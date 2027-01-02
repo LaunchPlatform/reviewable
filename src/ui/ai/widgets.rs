@@ -1188,9 +1188,27 @@ pub(in crate::ui) fn ai_actions(
     actions: HoverActions,
     collapsed: &mut bool,
     dismissed: &mut bool,
-) {
+    draft: &str,
+) -> bool {
     actions.show(ui, |ui| collapse_button(ui, collapsed));
     *dismissed |= actions.discard(ui, "Dismiss annotation");
+    // A hidden editor can only be opened or resumed from the header.
+    if *collapsed && ai_reply(ui, actions, ReplyButton::for_thread(None, draft)).1 {
+        *collapsed = false;
+        return true;
+    }
+    false
+}
+
+pub(in crate::ui) fn reveal_reply(ui: &Ui) {
+    // A short scroll can finish before the expanding card creates enough
+    // scrollable space at the end of the document.
+    let duration = ui.style().animation_time.max(crate::ui::JUMP_SECS);
+    ui.scroll_to_rect_animation(
+        ui.min_rect(),
+        None,
+        egui::style::ScrollAnimation::duration(duration),
+    );
 }
 
 pub(in crate::ui) fn ai_reply(

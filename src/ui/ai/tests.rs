@@ -688,6 +688,101 @@ fn ai_body_wraps_below_the_byline_without_a_divider() {
 }
 
 #[test]
+fn collapsed_reply_reveals_and_focuses_the_existing_draft() {
+    // Short and long scrolls at the end of a document.
+    for length in [7, 40] {
+        check_collapsed_reply(length);
+    }
+}
+
+fn check_collapsed_reply(length: usize) {
+    use crate::ui::inline_annotations;
+    use egui::Event;
+    let ctx = egui::Context::default();
+    crate::ui::kit::install_fonts(&ctx);
+    let key = super::with(&ctx, |s| {
+        s.document = Some(document());
+        s.whole();
+        let key = s.focus.take().unwrap();
+        let id = s.chat_and_notes.submit(Some(key), question(0));
+        let answer = "This answer extends below the viewport. ".repeat(length);
+        let body = render(&answer, &AtomicBool::new(false));
+        s.complete(id, Some((answer, body)));
+        let note = &mut s.chat_and_notes.notes[0];
+        note.collapsed = true;
+        note.editing = true;
+        note.input.text = "Existing draft".into();
+        key
+    });
+    let state = inline_annotations::InlineAnnotationUi {
+        threads: &mut inline_annotations::Threads::default(),
+        mapped: None,
+        avatar: &|_| None,
+        comments: &[],
+        draft: &mut None,
+        edit_id: &mut None,
+        draft_scroll: &mut false,
+        draft_focus: &mut false,
+    };
+    let frame = |events| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(520., 220.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| super::inline(ui, key, &state));
+            },
+        );
+        out.textures_delta.clear();
+        out.shapes
+    };
+    frame(vec![]);
+    let header = frame(vec![Event::PointerMoved(egui::pos2(20., 20.))]);
+    let glyph = crate::ui::kit::phosphor_icon("arrow-bend-up-left")
+        .unwrap()
+        .0
+        .to_string();
+    let pos = header
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == glyph => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .expect("collapsed header offers Reply even while editing");
+    frame(vec![Event::PointerMoved(pos)]);
+    for pressed in [true, false] {
+        frame(vec![Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+    for _ in 0..40 {
+        frame(vec![]);
+    }
+    let visible = frame(vec![]);
+    for label in ["Existing draft", "Send"] {
+        assert!(
+            visible.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(t)
+                if t.galley.text().ends_with(label) && shape.clip_rect.contains_rect(t.visual_bounding_rect()))),
+            "{label} must scroll fully into view"
+        );
+    }
+    frame(vec![Event::Text("!".into())]);
+    super::with(&ctx, |s| {
+        assert_eq!(s.chat_and_notes.notes[0].input.text, "Existing draft!");
+    });
+}
+
+#[test]
 fn annotation_collapse_tracks_the_card_edge_across_reply_states() {
     use crate::ui::inline_annotations;
     let ctx = egui::Context::default();
@@ -818,7 +913,7 @@ fn tab_reaches_reply_after_the_annotation_header_controls() {
                 let actions = crate::ui::kit::HoverActions::for_card(ui);
                 ui.horizontal_wrapped(|ui| {
                     crate::ui::inline_annotations::thread::header_tools(ui, |ui| {
-                        super::widgets::ai_actions(ui, actions, &mut false, &mut false);
+                        super::widgets::ai_actions(ui, actions, &mut false, &mut false, "");
                     });
                 });
                 crate::ui::inline_annotations::thread::ai_footer(

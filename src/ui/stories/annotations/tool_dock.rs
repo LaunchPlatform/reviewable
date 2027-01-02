@@ -520,7 +520,6 @@ impl Preview {
     }
 
     fn annotation(&mut self, ui: &mut Ui) {
-        let prev = self.inline.mode;
         let turns = self.inline.turns.len();
         AnnotationKind::Ai.show(ui, |ui| {
             let mut open_chat = false;
@@ -554,7 +553,7 @@ impl Preview {
                 );
                 ui.spacing_mut().item_spacing.y = 18.;
                 ui.add_space(9.);
-                self.inline.show_editor(ui, AFTER_LINE, prev);
+                self.inline.show_editor(ui, AFTER_LINE);
             });
             if self.view.reveal.take().is_some() {
                 self.reveal_code = true;
