@@ -100,6 +100,9 @@
   and billing extensions, and flat model options. The adapter accepts SuperGrok
   and Heavy tiers with available included usage and on-demand billing disabled.
   It disables the shared leader and pins a dedicated profile through both the CLI flag and GROK_AGENT. The profile disables automatic CLI tools. Reviewable handles model lookup requests outside the CLI process.
+  The adapter targets Grok Build 1.x from `https://x.ai/cli/install.sh`.
+  Grok Build 2.x, including the Homebrew `grok-build` cask, uses another
+  sign-in flow and has no billing extension, so sign-in fails.
 - Each exchange has a 120-second deadline, an 8 MiB traffic limit and a
   1 MiB frame limit. The worker rejects checkout-local binaries, clears the
   inherited environment and denies CLI requests to the client. A Unix process group
@@ -205,6 +208,8 @@ Keep CI offline with synthetic repositories and protocol fixtures. Before
 enabling each integration, run an explicitly authorized smoke test with a
 real eligible account and synthetic code. Record the OS, CLI version, model,
 quota behavior and permission results without account identifiers or secrets.
+For Grok Build, also check whether the settings update carries a
+`consent_gate`. The adapter ignores that field today.
 
 ## Evidence and release decisions
 

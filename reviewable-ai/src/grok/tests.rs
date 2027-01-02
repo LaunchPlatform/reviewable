@@ -10,7 +10,7 @@ struct Fake<'a> {
     frames: VecDeque<Value>,
     proofs: VecDeque<Proof>,
     sent: &'a mut Vec<Value>,
-    session: Option<String>,
+    sessions: VecDeque<String>,
 }
 
 impl Transport for Fake<'_> {
@@ -33,10 +33,10 @@ impl Transport for Fake<'_> {
         self.proofs.pop_front().ok_or("Sign-in expired.")
     }
     fn bind_session(&mut self, id: &str) {
-        self.session = Some(id.to_owned());
+        super::remember(&mut self.sessions, id);
     }
-    fn session(&self) -> Option<&str> {
-        self.session.as_deref()
+    fn sessions(&self) -> &VecDeque<String> {
+        &self.sessions
     }
 }
 
@@ -80,7 +80,7 @@ fn fixture(sent: &mut Vec<Value>) -> Grok<Fake<'_>> {
             frames,
             proofs: VecDeque::from([eligible(), eligible()]),
             sent,
-            session: None,
+            sessions: VecDeque::new(),
         },
         ready: None,
         usage: crate::provider::InputUsage::default(),
@@ -303,7 +303,7 @@ fn probe_stops_before_session_creation() {
         let mut sent = Vec::new();
         let io = Fake {
             sent: &mut sent,
-            session: None,
+            sessions: VecDeque::new(),
             proofs: VecDeque::new(),
             frames: VecDeque::from([json!({"jsonrpc":"2.0","id":1,"result":{
                 "protocolVersion":version,"agentCapabilities":{}
@@ -366,7 +366,7 @@ fn browser_check_never_starts_a_session_even_with_available_credit() {
         let mut sent = Vec::new();
         let io = Fake {
             sent: &mut sent,
-            session: None,
+            sessions: VecDeque::new(),
             proofs: VecDeque::new(),
             frames: VecDeque::from([
                 reply(
@@ -440,7 +440,7 @@ fn sign_in(frames: VecDeque<Value>) -> Result<(f64, String)> {
             frames,
             proofs: VecDeque::new(),
             sent: &mut sent,
-            session: None,
+            sessions: VecDeque::new(),
         },
         ready: None,
         usage: crate::provider::InputUsage::default(),
@@ -510,36 +510,80 @@ fn background_notices_can_precede_any_sign_in_or_turn_reply() {
     }
 }
 
+fn roster(entry: &Value) -> Value {
+    notice(
+        "_x.ai/sessions/changed",
+        &json!({"upserted":[entry],"removed":[]}),
+    )
+}
+
 #[test]
 fn mcp_servers_denied_access_and_unknown_or_endless_notices_stop_sign_in() {
+    use super::{BILLING, INVALID, TOOLS};
     let url = "https://auth.x.ai/authorize";
-    for (event, count) in [
+    let mut frames = login_frames(url);
+    for _ in 0..64 {
+        frames.insert(2, background_notices()[0].clone());
+    }
+    assert_eq!(sign_in(frames), Ok((10.0, url.to_owned())));
+    for (event, count, error) in [
         (
             notice(
                 "_x.ai/mcp/servers_updated",
                 &json!({"mcpServers":[{"name":"tools"}]}),
             ),
             1,
+            TOOLS,
         ),
-        (notice("_x.ai/mcp/servers_updated", &json!({})), 1),
-        (notice("_x.ai/unknown", &json!({})), 1),
+        (notice("_x.ai/mcp/servers_updated", &json!({})), 1, INVALID),
+        (notice("_x.ai/unknown", &json!({})), 1, INVALID),
         (
             notice("_x.ai/settings/update", &json!({"allow_access":false})),
             1,
+            BILLING,
         ),
-        (background_notices()[0].clone(), 65),
+        (roster(&json!({"sessionId":"s","yolo":true})), 1, TOOLS),
+        (
+            roster(&json!({"sessionId":"s","activity":"needs_input"})),
+            1,
+            TOOLS,
+        ),
+        (background_notices()[0].clone(), 65, INVALID),
     ] {
-        for index in 1..5 {
+        for index in 0..5 {
             let mut frames = login_frames(url);
             for _ in 0..count {
                 frames.insert(index, event.clone());
             }
-            assert!(sign_in(frames).is_err(), "{event} at {index}");
+            assert_eq!(sign_in(frames), Err(error), "{event} at {index}");
         }
+        let mut sent = Vec::new();
+        let mut grok = fixture(&mut sent);
+        for _ in 0..count {
+            grok.io.frames.insert(4, event.clone());
+        }
+        let answer =
+            cli_backend(&choice(), grok).answer("question", &AtomicBool::new(false), |_| {});
+        assert_eq!(answer, Err(error), "{event} mid-turn");
     }
 }
 
-fn session_notices(session: &str) -> [Value; 5] {
+#[test]
+fn background_notices_between_chunks_share_one_limit_per_turn() {
+    let mut sent = Vec::new();
+    let mut grok = fixture(&mut sent);
+    for index in [5, 4] {
+        for _ in 0..40 {
+            grok.io
+                .frames
+                .insert(index, background_notices()[4].clone());
+        }
+    }
+    let answer = cli_backend(&choice(), grok).answer("question", &AtomicBool::new(false), |_| {});
+    assert_eq!(answer, Err(super::INVALID));
+}
+
+fn session_notices(session: &str) -> [Value; 6] {
     [
         progress(Some(session)),
         notice(
@@ -549,6 +593,10 @@ fn session_notices(session: &str) -> [Value; 5] {
         notice(
             "_x.ai/queue/changed",
             &json!({"sessionId":session,"entries":[{"id":"p","kind":"prompt","text":"q","position":0}]}),
+        ),
+        notice(
+            "_x.ai/queue/changed",
+            &json!({"sessionId":session,"entries":[],"runningPromptId":"p","runningKind":"prompt"}),
         ),
         notice(
             "_x.ai/session/prompt_complete",
@@ -563,7 +611,10 @@ fn session_notices(session: &str) -> [Value; 5] {
 
 #[test]
 fn late_session_notices_belong_only_to_the_bound_session() {
-    for (session, accepted) in [("s", true), ("another", false)] {
+    for (session, expected) in [
+        ("s", Ok("answer λ".to_owned())),
+        ("another", Err(super::INVALID)),
+    ] {
         for event in session_notices(session) {
             for index in [2, 4] {
                 let mut sent = Vec::new();
@@ -574,7 +625,7 @@ fn late_session_notices_belong_only_to_the_bound_session() {
                     &AtomicBool::new(false),
                     |_| {},
                 );
-                assert_eq!(answer.is_ok(), accepted, "{event} at {index}");
+                assert_eq!(answer, expected, "{event} at {index}");
             }
         }
     }
@@ -593,6 +644,10 @@ fn mcp_tools_extra_prompts_and_refused_models_stop_the_turn() {
         ),
         notice(
             "_x.ai/queue/changed",
+            &json!({"sessionId":"s","entries":[{"kind":"prompt"}],"runningKind":"prompt"}),
+        ),
+        notice(
+            "_x.ai/queue/changed",
             &json!({"sessionId":"s","entries":[],"runningKind":"scheduled"}),
         ),
         notice(
@@ -605,6 +660,83 @@ fn mcp_tools_extra_prompts_and_refused_models_stop_the_turn() {
         grok.io.frames.insert(4, event.clone());
         let answer =
             cli_backend(&choice(), grok).answer("question", &AtomicBool::new(false), |_| {});
-        assert!(answer.is_err(), "{event}");
+        assert_eq!(answer, Err(super::INVALID), "{event}");
     }
+}
+
+/// Run two turns in sessions `first` and `second`, then a third in `s`.
+fn third_turn(index: usize, event: Value) -> Result<String> {
+    let mut sent = Vec::new();
+    let mut grok = fixture(&mut sent);
+    let turn: Vec<Value> = grok.io.frames.iter().cloned().collect();
+    grok.io.frames.insert(index, event);
+    for earlier in ["second", "first"] {
+        grok.io.proofs.extend([eligible(), eligible()]);
+        for frame in turn.iter().rev() {
+            let renamed = frame
+                .to_string()
+                .replace(r#""sessionId":"s""#, &format!(r#""sessionId":"{earlier}""#));
+            grok.io
+                .frames
+                .push_front(serde_json::from_str(&renamed).unwrap());
+        }
+    }
+    let cancel = AtomicBool::new(false);
+    for _ in 0..2 {
+        cli_backend(&choice(), &mut grok)
+            .answer("question", &cancel, |_| {})
+            .map_err(|_| "An earlier turn failed.")?;
+    }
+    cli_backend(&choice(), &mut grok).answer("question", &cancel, |_| {})
+}
+
+#[test]
+fn earlier_sessions_may_finish_their_summaries_during_a_later_turn() {
+    for earlier in ["first", "second"] {
+        let title = notice(
+            "_x.ai/session_notification",
+            &json!({"sessionId":earlier,"update":{"sessionUpdate":"session_summary_generated"}}),
+        );
+        for event in session_notices(earlier).into_iter().chain([title]) {
+            for index in [1, 2, 4] {
+                assert_eq!(
+                    third_turn(index, event.clone()).as_deref(),
+                    Ok("answer λ"),
+                    "{event} at {index}"
+                );
+            }
+        }
+        let mut stray = chunk("stray");
+        stray["params"]["sessionId"] = json!(earlier);
+        let mut tool = stray.clone();
+        tool["params"]["update"]["sessionUpdate"] = json!("tool_call");
+        for event in [stray, tool] {
+            assert_eq!(third_turn(4, event), Err(super::INVALID));
+        }
+    }
+    assert_eq!(
+        third_turn(4, session_notices("another")[5].clone()),
+        Err(super::INVALID)
+    );
+}
+
+#[test]
+fn sign_in_waits_briefly_for_billing_settings() {
+    const UNKNOWN: &str = "Grok on-demand billing is enabled or unknown. Sending is disabled.";
+    let url = "https://auth.x.ai/oauth2/authorize";
+    let pending = json!({"config":{"creditUsagePercent":10.0}});
+    let known = json!({"on_demand_enabled":false,"subscription_tier":"SuperGrok","config":{"creditUsagePercent":10.0}});
+    let metered = json!({"on_demand_enabled":true,"config":{"creditUsagePercent":10.0}});
+    let with = |replies: &[Value]| {
+        let mut frames = login_frames(url);
+        frames.pop_back();
+        frames.extend(replies.iter().map(|r| reply(101, r)));
+        sign_in(frames)
+    };
+    assert_eq!(
+        with(&[pending.clone(), pending.clone(), known.clone()]),
+        Ok((10.0, url.to_owned()))
+    );
+    assert_eq!(with(&[metered, known]), Err(UNKNOWN));
+    assert_eq!(with(&vec![pending; 30]), Err(UNKNOWN));
 }

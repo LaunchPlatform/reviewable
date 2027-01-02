@@ -93,7 +93,16 @@ fn grok_background_notices_survive_revalidation_and_a_second_session() {
     reply session/new 2 "$opts"
   fi
   echo '{"jsonrpc":"2.0","method":"_x.ai/session/setup","params":{"method":"session/new","phase":"response_ready","sessionId":"s'"$n"'"}}'
+  if [ "$n" != 0 ]; then
+    echo '{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"s0","update":{"sessionUpdate":"last_turn_summary","summary":"done"}}}'
+  fi
 "#,
+        )
+        .replace(
+            r#"  echo '{"jsonrpc":"2.0","id":4,"#,
+            r#"  echo '{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"s'$((n-1))'","update":{"sessionUpdate":"session_summary_generated"}}}'
+  echo '{"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"s0","update":{"sessionUpdate":"last_turn_summary","summary":"done"}}}'
+  echo '{"jsonrpc":"2.0","id":4,"#,
         )
         .replace(r#""sessionId":"s","update""#, r#""sessionId":"s'"$n"'","update""#);
     let dir = tempfile::tempdir_in("/tmp").unwrap();
@@ -102,6 +111,39 @@ fn grok_background_notices_survive_revalidation_and_a_second_session() {
     for prompt in ["first", "second"] {
         let reply = connection.answer("example", prompt, &cancel, |_| {});
         assert_eq!(reply.as_deref(), Ok("answer"));
+    }
+}
+
+#[test]
+fn grok_revalidation_rejects_denied_access_tools_and_endless_notices() {
+    for (event, count, error) in [
+        (
+            r#"{"jsonrpc":"2.0","method":"_x.ai/settings/update","params":{"allow_access":false}}"#,
+            1,
+            "Grok Build subscription access could not be verified.",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","method":"_x.ai/mcp/servers_updated","params":{"mcpServers":[{"name":"x"}]}}"#,
+            1,
+            "Grok Build tools are disabled.",
+        ),
+        (
+            r#"{"jsonrpc":"2.0","method":"_x.ai/models/update","params":{"availableModels":[]}}"#,
+            65,
+            "Unexpected Grok Build response. Check the installed version.",
+        ),
+    ] {
+        let notices = format!("  echo '{event}'\n").repeat(count);
+        let script = GROK.replace(
+            "  reply auth/info 110 \"$info\"\n  reply billing 111 \"$credits\"\n  reply session/new",
+            &format!(
+                "  if [ \"$n\" = 1 ]; then\n{notices}  fi\n  reply auth/info 110 \"$info\"\n  reply billing 111 \"$credits\"\n  reply session/new"
+            ),
+        );
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let connection = connect(CliProvider::GrokBuild, &script, &dir, &Checkout::default());
+        let reply = connection.answer("example", "first", &AtomicBool::new(false), |_| {});
+        assert_eq!(reply, Err(error.to_owned()), "{event}");
     }
 }
 

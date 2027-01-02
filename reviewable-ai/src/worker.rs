@@ -48,7 +48,7 @@ pub struct Process {
     _cleanup: Arc<()>,
     provider: CliProvider,
     pub(crate) authenticated: bool,
-    pub(crate) acp_session: Option<String>,
+    pub(crate) acp_sessions: std::collections::VecDeque<String>,
     deadline: Instant,
     bytes_left: usize,
     denials_left: usize,
@@ -224,6 +224,8 @@ impl Process {
         if provider == CliProvider::GrokBuild {
             // Explicit operator choice takes precedence over model-specific harnesses.
             command.env("GROK_AGENT", home.path().join("reviewable.md"));
+            // Skip the extra model call that summarizes each turn for Grok's dashboard.
+            command.env("GROK_TURN_SUMMARY", "false");
         }
         let mut verifying = None;
         let mut spawning = None;
@@ -268,7 +270,7 @@ impl Process {
             _cleanup: cleanup,
             provider,
             authenticated: false,
-            acp_session: None,
+            acp_sessions: std::collections::VecDeque::new(),
             deadline: Instant::now() + LIFETIME,
             bytes_left: 8 * FRAME,
             denials_left: 32,
