@@ -757,27 +757,24 @@ fn changed_link(
             }
             ui.strong("Link destination changed");
         });
-        for (label, url, kind, ranges) in [
+        let mut copy = super::view::CopyLabels::new(ui, "link-destinations");
+        for (label, tip, url, kind, ranges) in [
             (
                 "Before",
+                "Copy Before URL",
                 &change.before,
                 crate::diff::LineKind::Removed,
                 &change.removed,
             ),
             (
                 "After",
+                "Copy After URL",
                 &change.after,
                 crate::diff::LineKind::Added,
                 &change.added,
             ),
         ] {
-            // Interactive controls keep egui's tooltip open while the pointer enters it.
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(label).small());
-                if !url.is_empty() {
-                    kit::HoverActions::VISIBLE.copy(ui, url, &format!("Copy {label} URL"));
-                }
-            });
+            ui.label(RichText::new(label).small());
             if url.is_empty() {
                 ui.weak("No destination");
             } else {
@@ -788,9 +785,10 @@ fn changed_link(
                     ui.available_width(),
                 );
                 edits::highlight(ui.style(), &mut line, 0, 0, kind, ranges);
-                ui.add(egui::Label::new(line).wrap().selectable(true));
+                copy.destination(ui, line, tip);
             }
         }
+        copy.feedback(ui);
     });
 }
 
@@ -854,23 +852,29 @@ mod tests {
                 _ => None,
             })
         };
-        let inside = center(hovered, url).unwrap();
-        frame(vec![Event::PointerMoved(inside)]);
         let copy = kit::phosphor_icon("copy").unwrap().0.to_string();
-        for (label, value) in [("Before", "https://example.org/old"), ("After", url)] {
+        assert!(
+            center(hovered, &copy).is_none(),
+            "copy stays hidden until URL hover"
+        );
+        for value in ["https://example.org/old", url] {
+            let inside = center(hovered, value).unwrap();
+            frame(vec![Event::PointerMoved(inside)]);
+            for _ in 0..20 {
+                frame(vec![]);
+            }
             let output = frame(vec![]);
-            let row = center(&output, label).expect("tooltip stays open over its contents");
-            let pos = output
-                .shapes
-                .iter()
-                .find_map(|s| match &s.shape {
-                    Shape::Text(t) if t.galley.text() == copy => {
-                        let p = t.pos + t.galley.rect.center().to_vec2();
-                        ((p.y - row.y).abs() < 6.).then_some(p)
-                    }
-                    _ => None,
-                })
-                .expect("copy action beside destination label");
+            assert_eq!(center(&output, value), Some(inside), "URL stays in place");
+            let pos = center(&output, &copy).expect("hover reveals copy beside URL");
+            assert!(pos.x > inside.x && (pos.y - inside.y).abs() < 6.);
+            assert_eq!(
+                output
+                    .shapes
+                    .iter()
+                    .filter(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == copy))
+                    .count(),
+                1
+            );
             let button = |pressed| Event::PointerButton {
                 pos,
                 pressed,

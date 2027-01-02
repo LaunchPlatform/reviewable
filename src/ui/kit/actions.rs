@@ -49,8 +49,6 @@ pub(in crate::ui) fn primary(ui: &mut Ui, icon: &str, label: &str, ready: Readin
 pub(in crate::ui) struct HoverActions(f32);
 
 impl HoverActions {
-    pub(in crate::ui) const VISIBLE: Self = Self(1.);
-
     /// Title bars keep their own animation across gaps between repaints.
     pub(in crate::ui) fn for_title_bar(ui: &Ui) -> Self {
         let id = ui.auto_id_with(("title-actions", ui.ctx().viewport_id()));

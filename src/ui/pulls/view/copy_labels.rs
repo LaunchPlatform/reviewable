@@ -1,4 +1,4 @@
-//! Copy controls share one confirmation per PR header or Storybook example.
+//! Hover copy controls for PR headers and Markdown link destinations.
 use crate::ui::kit;
 use egui::{FontId, Rect, RichText, Ui, text::LayoutJob};
 use std::sync::Arc;
@@ -7,7 +7,7 @@ use std::sync::Arc;
 struct Confirmation {
     source: egui::Id,
     start: f64,
-    message: String,
+    message: Option<String>,
 }
 
 pub(in crate::ui) struct CopyLabels {
@@ -73,6 +73,28 @@ impl CopyLabels {
         self.show(ui, response.id, galley, rect, rect, CopyValue::Branch(name));
     }
 
+    pub(in crate::ui::pulls) fn destination(
+        &mut self,
+        ui: &mut Ui,
+        mut line: LayoutJob,
+        tip: &str,
+    ) {
+        // Reserve the icon slot so the entire URL remains visible and selectable.
+        line.wrap.max_width = (ui.available_width() - 24.).max(1.);
+        let galley = ui.painter().layout_job(line);
+        let size = egui::vec2(galley.size().x + 24., galley.size().y.max(20.));
+        let (hover, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let rect = Rect::from_min_size(hover.min, galley.size());
+        self.show(
+            ui,
+            response.id,
+            galley,
+            rect,
+            hover,
+            CopyValue::Destination(tip),
+        );
+    }
+
     fn show(
         &mut self,
         ui: &mut Ui,
@@ -88,7 +110,8 @@ impl CopyLabels {
             egui::Layout::centered_and_justified(egui::Direction::TopDown),
         ));
         let fade = actions.opacity(&overlay);
-        if fade > 0. {
+        let destination = matches!(value, CopyValue::Destination(_));
+        if fade > 0. && !destination {
             let edge = target.left() + 3. - (rect.center().x - galley.size().x * 0.5);
             if let Some(row) = Arc::make_mut(&mut galley).rows.last_mut() {
                 let mesh = &mut Arc::make_mut(&mut row.row).visuals.mesh;
@@ -99,8 +122,14 @@ impl CopyLabels {
                 }
             }
         }
-        ui.place(rect, egui::Label::new(galley));
+        let mut text = egui::Label::new(Arc::clone(&galley));
+        if destination {
+            // A selectable label keeps the tooltip interactive before the button appears.
+            text = text.selectable(true);
+        }
+        ui.place(rect, text);
         let tip = match value {
+            CopyValue::Destination(tip) => tip,
             CopyValue::Branch(_) => "Copy branch name",
             CopyValue::Number(_) => "Copy PR number",
         };
@@ -135,8 +164,9 @@ impl CopyLabels {
             .clicked()
         {
             let (text, message) = match value {
-                CopyValue::Branch(name) => (name, format!("Copied {name}")),
-                CopyValue::Number(n) => (n, format!("Copied #{n}")),
+                CopyValue::Destination(_) => (galley.text(), None),
+                CopyValue::Branch(name) => (name, Some(format!("Copied {name}"))),
+                CopyValue::Number(n) => (n, Some(format!("Copied #{n}"))),
             };
             ui.ctx().copy_text(text.to_owned());
             let confirmation = Confirmation {
@@ -163,6 +193,8 @@ impl CopyLabels {
         } else {
             ui.ctx().request_repaint();
         }
+        // In a tooltip the animated checkmark is enough.
+        let Some(message) = &last.message else { return };
         let opacity = (age / 0.16).min((2. - age) / 0.2).clamp(0., 1.);
         let anchor = ui.clip_rect().intersect(ui.ctx().content_rect());
         let mut painter = ui
@@ -171,7 +203,7 @@ impl CopyLabels {
         painter.set_opacity(opacity);
         let color = ui.visuals().strong_text_color();
         let mut job =
-            LayoutJob::simple_singleline(last.message.clone(), FontId::proportional(14.), color);
+            LayoutJob::simple_singleline(message.clone(), FontId::proportional(14.), color);
         job.wrap = egui::text::TextWrapping::truncate_at_width((anchor.width() - 60.).max(1.));
         let text = painter.layout_job(job);
         let center = anchor.center_bottom() - egui::vec2(0., 42. - 16. * (1. - opacity));
@@ -189,6 +221,7 @@ impl CopyLabels {
 
 #[derive(Clone, Copy)]
 enum CopyValue<'a> {
+    Destination(&'a str),
     Branch(&'a str),
     Number(&'a str),
 }
