@@ -428,7 +428,7 @@ pub(super) fn composer(
     };
     let action = thread::composer_frame(ui, |ui| {
         if ask || draft.delivery != Delivery::Unavailable {
-            text_field(ui, &mut draft.body, id, hint, 52.);
+            text_field(ui, &mut draft.body, id, hint, FieldMode::Draft);
             // The opening gutter click and mode buttons are both outside TextEdit.
             if opening || selected {
                 ui.memory_mut(|m| m.request_focus(id));
@@ -680,13 +680,25 @@ fn edit(ui: &mut Ui, state: &mut InlineAnnotationUi<'_>) {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum FieldMode {
+    Draft,
+    Proposal,
+}
+
 pub(super) fn text_field(
     ui: &mut Ui,
     body: &mut String,
     id: egui::Id,
     hint: &str,
-    max_height: f32,
+    mode: FieldMode,
 ) {
+    // Only ordinary drafts intercept Tab to switch between Ask AI and review.
+    // Proposals leave Tab available to reach the approval buttons.
+    let (max_height, tab) = match mode {
+        FieldMode::Draft => (52., true),
+        FieldMode::Proposal => (120., false),
+    };
     egui::ScrollArea::vertical()
         .id_salt(("body", id))
         .max_height(max_height)
@@ -699,7 +711,7 @@ pub(super) fn text_field(
                     .desired_width(f32::INFINITY)
                     .desired_rows(2)
                     .event_filter(egui::EventFilter {
-                        tab: true,
+                        tab,
                         horizontal_arrows: true,
                         vertical_arrows: true,
                         escape: true,

@@ -341,7 +341,13 @@ impl Change {
                 let focused = ui.is_enabled() && ui.memory(|m| m.has_focus(id));
                 cancel = focused
                     && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-                inline_annotations::text_field(ui, &mut draft.text, id, "Edit comment…", 120.);
+                inline_annotations::text_field(
+                    ui,
+                    &mut draft.text,
+                    id,
+                    "Edit comment…",
+                    inline_annotations::FieldMode::Proposal,
+                );
                 changed = &draft.text != original;
                 valid = valid_body(&draft.text);
                 if !valid {
@@ -898,7 +904,7 @@ mod tests {
                     && let Some(a) = call.approval.get()
                 {
                     assert!(call.review.get().unwrap().applied.get().is_none());
-                    let (icon, label) = if decision {
+                    if decision {
                         super::super::tests::click(&ctx, "Original");
                         replace_text(&ctx, "Discard this");
                         editor_frame(&ctx, vec![]);
@@ -912,7 +918,28 @@ mod tests {
                         }
                         replace_text(&ctx, "Reviewer wording\nSecond line");
                         assert!(a.decision.get().is_none());
-                        ("check", "Approve edit")
+                        let press = |key| {
+                            editor_frame(
+                                &ctx,
+                                vec![egui::Event::Key {
+                                    key,
+                                    physical_key: None,
+                                    pressed: true,
+                                    repeat: false,
+                                    modifiers: egui::Modifiers::NONE,
+                                }],
+                            );
+                        };
+                        press(egui::Key::Tab);
+                        editor_frame(&ctx, vec![]);
+                        {
+                            let edit = call.review.get().unwrap().edit.lock().unwrap();
+                            assert_eq!(
+                                edit.as_ref().unwrap().text,
+                                "Reviewer wording\nSecond line"
+                            );
+                        }
+                        press(egui::Key::Enter);
                     } else {
                         assert_eq!(
                             call.review.get().unwrap().previous.as_deref(),
@@ -920,10 +947,9 @@ mod tests {
                         );
                         super::super::tests::click(&ctx, "Edited");
                         replace_text(&ctx, "Reject this change");
-                        ("x", "Reject")
-                    };
-                    let glyph = kit::phosphor_icon(icon).unwrap().0;
-                    super::super::tests::click(&ctx, &format!("{glyph}{label}"));
+                        let glyph = kit::phosphor_icon("x").unwrap().0;
+                        super::super::tests::click(&ctx, &format!("{glyph}Reject"));
+                    }
                     assert_eq!(a.decision.get(), Some(&decision));
                     break;
                 }
