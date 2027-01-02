@@ -9,6 +9,14 @@ Ship the **debug build** to the preview channel on Tuesday. Keep the previous pa
 - [ ] Check the [installation guide](README.md)
 - [ ] Send a reminder to the pilot group
 
+## Link destinations
+
+1. **Verify saved connections.** Check that [chat_store.rs](src/ui/context/chat_store.rs) saves the connection settings outside the checkout and restores them after a restart.
+
+| Check | Reference |
+| --- | --- |
+| Confirm the compiler version | [Rust release notes](https://doc.rust-lang.org/stable/releases.html) |
+
 ## UI smoke tests
 
 ### Component coverage
