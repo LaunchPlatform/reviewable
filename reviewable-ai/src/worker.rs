@@ -84,8 +84,8 @@ impl SessionPaths {
                 .checkout
                 .boundary()
                 .and_then(|boundary| {
-                    boundary.outside(&self.entry)?;
-                    boundary.outside(&self.target)?;
+                    boundary.outside_for_cli(&self.entry)?;
+                    boundary.outside_for_cli(&self.target)?;
                     boundary.outside(&self.home)
                 })
                 .is_err()
@@ -113,8 +113,8 @@ pub(crate) fn resolve(executable: &Path, checkout: &Checkout) -> Result<PathBuf>
     }
     let boundary = checkout.boundary().map_err(|()| LAUNCH)?;
     let binary = executable.canonicalize().map_err(|_| LAUNCH)?;
-    boundary.outside(executable).map_err(|()| LAUNCH)?;
-    boundary.outside(&binary).map_err(|()| LAUNCH)?;
+    boundary.outside_for_cli(executable).map_err(|()| LAUNCH)?;
+    boundary.outside_for_cli(&binary).map_err(|()| LAUNCH)?;
     if !binary.is_file() {
         return Err(LAUNCH);
     }

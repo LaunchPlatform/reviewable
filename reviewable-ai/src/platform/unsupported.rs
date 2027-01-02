@@ -31,6 +31,14 @@ pub(crate) fn normalize_component(_: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn package_repository(_: &Path) -> bool {
+    false
+}
+
+pub(crate) fn outside_packages(_: &Path) -> bool {
+    false
+}
+
 pub(crate) fn approval_directory(_: &Path) -> bool {
     false
 }

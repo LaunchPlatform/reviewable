@@ -1,3 +1,5 @@
+mod homebrew;
+
 use crate::{
     CliProvider,
     worker::{LAUNCH, Result},
@@ -60,7 +62,15 @@ pub(crate) fn normalize_component(_: &Path) -> std::io::Result<()> {
 }
 
 pub(crate) fn approval_directory(path: &Path) -> bool {
-    path.is_dir() && check_installation(path).is_ok()
+    path.is_dir() && check_installation(path, None).is_ok()
+}
+
+pub(crate) fn package_repository(dir: &Path) -> bool {
+    homebrew::Homebrew::system().is_some_and(|brew| brew.is_repository(dir))
+}
+
+pub(crate) fn outside_packages(path: &Path) -> bool {
+    homebrew::Homebrew::system().is_some_and(|brew| brew.excludes(path))
 }
 
 pub(crate) fn open_approval(path: &Path, meta: &Metadata) -> Option<File> {
@@ -80,10 +90,10 @@ pub(crate) fn open_lock(dir: &Path) -> std::io::Result<File> {
 }
 
 pub(crate) fn check_binary(_entry: &Path, binary: &Path) -> Result<()> {
-    check_installation(binary)
+    check_installation(binary, homebrew::Homebrew::system().as_ref())
 }
 
-fn check_installation(binary: &Path) -> Result<()> {
+fn check_installation(binary: &Path, brew: Option<&homebrew::Homebrew>) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     let uid = rustix::process::geteuid().as_raw();
     let system_uid = Path::new("/").metadata().map_err(|_| LAUNCH)?.uid();
@@ -101,8 +111,13 @@ fn check_installation(binary: &Path) -> Result<()> {
         if entry.is_dir() && entry.mode() & 0o1000 != 0 && entry.uid() == system_uid {
             continue;
         }
+        let shared = if brew.is_some_and(|brew| brew.shares(binary, path, &entry)) {
+            0o002
+        } else {
+            0o022
+        };
         if (entry.uid() != 0 && entry.uid() != uid && entry.uid() != system_uid)
-            || entry.mode() & 0o022 != 0
+            || entry.mode() & shared != 0
         {
             return Err(LAUNCH);
         }
