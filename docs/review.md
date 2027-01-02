@@ -36,7 +36,7 @@ Symbol inspection runs locally without calling a language model. Syntax-only cal
 
 - **Call path to here.** The Call paths tab maps callers by file. Green marks the target. Caller files and their outgoing lines shift from cyan through blue to muted lavender with distance. Hop labels count the fewest calls from each file to the target. Choose **Layered** or **Radial**, change **Layers** from the default of six to as many as 20, or use **+N** and **−** to expand and fold individual branches. The map stops at 96 links and limits callers per function. Analysis can miss indirect calls and dynamic dispatch. Scroll to zoom and drag to pan.
 - **Follow a route.** Hover a call to preview it or click to pin it. An amber pulse follows the numbered calls in order. Other routes through the selected call stay highlighted. **Route** cycles through available paths. A **+** after the count indicates a limited search. Use **←** and **→** to step between calls, double-click a line to zoom to its other end, or press **Esc** to clear the route. In the bottom strip, click a function to open its definition or an arrow to cycle through call sites. Right-click a function to make it the target, focus it on the map, or open its definition.
-- **Jump to the call.** Click a path and land on the line that called it.
+- **Jump to the call.** Click a highlighted line of code to open the call site. Clicking a curve pins the route.
 
 ## Review Markdown
 

@@ -14,8 +14,9 @@ and leave your working tree untouched.
    For unfamiliar code, choose **Syntax only** to inspect it without running project tools.
 2. **Pick a change.** Select **Git** for local review without signing in.
    Choose a commit, then a changed file. To compare two commits, Shift-click the second one.
-3. **Follow a call.** Hover over a changed function and choose **Call path to here**.
-   Pick a caller to see where it uses the function. Use **Back** to return to the diff.
+3. **Follow a call.** Hover over a function name on the After side and choose **Call path to here**.
+   If the map shows callers, click a highlighted line of code to open the call site.
+   Use **Back** to return to the diff.
 
 Prefer the keyboard? Press **Alt+Z** for [Zen mode](docs/review.md#zen-mode).
 Use **J** and **K** to move between changes and **Tab** to switch diff layouts.
@@ -32,6 +33,8 @@ Use **J** and **K** to move between changes and **Tab** to switch diff layouts.
 The [latest release](https://github.com/LaunchPlatform/reviewable/releases/latest) includes installers for
 macOS (Apple Silicon), Windows (x64) and Linux (x64 and ARM64, `.deb` or `.rpm`).
 The macOS app is ad-hoc signed and the Windows installer is unsigned, so you may see a security prompt.
+
+Reading the copy included with the Windows installer? [Open this README on GitHub](https://github.com/LaunchPlatform/reviewable#readme) to follow the guide links.
 
 - [Open a repository from the terminal with `revw`](docs/cli.md)
 - [Set up language servers and Rust type hover](docs/language-setup.md)
