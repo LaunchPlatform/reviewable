@@ -562,7 +562,7 @@ impl Preview {
         if self.started.is_none() {
             self.started = Some(Instant::now());
             self.pending = Worker::queued(Priority::Visible, ctx.clone(), move |cancel| {
-                let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+                let root = std::env::current_dir().unwrap_or_else(|_| ".".into());
                 parse_document(
                     Project::Local(Arc::from(root)),
                     None,

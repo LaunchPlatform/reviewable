@@ -7,3 +7,7 @@ inputs:
     inputs:
       nixpkgs:
         follows: nixpkgs
+  # Drop this input once the main pin provides sccache 0.23 or later.
+  sccache-nixpkgs:
+    url: github:NixOS/nixpkgs/nixpkgs-unstable
+    flake: false

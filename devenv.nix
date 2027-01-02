@@ -1,6 +1,8 @@
-{ pkgs, lib, ... }:
+{ pkgs, lib, inputs, ... }:
 let
   host = pkgs.stdenv.hostPlatform;
+  # Only the preview launcher sets RUSTC_WRAPPER.
+  cachePkgs = import inputs.sccache-nixpkgs { system = host.system; };
   runnerVar = "CARGO_TARGET_${host.rust.cargoEnvVarTarget}_RUNNER";
   linuxGuiLibs = lib.makeLibraryPath (
     with pkgs;
@@ -45,7 +47,8 @@ in
     pkgs.git
     pkgs.gnupg
     pkgs.pkg-config
-    pkgs.python3
+    (pkgs.python3.withPackages (ps: [ ps.psutil ]))
+    cachePkgs.sccache
     pkgs.samply
     pkgs.stdenv.cc
   ];
@@ -79,7 +82,10 @@ in
     '';
   };
 
-  enterTest = lib.optionalString host.isLinux ''
+  enterTest = ''
+    sccache --version
+    python3 -I -c 'import psutil'
+  '' + lib.optionalString host.isLinux ''
     # Check the runner for the installed compiler's host independently of nixpkgs.
     host_target=$(rustc -vV | sed -n 's/^host: //p' | tr '[:lower:]-' '[:upper:]_')
     env -u LD_LIBRARY_PATH "$(printenv "CARGO_TARGET_''${host_target}_RUNNER")" python3 - <<'PYTHON'

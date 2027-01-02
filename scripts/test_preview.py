@@ -1,5 +1,7 @@
 """Exercise the real preview switching path against a disposable Git remote on Windows."""
+from contextlib import chdir
 import importlib.util
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -155,7 +157,7 @@ class PreviewTests(unittest.TestCase):
                      "--story", "Open dependencies"]
         launched = []
 
-        def capture(command, cwd):
+        def capture(command, cwd, env):
             launched.append(git(cwd, "rev-parse", "HEAD"))
             return 7
 
@@ -190,7 +192,18 @@ class PreviewTests(unittest.TestCase):
         git(upstream, "update-ref", "refs/pull/123/head", topic)
         started = []
 
-        def story(command, cwd):
+        self.enterContext(patch.dict(os.environ, SCCACHE_DIR="shared"))
+        os.environ.pop("RUSTC_WRAPPER", None)
+        os.environ.pop("CARGO_BUILD_RUSTC_WRAPPER", None)
+        self.enterContext(patch.object(preview, "installed_sccache", return_value="/bin/sccache"))
+        self.enterContext(patch.object(preview, "compatible_sccache", return_value=True))
+
+        def story(command, cwd, env):
+            self.assertEqual(env["RUSTC_WRAPPER"], "/bin/sccache")
+            self.assertEqual(env["SCCACHE_DIR"], "shared")
+            self.assertEqual(env["SCCACHE_ALLOW_INCREMENTAL"], "cache")
+            self.assertEqual(env["SCCACHE_BASEDIRS_GIT_ROOT"], "true")
+            self.assertIn("CARGO_MANIFEST_DIR", env["SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS"])
             cache = command[command.index("--target-dir") + 1]
             started.append((cwd, cache))
             if len(started) == 1:
@@ -216,8 +229,41 @@ class PreviewTests(unittest.TestCase):
         with patch.object(preview, "launch", side_effect=app):
             run("main")
         self.assertEqual(len(started), 2)
+        self.assertNotIn("RUSTC_WRAPPER", os.environ)
+        with preview.storybook_checkout(local / ".git", topic) as (fresh, target):
+            self.assertNotIn(fresh, [cwd for cwd, _ in started])
+            self.assertEqual(str(target), started[0][1])
         self.assertTrue(all(not cwd.exists() for cwd, _ in started))
         self.assertEqual(git(local, "worktree", "list", "--porcelain").count("worktree "), 1)
+
+    def test_storybook_finds_installed_sccache_outside_checkout(self):
+        name = "sccache.exe" if os.name == "nt" else "sccache"
+        installed = self.folder / "installed tools" / name
+        installed.parent.mkdir()
+        installed.touch(mode=0o755)
+        (self.folder / name).touch(mode=0o755)
+        search = os.pathsep.join([".", str(installed.parent)])
+        with patch.dict(os.environ, {"PATH": search}, clear=True), \
+                patch.object(preview, "compatible_sccache", return_value=True), \
+                chdir(self.folder):
+            env = preview.storybook_env(self.folder)
+            self.assertEqual(env["RUSTC_WRAPPER"], str(installed))
+
+    def test_storybook_respects_wrapper_and_falls_back_without_compatible_sccache(self):
+        with patch.dict(os.environ, {}, clear=True), patch.object(preview, "installed_sccache") as which:
+            which.return_value = None
+            self.assertNotIn("RUSTC_WRAPPER", preview.storybook_env(self.folder))
+            which.return_value = "/bin/sccache"
+            with patch.object(subprocess, "check_output", return_value="sccache 0.12.0"):
+                self.assertNotIn("RUSTC_WRAPPER", preview.storybook_env(self.folder))
+            os.environ["RUSTC_WRAPPER"] = "sccache"
+            os.environ["SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS"] = "MY_ROOT"
+            with patch.object(subprocess, "check_output", return_value="sccache 0.23.0"):
+                env = preview.storybook_env(self.folder)
+                self.assertIn("MY_ROOT", env["SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS"])
+                self.assertEqual(env["SCCACHE_BASEDIRS_GIT_ROOT"], "true")
+            os.environ["RUSTC_WRAPPER"] = "custom"
+            self.assertEqual(preview.storybook_env(self.folder)["RUSTC_WRAPPER"], "custom")
 
     def test_storybook_ignores_app_cargo_config(self):
         upstream = self.folder / "upstream"
