@@ -5864,3 +5864,149 @@ fn rust_impl_references_link_to_the_type_declaration() {
         Some(list.address.as_str())
     );
 }
+
+#[test]
+fn rust_associated_constants_resolve_arguments_and_reads_by_owner() {
+    let dir = temp_dir();
+    dir.write("src/lib.rs", "mod interaction; mod toolbar; mod story;");
+    dir.write(
+        "src/interaction.rs",
+        r"pub struct ExplainTarget;
+impl ExplainTarget {
+    pub(crate) const SYMBOL: Self = Self;
+}
+fn local() { consume(ExplainTarget::SYMBOL); }
+",
+    );
+    dir.write(
+        "src/toolbar.rs",
+        r"pub(crate) use crate::interaction::ExplainTarget;
+struct Other;
+impl Other { const SYMBOL: Self = Self; }
+fn read() { let _ = ExplainTarget::SYMBOL; }
+fn unrelated() { consume(Other::SYMBOL); }
+mod tests {
+    fn nested() { consume(super::ExplainTarget::SYMBOL); }
+}
+",
+    );
+    dir.write(
+        "src/story.rs",
+        "fn story() { consume(crate::toolbar::ExplainTarget::SYMBOL); }",
+    );
+    let index = index_repo(&dir);
+    let super::ReferenceLookup::Ready(list) = index.references_at(
+        "SYMBOL",
+        "src/interaction.rs",
+        Some(3),
+        Some(21),
+        NameRole::Value,
+    ) else {
+        panic!("expected references for ExplainTarget::SYMBOL");
+    };
+    assert_eq!((list.kind.as_str(), list.line), ("const", 3));
+    assert_eq!(
+        list.sites
+            .iter()
+            .map(|site| (site.path.as_str(), site.line, site.access))
+            .collect::<Vec<_>>(),
+        [
+            ("src/interaction.rs", 5, super::ReferenceAccess::Read),
+            ("src/story.rs", 1, super::ReferenceAccess::Read),
+            ("src/toolbar.rs", 4, super::ReferenceAccess::Read),
+            ("src/toolbar.rs", 7, super::ReferenceAccess::Read),
+        ]
+    );
+}
+
+#[test]
+fn rust_associated_constant_does_not_claim_unknown_owners() {
+    let dir = temp_dir();
+    dir.write(
+        "src/lib.rs",
+        r"struct Config;
+impl Config {
+    const LIMIT: usize = 1;
+    fn value() -> usize { Self::LIMIT }
+}
+fn read() -> usize { Config::LIMIT }
+fn unrelated() -> usize { external::Config::LIMIT }
+",
+    );
+    let index = index_repo(&dir);
+    let constant = index.symbol_at("src/lib.rs", 3, "LIMIT").unwrap();
+    let refs = index.references_for_address(&constant.address).unwrap();
+    assert_eq!(
+        refs.sites.iter().map(|site| site.line).collect::<Vec<_>>(),
+        [4, 6]
+    );
+}
+
+#[test]
+fn rust_associated_constants_keep_generic_impl_reads() {
+    let dir = temp_dir();
+    dir.write(
+        "src/lib.rs",
+        r"struct Wrap<T>(T);
+impl<T> Wrap<T> {
+    const LIMIT: usize = 1;
+    fn read() -> usize { Self::LIMIT }
+    fn pass() { consume(Self::LIMIT); }
+}
+fn outside() -> usize { Wrap::<u8>::LIMIT }
+",
+    );
+    let index = index_repo(&dir);
+    let constant = index.symbol_at("src/lib.rs", 3, "LIMIT").unwrap();
+    let refs = index.references_for_address(&constant.address).unwrap();
+    assert_eq!(
+        refs.sites.iter().map(|site| site.line).collect::<Vec<_>>(),
+        [4, 5, 7]
+    );
+}
+
+#[test]
+fn rust_associated_constant_argument_displaces_a_shadowed_function() {
+    let dir = temp_dir();
+    dir.write(
+        "src/lib.rs",
+        r"mod origin;
+struct Config;
+impl Config { fn LIMIT() {} }
+fn caller() { use crate::origin::Remote as Config; consume(Config::LIMIT); }
+",
+    );
+    dir.write(
+        "src/origin.rs",
+        "pub struct Remote; impl Remote { pub const LIMIT: u8 = 1; }",
+    );
+    let index = index_repo(&dir);
+    let constant = index.symbol_at("src/origin.rs", 1, "LIMIT").unwrap();
+    let refs = index.references_for_address(&constant.address).unwrap();
+    assert_eq!(
+        refs.sites
+            .iter()
+            .map(|s| (s.line, s.access))
+            .collect::<Vec<_>>(),
+        [(4, super::ReferenceAccess::Read)]
+    );
+    let unrelated = symbol(&index, "LIMIT", "src/lib.rs");
+    assert!(index.call_path_for(&unrelated.address).chains.is_empty());
+}
+
+#[test]
+fn rust_associated_constants_do_not_claim_specialized_methods() {
+    let dir = temp_dir();
+    dir.write(
+        "src/lib.rs",
+        r"struct Wrap<T>(T);
+impl Wrap<u8> { const LIMIT: u8 = 1; }
+impl Wrap<u16> { fn LIMIT() {} }
+fn run() { Wrap::<u16>::LIMIT(); }
+",
+    );
+    let index = index_repo(&dir);
+    let constant = index.symbol_at("src/lib.rs", 2, "LIMIT").unwrap();
+    let refs = index.references_for_address(&constant.address).unwrap();
+    assert!(refs.sites.is_empty(), "{:?}", refs.sites);
+}

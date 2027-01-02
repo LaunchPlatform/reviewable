@@ -686,6 +686,7 @@ struct FileInfo {
     returns: HashMap<u32, ReturnPath>,
     receiver_methods: HashSet<u32>,
     impl_owners: HashMap<u32, RawPath>,
+    self_owners: HashMap<u32, RawPath>,
     self_factories: HashSet<u32>,
     // Parameter name byte -> declared type, receiver byte -> dotted field.
     parameters: HashMap<u32, RawPath>,
@@ -973,7 +974,7 @@ fn build_modules(
         }
         bind_import_types(&mods, file, info);
     }
-    let types = TypePaths::new(index, &mods, &infos);
+    let types = TypePaths::new(index, &mods, &infos, cancel);
     let module_calls = module_calls(index, &mods, &infos, &libraries, &types, &mut spans, cancel);
     // Resolve constructors first. Receiver inference must respect imports
     // and any provisional targets rejected by the module walk.
@@ -1023,7 +1024,7 @@ fn build_modules(
             types.link_fields(model, info, &mods, &mut spans);
         }
         for raw in &info.paths {
-            if let Some(pair) = types.resolve_variant(raw, &mods, info) {
+            if let Some(pair) = types.resolve_member(raw, &mods, info) {
                 spans.extend(pair);
             }
             if matches!(
@@ -1210,7 +1211,7 @@ fn add_exports<'a>(
             }
         }
     }
-    // Only propagate from actual values. Types can legally be exported
+    // Propagate one namespace at a time. A type and a value can be exported
     // under the same name. Each binding can become unique, then ambiguous
     // at most once, so even cyclic re-exports terminate.
     let mut pending: Vec<_> = exports
@@ -1265,7 +1266,7 @@ fn module_values<'a>(
     values
 }
 
-fn method_owner(index: &super::SymbolIndex, id: usize) -> Option<&str> {
+pub(super) fn associated_owner(index: &super::SymbolIndex, id: usize) -> Option<&str> {
     let (file_id, packed_id) = index.origin[id];
     let file = &index.files[crate::idx(file_id)];
     if file.grammar != "rust" {
@@ -1412,6 +1413,7 @@ fn factory_sites<'a>(
                 && let Some(ty) = types.resolve_type(raw, prefix, mods, info)
                 && !types.uncertain_defaults.contains(&ty)
                 && !types.methods.contains_key(&(ty, "default"))
+                && !types.members.contains_key(&(ty, "default"))
                 && let Some(def) = infos.get(&index.symbols[ty].path)
                 && def.derived_defaults.contains(&index.name_byte(ty))
             {
@@ -1486,7 +1488,7 @@ fn call_sites<'a>(
             bindings.push((slot, Some(target)));
         } else if call.form == CALL_BARE
             && let Some(id) = provisional_target(index, call)
-            && method_owner(index, id).is_some()
+            && associated_owner(index, id).is_some()
             && let Some(module) = mods.at(path, call.start)
         {
             // Rust requires an explicit receiver or path to call an associated
@@ -1594,10 +1596,14 @@ fn module_calls(
                 rest.iter()
                     .try_fold(root, |cursor, seg| step_module(mods, cursor, seg))
             }) else {
-                if let Some(target) = types
-                    .resolve_type(raw, prefix, mods, info)
-                    .and_then(|owner| types.methods.get(&(owner, name.name.as_str())))
-                {
+                let key = types
+                    .member_owner(raw, prefix, mods, info)
+                    .map(|owner| (owner, name.name.as_str()));
+                if key.is_some_and(|key| types.members.contains_key(&key)) {
+                    // An imported type can shadow a same-named local method
+                    // provisionally chosen for a constant argument.
+                    bindings.push((slot, None));
+                } else if let Some(target) = key.and_then(|key| types.methods.get(&key)) {
                     bindings.push((slot, *target));
                 } else if shadowed || !compatible_owner(index, slot, prefix, mods) {
                     bindings.push((slot, None));
@@ -1652,7 +1658,7 @@ fn compatible_owner(
         return false;
     };
     let symbol = &index.symbols[target];
-    if let Some(ty) = method_owner(index, target) {
+    if let Some(ty) = associated_owner(index, target) {
         return super::rust_types::type_key(ty) == owner.name;
     }
     mods.at(&symbol.path, index.name_byte(target))
@@ -2022,14 +2028,8 @@ fn harvest_result(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
     }
     // Even a non-function or an async method can hide a derived default.
     if let Some(ty) = owner.and_then(|n| n.child_by_field_name("type"))
-        && let Some(raw) = scoped_path(ty, src, file)
+        && let Some(raw) = nominal_type_path(ty, src, file)
     {
-        if node.kind() == "const_item" {
-            if node_text(src, name) == "default" {
-                info.uncertain_defaults.push(raw);
-            }
-            return;
-        }
         info.impl_owners.insert(node_start(name), raw);
     }
     if has_self_parameter(node) {
@@ -2093,14 +2093,7 @@ impl ReceiverContext<'_> {
     pub(super) fn declaration(&self, node: Node<'_>, src: &str, file: &str) -> Option<usize> {
         let mut ty = node;
         if node_text(src, node) == "Self" {
-            let mut scope = node.parent()?;
-            while scope.kind() != "impl_item" {
-                if scope.kind() == "trait_item" {
-                    return None;
-                }
-                scope = scope.parent()?;
-            }
-            ty = scope.child_by_field_name("type")?;
+            ty = enclosing_impl_type(node)?;
         }
         let raw = nominal_type_path(ty, src, file)?;
         self.paths
@@ -2144,6 +2137,26 @@ struct FieldPath {
     bare_option: bool,
 }
 
+// Both impl<T> Wrap<T> and Wrap::<u8>::LIMIT name the declaration of Wrap.
+fn type_head(node: Node<'_>) -> Option<Node<'_>> {
+    if node.kind() == "generic_type" {
+        node.child_by_field_name("type")
+    } else {
+        Some(node)
+    }
+}
+
+fn enclosing_impl_type(mut node: Node<'_>) -> Option<Node<'_>> {
+    loop {
+        node = node.parent()?;
+        match node.kind() {
+            "impl_item" => return node.child_by_field_name("type"),
+            "trait_item" => return None,
+            _ => {}
+        }
+    }
+}
+
 fn field_path(node: Node<'_>, src: &str, file: &str) -> Option<FieldPath> {
     let mut ty = node.child_by_field_name("type")?;
     let optional = ty.kind() == "generic_type"
@@ -2163,6 +2176,31 @@ fn field_path(node: Node<'_>, src: &str, file: &str) -> Option<FieldPath> {
     })
 }
 
+fn harvest_paths(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
+    if node.kind() == "visibility_modifier"
+        && let Some(raw) = visibility_path(node, src, file)
+    {
+        info.paths.push(raw);
+    }
+    if matches!(node.kind(), "scoped_identifier" | "scoped_type_identifier")
+        && !inside_visibility(node)
+        && !matches!(
+            node.parent().map(|parent| parent.kind()),
+            Some("scoped_identifier" | "scoped_type_identifier")
+        )
+        && let Some(raw) = scoped_path(node, src, file)
+    {
+        if raw.segments.len() == 2
+            && raw.segments[0].name == "Self"
+            && let Some(ty) = enclosing_impl_type(node)
+            && let Some(owner) = nominal_type_path(ty, src, file)
+        {
+            info.self_owners.insert(raw.at, owner);
+        }
+        info.paths.push(raw);
+    }
+}
+
 fn has_self_parameter(node: Node<'_>) -> bool {
     node.child_by_field_name("parameters")
         .is_some_and(|params| {
@@ -2174,11 +2212,8 @@ fn has_self_parameter(node: Node<'_>) -> bool {
         })
 }
 
-fn nominal_type_path(mut ty: Node<'_>, src: &str, file: &str) -> Option<RawPath> {
-    if ty.kind() == "generic_type" {
-        ty = ty.child_by_field_name("type")?;
-    }
-    scoped_path(ty, src, file)
+fn nominal_type_path(ty: Node<'_>, src: &str, file: &str) -> Option<RawPath> {
+    scoped_path(type_head(ty)?, src, file)
 }
 
 fn harvest_fields(
@@ -2268,21 +2303,7 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo, self_fiel
     {
         info.tests.push(node_start(name));
     }
-    if node.kind() == "visibility_modifier"
-        && let Some(raw) = visibility_path(node, src, file)
-    {
-        info.paths.push(raw);
-    }
-    if matches!(node.kind(), "scoped_identifier" | "scoped_type_identifier")
-        && !inside_visibility(node)
-        && !matches!(
-            node.parent().map(|parent| parent.kind()),
-            Some("scoped_identifier" | "scoped_type_identifier")
-        )
-        && let Some(raw) = scoped_path(node, src, file)
-    {
-        info.paths.push(raw);
-    }
+    harvest_paths(node, src, file, info);
     if node.kind() == "use_declaration" {
         collect_use_idents(node, src, file, &mut info.uses);
         if let Some(parent) = node.parent()
@@ -2484,7 +2505,7 @@ fn segments_of(node: Node<'_>, src: &str) -> Option<Vec<Seg>> {
         "scoped_identifier" | "scoped_type_identifier" => {
             let mut out = Vec::new();
             if let Some(path) = node.child_by_field_name("path") {
-                out.extend(segments_of(path, src)?);
+                out.extend(segments_of(type_head(path)?, src)?);
             }
             let name = node.child_by_field_name("name")?;
             out.extend(segments_of(name, src)?);
@@ -2537,7 +2558,8 @@ pub(super) struct TypePaths<'a> {
     receiver_fields: HashMap<(&'a str, &'a str), (usize, bool)>,
     definitions: HashMap<(&'a str, Option<usize>, &'a str), Option<usize>>,
     fields: HashMap<(usize, &'a str), Option<usize>>,
-    variants: HashMap<(usize, &'a str), Option<usize>>,
+    // Enum variants and inherent constants share the type-qualified value namespace.
+    members: HashMap<(usize, &'a str), Option<usize>>,
     methods: HashMap<(usize, &'a str), Option<usize>>,
     uncertain_defaults: HashSet<usize>,
     method_owners: HashMap<usize, usize>,
@@ -2588,8 +2610,9 @@ impl<'a> TypePaths<'a> {
 
     fn new(
         index: &'a super::SymbolIndex,
-        mods: &ModuleTree,
-        infos: &BTreeMap<String, FileInfo>,
+        mods: &'a ModuleTree,
+        infos: &'a BTreeMap<String, FileInfo>,
+        cancel: &AtomicBool,
     ) -> Self {
         use reviewable_model::model::KIND_ENUM;
         use reviewable_model::model::KIND_FIELD;
@@ -2625,7 +2648,7 @@ impl<'a> TypePaths<'a> {
                 && let Some(parent) = index.symbol_position(file_id, symbol.parent)
             {
                 let members = if symbol.role == ROLE_VARIANT {
-                    &mut paths.variants
+                    &mut paths.members
                 } else {
                     &mut paths.fields
                 };
@@ -2634,6 +2657,20 @@ impl<'a> TypePaths<'a> {
                     .and_modify(|slot| *slot = None)
                     .or_insert(Some(slot));
             }
+        }
+        // A path like super::Name::VALUE can reach a named import in the
+        // parent module. Keep type exports separate from free functions.
+        let mut types = paths
+            .definitions
+            .iter()
+            .filter_map(|(&(_, module, name), &target)| Some(((module?, name), target)))
+            .collect();
+        add_exports(&mut types, mods, infos, cancel);
+        for ((module, name), target) in types {
+            paths.names.insert(name);
+            paths
+                .definitions
+                .insert((&mods[module].body_file, Some(module), name), target);
         }
         paths.collect_receiver_fields(index, mods, infos);
         // An inherent impl can precede its declaration. Retain ambiguity
@@ -2645,10 +2682,20 @@ impl<'a> TypePaths<'a> {
             };
             let at = index.name_byte(slot);
             let raw = info.impl_owners.get(&at);
+            if symbol.kind == "const"
+                && let Some(raw) = raw
+                && let Some(ty) = paths.resolve_type(raw, &raw.segments, mods, info)
+            {
+                paths
+                    .members
+                    .entry((ty, &symbol.name))
+                    .and_modify(|target| *target = None)
+                    .or_insert(Some(slot));
+            }
             if !symbol.is_function() {
                 continue;
             }
-            let Some(owner) = method_owner(index, slot) else {
+            let Some(owner) = associated_owner(index, slot) else {
                 continue;
             };
             let module = mods.at(&symbol.path, at);
@@ -2776,19 +2823,40 @@ impl<'a> TypePaths<'a> {
         Some(target)
     }
 
-    fn resolve_variant(
+    fn member_owner(
+        &self,
+        raw: &RawPath,
+        prefix: &[Seg],
+        mods: &ModuleTree,
+        info: &FileInfo,
+    ) -> Option<usize> {
+        if let Some(owner) = info.self_owners.get(&raw.at) {
+            self.resolve_type(owner, &owner.segments, mods, info)
+        } else {
+            self.resolve_type(raw, prefix, mods, info)
+        }
+    }
+
+    fn resolve_member(
         &self,
         raw: &RawPath,
         mods: &ModuleTree,
         info: &FileInfo,
     ) -> Option<[SpanHit; 2]> {
-        let (variant, ty) = raw.segments.split_last()?;
+        let (member, ty) = raw.segments.split_last()?;
         let qualifier = ty.last()?;
-        let target = self.resolve_type(raw, ty, mods, info)?;
-        // Bind both tokens so the variant cannot fall through to a same-named constant.
-        let variant_target = (*self.variants.get(&(target, variant.name.as_str()))?)?;
+        let target = self.member_owner(raw, ty, mods, info)?;
+        // Qualified arguments start as possible callbacks. Bind the value
+        // itself so References can record a read without a call edge.
+        let key = (target, member.name.as_str());
+        let member_target = (*self.members.get(&key)?)?;
+        // Distinct generic specializations can define a method and a
+        // constant with this name. Syntax alone cannot choose between them.
+        if self.methods.contains_key(&key) {
+            return None;
+        }
         Some(
-            [(qualifier, target), (variant, variant_target)].map(|(segment, index)| SpanHit {
+            [(qualifier, target), (member, member_target)].map(|(segment, index)| SpanHit {
                 file: raw.file.clone(),
                 start: segment.start,
                 end: segment.end,
