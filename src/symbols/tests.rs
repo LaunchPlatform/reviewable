@@ -5864,3 +5864,80 @@ fn rust_impl_references_link_to_the_type_declaration() {
         Some(list.address.as_str())
     );
 }
+
+#[test]
+fn rust_associated_constants_resolve_arguments_and_reads_by_owner() {
+    let dir = temp_dir();
+    dir.write("src/lib.rs", "mod interaction; mod toolbar; mod story;");
+    dir.write(
+        "src/interaction.rs",
+        r"pub struct ExplainTarget;
+impl ExplainTarget {
+    pub(crate) const SYMBOL: Self = Self;
+}
+fn local() { consume(ExplainTarget::SYMBOL); }
+",
+    );
+    dir.write(
+        "src/toolbar.rs",
+        r"pub(crate) use crate::interaction::ExplainTarget;
+struct Other;
+impl Other { const SYMBOL: Self = Self; }
+fn read() { let _ = ExplainTarget::SYMBOL; }
+fn unrelated() { consume(Other::SYMBOL); }
+mod tests {
+    fn nested() { consume(super::ExplainTarget::SYMBOL); }
+}
+",
+    );
+    dir.write(
+        "src/story.rs",
+        "fn story() { consume(crate::toolbar::ExplainTarget::SYMBOL); }",
+    );
+    let index = index_repo(&dir);
+    let super::ReferenceLookup::Ready(list) = index.references_at(
+        "SYMBOL",
+        "src/interaction.rs",
+        Some(3),
+        Some(21),
+        NameRole::Value,
+    ) else {
+        panic!("expected references for ExplainTarget::SYMBOL");
+    };
+    assert_eq!((list.kind.as_str(), list.line), ("const", 3));
+    assert_eq!(
+        list.sites
+            .iter()
+            .map(|site| (site.path.as_str(), site.line, site.access))
+            .collect::<Vec<_>>(),
+        [
+            ("src/interaction.rs", 5, super::ReferenceAccess::Read),
+            ("src/story.rs", 1, super::ReferenceAccess::Read),
+            ("src/toolbar.rs", 4, super::ReferenceAccess::Read),
+            ("src/toolbar.rs", 7, super::ReferenceAccess::Read),
+        ]
+    );
+}
+
+#[test]
+fn rust_associated_constant_does_not_claim_unknown_owners() {
+    let dir = temp_dir();
+    dir.write(
+        "src/lib.rs",
+        r"struct Config;
+impl Config {
+    const LIMIT: usize = 1;
+    fn value() -> usize { Self::LIMIT }
+}
+fn read() -> usize { Config::LIMIT }
+fn unrelated() -> usize { external::Config::LIMIT }
+",
+    );
+    let index = index_repo(&dir);
+    let constant = index.symbol_at("src/lib.rs", 3, "LIMIT").unwrap();
+    let refs = index.references_for_address(&constant.address).unwrap();
+    assert_eq!(
+        refs.sites.iter().map(|site| site.line).collect::<Vec<_>>(),
+        [4, 6]
+    );
+}

@@ -593,12 +593,18 @@ fn site_target(
     if matches!(site.ref_kind, REF_CALL | REF_VALUE) {
         return maps.calls.get(&(path, site.start)).copied();
     }
+    // Neither a file-local guess nor a globally unique name verifies
+    // the owner of an associated constant. Require a path or semantic hit.
+    let valid_fallback = |&target: &usize| {
+        !is_const_symbol(&index.symbols[target])
+            || super::modules::associated_owner(index, target).is_none()
+    };
     if site.target != NONE {
         let position = index.symbol_position(file_id, site.target);
         let kept = site.ref_kind != REF_TYPE
             || position.is_some_and(|at| index.symbols.get(at).is_some_and(is_type_symbol));
         if kept {
-            return position;
+            return position.filter(valid_fallback);
         }
     }
     let name = index
@@ -612,7 +618,11 @@ fn site_target(
         if span_hit(&file.model.field_spans, site.start) {
             return maps.fields.get(name.as_str()).copied();
         }
-        return maps.consts.get(name.as_str()).copied();
+        return maps
+            .consts
+            .get(name.as_str())
+            .copied()
+            .filter(valid_fallback);
     }
     if site.ref_kind == REF_TYPE {
         return maps.types.get(name.as_str()).copied();
