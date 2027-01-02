@@ -150,8 +150,9 @@ Explain that **Next** and **Previous** step through the list.
 .\preview-storybook 123 --review --component "PR stack" --story "Open dependencies" --component "Pull requests" --story "Overview and changed files"
 ```
 
-Run from the checkout root. If the Windows launcher is missing or outdated,
-install it with `python -I scripts/preview.py --install`. On Linux or macOS,
+Run from the checkout root with Python 3.11+ and `psutil` available in
+isolated mode (`-I`). If the Windows launcher is missing or outdated, run
+`python -I scripts/preview.py --install` first. On Linux or macOS,
 use `python3 -I scripts/preview.py --storybook` in place of `.\preview-storybook`
 for both listing and review.
 
